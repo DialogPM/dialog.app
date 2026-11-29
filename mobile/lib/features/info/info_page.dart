@@ -29,6 +29,7 @@ import '../chats/new_group_page.dart';
 import '../conversation/attachments.dart';
 import '../conversation/conversation_page.dart';
 import '../conversation/lightbox.dart';
+import '../conversation/video_viewer.dart';
 import '../conversation/subtitle.dart';
 
 class InfoPage extends ConsumerWidget {
@@ -220,6 +221,8 @@ class _Thumb extends StatelessWidget {
       onTap: () {
         if (path != null && a.isImage) {
           openLightbox(context, m, m.attachments.where((x) => x.isImage).toList().indexOf(a));
+        } else if (path != null && a.isVideo && isMobilePlatform) {
+          openVideoViewer(context, m, a);
         } else if (path != null) {
           openAttachment(m, a);
         } else {

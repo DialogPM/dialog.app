@@ -21,6 +21,7 @@ import '../../widgets/dialogs.dart';
 import '../../widgets/ui.dart';
 import 'lightbox.dart';
 import 'request_bar.dart' show downloadChecked;
+import 'video_viewer.dart';
 
 void downloadAttachment(Message m, Attachment a) {
   if (a.downloadState == 'downloading') return;
@@ -255,7 +256,12 @@ class VideoAttachment extends StatelessWidget {
         child: AspectRatio(
           aspectRatio: 16 / 10,
           child: GestureDetector(
-            onTap: () => has ? openAttachment(message, a) : downloadAttachment(message, a),
+            // Phones play the video in the app; elsewhere the system viewer opens it.
+            onTap: () => !has
+                ? downloadAttachment(message, a)
+                : isMobilePlatform
+                    ? openVideoViewer(context, message, a)
+                    : openAttachment(message, a),
             child: Stack(fit: StackFit.expand, children: [
               _placeholder(context, a),
               Container(

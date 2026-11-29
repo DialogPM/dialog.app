@@ -194,7 +194,8 @@
         "remindStartHidden": "A conference is starting now",
         "sysCancelled": "{{actor}} cancelled the conference",
         "sysCancelledYou": "You cancelled the conference"
-      }
+      },
+      "videoFailed": "This video can't be played here. You can share it to another app."
     },
     "errors": {
       "conflict": "This is already in use.",
@@ -404,7 +405,8 @@
         "remindStartHidden": "O conferință începe acum",
         "sysCancelled": "{{actor}} a anulat conferința",
         "sysCancelledYou": "Ai anulat conferința"
-      }
+      },
+      "videoFailed": "Acest video nu poate fi redat aici. Îl poți trimite către altă aplicație."
     },
     "errors": {
       "conflict": "Este deja folosit.",
@@ -615,7 +617,8 @@
         "remindStartHidden": "Una conferenza sta iniziando",
         "sysCancelled": "{{actor}} ha annullato la conferenza",
         "sysCancelledYou": "Hai annullato la conferenza"
-      }
+      },
+      "videoFailed": "Questo video non può essere riprodotto qui. Puoi condividerlo con un'altra app."
     },
     "errors": {
       "conflict": "È già in uso.",
@@ -825,7 +828,8 @@
         "remindStartHidden": "Eine Konferenz beginnt jetzt",
         "sysCancelled": "{{actor}} hat die Konferenz abgesagt",
         "sysCancelledYou": "Du hast die Konferenz abgesagt"
-      }
+      },
+      "videoFailed": "Dieses Video kann hier nicht abgespielt werden. Du kannst es mit einer anderen App teilen."
     },
     "errors": {
       "conflict": "Das wird bereits verwendet.",
@@ -1035,7 +1039,8 @@
         "remindStartHidden": "Una conferencia está empezando",
         "sysCancelled": "{{actor}} canceló la conferencia",
         "sysCancelledYou": "Cancelaste la conferencia"
-      }
+      },
+      "videoFailed": "Este vídeo no se puede reproducir aquí. Puedes compartirlo con otra aplicación."
     },
     "errors": {
       "conflict": "Esto ya está en uso.",
@@ -1245,7 +1250,8 @@
         "remindStartHidden": "Une conférence commence maintenant",
         "sysCancelled": "{{actor}} a annulé la conférence",
         "sysCancelledYou": "Vous avez annulé la conférence"
-      }
+      },
+      "videoFailed": "Cette vidéo ne peut pas être lue ici. Vous pouvez la partager vers une autre application."
     },
     "errors": {
       "conflict": "Cet élément est déjà utilisé.",
@@ -1455,7 +1461,8 @@
         "remindStartHidden": "Uma conferência está começando",
         "sysCancelled": "{{actor}} cancelou a conferência",
         "sysCancelledYou": "Você cancelou a conferência"
-      }
+      },
+      "videoFailed": "Este vídeo não pode ser reproduzido aqui. Você pode compartilhá-lo com outro aplicativo."
     },
     "errors": {
       "conflict": "Isso já está em uso.",
@@ -1665,7 +1672,8 @@
         "remindStartHidden": "Een conferentie begint nu",
         "sysCancelled": "{{actor}} heeft de conferentie geannuleerd",
         "sysCancelledYou": "Je hebt de conferentie geannuleerd"
-      }
+      },
+      "videoFailed": "Deze video kan hier niet worden afgespeeld. Je kunt hem delen met een andere app."
     },
     "errors": {
       "conflict": "Dit is al in gebruik.",
@@ -1875,7 +1883,8 @@
         "remindStartHidden": "Konferencja właśnie się zaczyna",
         "sysCancelled": "{{actor}} odwołuje konferencję",
         "sysCancelledYou": "Odwołujesz konferencję"
-      }
+      },
+      "videoFailed": "Tego filmu nie można tu odtworzyć. Możesz udostępnić go innej aplikacji."
     },
     "errors": {
       "conflict": "To jest już używane.",
@@ -2087,7 +2096,8 @@
         "remindStartHidden": "Bir konferans şimdi başlıyor",
         "sysCancelled": "{{actor}}, konferansı iptal etti",
         "sysCancelledYou": "Konferansı iptal ettiniz"
-      }
+      },
+      "videoFailed": "Bu video burada oynatılamıyor. Başka bir uygulamayla paylaşabilirsiniz."
     },
     "errors": {
       "conflict": "Bu zaten kullanılıyor.",
@@ -2297,7 +2307,8 @@
         "remindStartHidden": "Конференция начинается сейчас",
         "sysCancelled": "{{actor}} отменил(а) конференцию",
         "sysCancelledYou": "Вы отменили конференцию"
-      }
+      },
+      "videoFailed": "Это видео нельзя воспроизвести здесь. Вы можете отправить его в другое приложение."
     },
     "errors": {
       "conflict": "Это уже используется.",
@@ -2509,7 +2520,8 @@
         "remindStartHidden": "Конференція починається зараз",
         "sysCancelled": "{{actor}} скасовує конференцію",
         "sysCancelledYou": "Ви скасували конференцію"
-      }
+      },
+      "videoFailed": "Це відео не можна відтворити тут. Ви можете поділитися ним з іншим застосунком."
     },
     "errors": {
       "conflict": "Це вже використовується.",
@@ -2721,7 +2733,8 @@
         "remindStartHidden": "يبدأ مؤتمر الآن",
         "sysCancelled": "ألغى {{actor}} المؤتمر",
         "sysCancelledYou": "ألغيتَ المؤتمر"
-      }
+      },
+      "videoFailed": "لا يمكن تشغيل هذا الفيديو هنا. يمكنك مشاركته مع تطبيق آخر."
     },
     "errors": {
       "conflict": "هذا مستخدم بالفعل.",
@@ -2935,7 +2948,8 @@
         "remindStartHidden": "یک کنفرانس هم‌اکنون شروع می‌شود",
         "sysCancelled": "{{actor}} کنفرانس را لغو کرد",
         "sysCancelledYou": "شما کنفرانس را لغو کردید"
-      }
+      },
+      "videoFailed": "این ویدیو اینجا قابل پخش نیست. می‌توانید آن را با برنامهٔ دیگری هم‌رسانی کنید."
     },
     "errors": {
       "conflict": "این مورد از قبل در حال استفاده است.",
@@ -3145,7 +3159,8 @@
         "remindStartHidden": "एक कॉन्फ़्रेंस अभी शुरू हो रही है",
         "sysCancelled": "{{actor}} ने कॉन्फ़्रेंस रद्द की",
         "sysCancelledYou": "आपने कॉन्फ़्रेंस रद्द की"
-      }
+      },
+      "videoFailed": "यह वीडियो यहाँ नहीं चलाया जा सकता। आप इसे किसी दूसरे ऐप में साझा कर सकते हैं।"
     },
     "errors": {
       "conflict": "यह पहले से उपयोग में है।",
@@ -3355,7 +3370,8 @@
         "remindStartHidden": "Sebuah konferensi dimulai sekarang",
         "sysCancelled": "{{actor}} membatalkan konferensi",
         "sysCancelledYou": "Anda membatalkan konferensi"
-      }
+      },
+      "videoFailed": "Video ini tidak dapat diputar di sini. Anda dapat membagikannya ke aplikasi lain."
     },
     "errors": {
       "conflict": "Ini sudah digunakan.",
@@ -3564,7 +3580,8 @@
         "remindStartHidden": "Một hội nghị đang bắt đầu",
         "sysCancelled": "{{actor}} đã hủy hội nghị",
         "sysCancelledYou": "Bạn đã hủy hội nghị"
-      }
+      },
+      "videoFailed": "Không thể phát video này tại đây. Bạn có thể chia sẻ sang ứng dụng khác."
     },
     "errors": {
       "conflict": "Mục này đã được sử dụng.",
@@ -3773,7 +3790,8 @@
         "remindStartHidden": "有一场会议现在开始",
         "sysCancelled": "{{actor}} 取消了会议",
         "sysCancelledYou": "你取消了会议"
-      }
+      },
+      "videoFailed": "此视频无法在这里播放。你可以将它分享到其他应用。"
     },
     "errors": {
       "conflict": "已被占用。",
@@ -3982,7 +4000,8 @@
         "remindStartHidden": "会議が始まります",
         "sysCancelled": "{{actor}} が会議をキャンセルしました",
         "sysCancelledYou": "会議をキャンセルしました"
-      }
+      },
+      "videoFailed": "この動画はここでは再生できません。他のアプリに共有できます。"
     },
     "errors": {
       "conflict": "すでに使用されています。",
@@ -4191,7 +4210,8 @@
         "remindStartHidden": "회의가 지금 시작됩니다",
         "sysCancelled": "{{actor}} 님이 회의를 취소했습니다",
         "sysCancelledYou": "회의를 취소했습니다"
-      }
+      },
+      "videoFailed": "이 동영상은 여기에서 재생할 수 없습니다. 다른 앱으로 공유할 수 있습니다."
     },
     "errors": {
       "conflict": "이미 사용 중입니다.",
