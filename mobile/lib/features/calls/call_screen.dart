@@ -65,6 +65,8 @@ class CallOverlay extends StatelessWidget {
           const GroupCallLayer(),
           // Voice effects panel of either call screen.
           const VoiceFxPanelLayer(),
+          // "Add a person" of the one-to-one call screen.
+          const _AddPersonLayer(),
         ]);
       },
     );
@@ -132,7 +134,7 @@ class _OngoingCallBarState extends State<_OngoingCallBar> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(children: [
-                    AppIcon(call.video ? 'video' : 'phone', size: 18, color: _fg),
+                    AppIcon(call.videoShown ? 'video' : 'phone', size: 18, color: _fg),
                     const SizedBox(width: 10),
                     Flexible(
                       child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -148,7 +150,7 @@ class _OngoingCallBarState extends State<_OngoingCallBar> {
             icon(call.muted ? 'micoff' : 'mic', toggleMute, bg: call.muted ? Colors.white.withValues(alpha: 0.32) : null,
                 label: context.t(call.muted ? 'call.unmute' : 'call.mute')),
             const SizedBox(width: 8),
-            if (!call.video) ...[
+            if (!call.videoShown) ...[
               icon('speaker', () => unawaited(toggleSpeaker()), bg: call.speaker ? Colors.white.withValues(alpha: 0.32) : null,
                   label: context.t('mobile.call.speaker')),
               const SizedBox(width: 8),
@@ -265,7 +267,10 @@ class _CallScreenState extends State<_CallScreen> {
     final call = widget.call;
     final accent = context.tk.accent;
     final incoming = call.phase == CallPhase.incoming;
-    final videoMode = call.video && !incoming;
+    // A video call, or a voice call in which either side turned its camera on.
+    final videoMode = call.videoShown && !incoming;
+    // Our camera cannot be turned on with this peer yet (an older version must update first).
+    final needsUpdate = !call.hasCamera && call.inProgress && !call.peerCanCamera;
     // The peer's video is its screen (shown whole) or its camera.
     final screenMode = !incoming && call.remoteScreen;
     final remoteVideo = videoMode && !screenMode && call.remoteStream != null && call.remoteCameraOn && call.remoteStream!.getVideoTracks().isNotEmpty;
@@ -294,7 +299,7 @@ class _CallScreenState extends State<_CallScreen> {
 
     final avatar = Column(mainAxisSize: MainAxisSize.min, children: [
       Avatar(name: call.peerName, path: call.peerAvatar, seed: call.conversationId, size: 120),
-      if (videoMode && call.phase == CallPhase.active && !call.remoteCameraOn) ...[
+      if (videoMode && (call.video || call.cameraOn) && call.phase == CallPhase.active && !call.remoteCameraOn) ...[
         const SizedBox(height: 12),
         Text(context.t('call.peerCameraOff'), style: ts(14, color: _fg.withValues(alpha: 0.75))),
       ],
@@ -312,16 +317,18 @@ class _CallScreenState extends State<_CallScreen> {
               on: call.muted,
               onTap: toggleMute,
             ),
-            if (call.video)
-              CallButton(
-                icon: call.cameraOn ? 'video' : 'videooff',
-                label: context.t(call.cameraOn ? 'call.cameraOff' : 'call.cameraOn'),
-                on: !call.cameraOn,
-                onTap: call.hasCamera ? toggleCamera : null,
-              ),
-            if (call.video && call.hasCamera && call.cameraOn)
+            // In a voice call the first press turns our camera on (state/calls.dart). With a
+            // peer on an older version the button stays, dimmed: pressing it says why.
+            CallButton(
+              icon: call.cameraOn || !call.video ? 'video' : 'videooff',
+              label: context.t(call.cameraOn ? 'call.cameraOff' : 'call.cameraOn'),
+              on: call.video && !call.cameraOn,
+              dim: needsUpdate,
+              onTap: call.cameraStarting || (!call.hasCamera && !call.inProgress) ? null : toggleCamera,
+            ),
+            if (call.hasCamera && call.cameraOn)
               CallButton(icon: 'refresh', label: context.t('mobile.call.flip'), onTap: () => unawaited(switchCamera())),
-            if (!call.video)
+            if (!videoMode)
               CallButton(icon: 'speaker', label: context.t('mobile.call.speaker'), on: call.speaker, onTap: () => unawaited(toggleSpeaker())),
             VoiceFxButton(
               effect: call.voiceEffect,
@@ -435,6 +442,15 @@ class _CallScreenState extends State<_CallScreen> {
                       onPressed: () => unawaited(_setFullscreen(true)),
                       icon: const AppIcon('fullscreen', size: 26, color: _fg),
                     ),
+                  // Adds people: the call continues as a group call (state/calls.dart). With a
+                  // peer on an older version it stays, dimmed: pressing it says why.
+                  IconButton(
+                    tooltip: context.t(call.moving ? 'call.adding' : 'call.addPerson'),
+                    onPressed: call.phase != CallPhase.active || call.moving
+                        ? null
+                        : () => call.peerCanGroup ? _addPanel.value = true : unawaited(addToCall(const ['-'])),
+                    icon: AppIcon('plus', size: 26, color: _fg.withValues(alpha: call.phase != CallPhase.active || call.moving ? 0.45 : (call.peerCanGroup ? 1 : 0.6))),
+                  ),
                   IconButton(
                     tooltip: context.t('call.askScreen'),
                     onPressed: call.screenAsked || call.remoteScreenOn || call.phase == CallPhase.outgoing ? null : askForScreen,
@@ -585,6 +601,108 @@ class _CallStreamViewState extends State<CallStreamView> {
   }
 }
 
+/// "Add a person" is open (drawn by [_AddPersonLayer], part of the call layer like the effects
+/// panel, since the call screens sit above the app's navigator).
+final _addPanel = ValueNotifier<bool>(false);
+
+class _AddPersonLayer extends StatefulWidget {
+  const _AddPersonLayer();
+
+  @override
+  State<_AddPersonLayer> createState() => _AddPersonLayerState();
+}
+
+class _AddPersonLayerState extends State<_AddPersonLayer> {
+  final _picked = <String>{};
+
+  void _close() {
+    _picked.clear();
+    _addPanel.value = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([_addPanel, callState]),
+      builder: (context, _) {
+        if (!_addPanel.value) return const SizedBox.shrink();
+        final call = callState.value;
+        // Closed with the call, or once it is being moved.
+        if (call == null || call.phase != CallPhase.active || call.moving) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => _close());
+          return const SizedBox.shrink();
+        }
+        final contacts = appData.contacts.values.where((c) => !c.blocked && c.accountId != call.peerAccountId).toList()
+          ..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+        return Positioned.fill(
+          child: Stack(children: [
+            Positioned.fill(child: GestureDetector(onTap: _close, child: const ColoredBox(color: Color(0x88000000)))),
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Material(
+                color: const Color(0xFF16201C),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+                child: SafeArea(
+                  top: false,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.7),
+                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 18, 22, 4),
+                        child: Text(context.t('call.addTitle'), style: ts(18, weight: 700, color: _fg)),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
+                        child: Text(context.t('call.addHint', args: {'name': call.peerName}), style: ts(13, color: _fg.withValues(alpha: 0.7))),
+                      ),
+                      Flexible(
+                        child: ListView(shrinkWrap: true, padding: EdgeInsets.zero, children: [
+                          for (final c in contacts)
+                            InkWell(
+                              onTap: () => setState(() {
+                                if (!_picked.remove(c.accountId) && _picked.length < callAddMax) _picked.add(c.accountId);
+                              }),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 9),
+                                child: Row(children: [
+                                  Avatar(name: c.displayName, path: c.avatarPath, seed: c.accountId, size: 40),
+                                  const SizedBox(width: 14),
+                                  Expanded(child: Text(c.displayName, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(16, color: _fg))),
+                                  if (_picked.contains(c.accountId)) const AppIcon('check', size: 20, color: _accept),
+                                ]),
+                              ),
+                            ),
+                        ]),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+                        child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                          TextButton(onPressed: _close, child: Text(context.t('common.cancel'), style: ts(15, color: _fg.withValues(alpha: 0.8)))),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: _picked.isEmpty
+                                ? null
+                                : () {
+                                    final ids = _picked.toList();
+                                    _close();
+                                    unawaited(addToCall(ids));
+                                  },
+                            child: Text(context.t('call.addConfirm'), style: ts(15, weight: 700, color: _picked.isEmpty ? _fg.withValues(alpha: 0.4) : _accept)),
+                          ),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+          ]),
+        );
+      },
+    );
+  }
+}
+
 /// The open effects panel of the call screens (drawn by [VoiceFxPanelLayer]). The call screens
 /// sit above the app's navigator, so the panel is part of their own layer, not a route.
 final _fxPanel = ValueNotifier<_FxPanelRequest?>(null);
@@ -700,7 +818,7 @@ class VoiceFxPanelLayer extends StatelessWidget {
 }
 
 class CallButton extends StatelessWidget {
-  const CallButton({super.key, required this.icon, required this.label, this.onTap, this.bg, this.on = false, this.rotate = false});
+  const CallButton({super.key, required this.icon, required this.label, this.onTap, this.bg, this.on = false, this.rotate = false, this.dim = false});
 
   final String icon;
   final String label;
@@ -709,6 +827,8 @@ class CallButton extends StatelessWidget {
   /// Toggle buttons: highlighted while on (muted, camera off, speaker).
   final bool on;
   final bool rotate;
+  /// Not available right now, but pressing it says why (drawn dimmed).
+  final bool dim;
 
   @override
   Widget build(BuildContext context) {
@@ -717,7 +837,7 @@ class CallButton extends StatelessWidget {
     Widget glyph = AppIcon(icon, size: 26, color: fg);
     if (rotate) glyph = Transform.rotate(angle: 2.356, child: glyph); // 135°: "hang up"
     return Opacity(
-      opacity: onTap == null ? 0.45 : 1,
+      opacity: onTap == null ? 0.45 : (dim ? 0.6 : 1),
       child: Semantics(
         button: true,
         label: label,

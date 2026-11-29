@@ -525,8 +525,9 @@ mod tests {
         assert!(!out.contains("\n\n") && out.matches('\n').count() == sdp.matches('\n').count() - 2);
         // A description without candidates (trickle, relay policy) is left alone.
         assert_eq!(relay_only_sdp(&webkit_audio_answer()), webkit_audio_answer());
-        let sig = relay_only_sdp_signal(&json!({ "sdp": sdp, "video": true }));
+        let sig = relay_only_sdp_signal(&json!({ "sdp": sdp, "video": true, "caps": ["camera"] }));
         assert_eq!(sig["video"], true);
+        assert_eq!(sig["caps"], json!(["camera"]), "what the client can do in the call is kept");
         assert!(!sig["sdp"].as_str().unwrap().contains("typ host"));
     }
 

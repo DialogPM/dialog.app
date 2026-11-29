@@ -143,7 +143,8 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
           avatar: p.avatar,
           seed: p.accountId,
           // The sharer's screen has its own view above; their tile shows the avatar.
-          stream: call.video && p.showsVideo && !p.showsScreen ? p.stream : null,
+          // Their camera, also one turned on during a voice call.
+          stream: p.showsVideo && !p.showsScreen ? p.stream : null,
           speaking: p.speaking,
           connected: p.connected,
         ),
@@ -203,16 +204,16 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
                   on: call.muted,
                   onTap: toggleGroupMute,
                 ),
-                if (call.video)
-                  CallButton(
-                    icon: call.cameraOn ? 'video' : 'videooff',
-                    label: context.t(call.cameraOn ? 'call.cameraOff' : 'call.cameraOn'),
-                    on: !call.cameraOn,
-                    onTap: call.hasCamera ? toggleGroupCamera : null,
-                  ),
-                if (call.video && call.hasCamera && call.cameraOn)
+                // In a voice call the first press turns our camera on (state/group_calls.dart).
+                CallButton(
+                  icon: call.cameraOn || !call.video ? 'video' : 'videooff',
+                  label: context.t(call.cameraOn ? 'call.cameraOff' : 'call.cameraOn'),
+                  on: call.video && !call.cameraOn,
+                  onTap: call.cameraStarting || (!call.hasCamera && call.phase != GroupCallPhase.active) ? null : toggleGroupCamera,
+                ),
+                if (call.hasCamera && call.cameraOn)
                   CallButton(icon: 'refresh', label: context.t('mobile.call.flip'), onTap: () => unawaited(switchGroupCamera())),
-                if (!call.video)
+                if (!call.video && !(call.hasCamera && call.cameraOn))
                   CallButton(icon: 'speaker', label: context.t('mobile.call.speaker'), on: call.speaker, onTap: () => unawaited(toggleGroupSpeaker())),
                 VoiceFxButton(
                   effect: call.voiceEffect,

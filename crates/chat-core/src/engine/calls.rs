@@ -44,7 +44,12 @@ const SIGNAL_MAX_AGE_MS: i64 = 120_000;
 /// peer to share its screen, `{"declined": true}` (optionally with `"unsupported": true`, from a
 /// device that cannot share) answers no. Whether a screen is being sent travels in "media"
 /// (`{"screen": bool}`), like the camera.
-const KINDS: &[&str] = &["offer", "answer", "ice", "ringing", "hangup", "busy", "media", "reoffer", "renegotiate", "screen"];
+/// "move": the device we talk to adds a person: the call continues as a group call (full mesh,
+/// engine/group_calls.rs) in the group `{"group_id", "call_id"}` it just started one in. The UI
+/// joins that group call and ends this one once the two are connected there; a device from
+/// before this drops the signal and the call simply goes on. What a device can do travels in
+/// the call's offer / answer (`caps`: "camera", "group"), which the core passes through.
+const KINDS: &[&str] = &["offer", "answer", "ice", "ringing", "hangup", "busy", "media", "reoffer", "renegotiate", "screen", "move"];
 /// "unavailable": the callee does not accept calls (hangup reason `calls_disabled`).
 const STATUSES: &[&str] = &["answered", "missed", "declined", "busy", "failed", "cancelled", "unavailable"];
 /// New calls (distinct call ids) accepted per stranger (conversation not accepted) in
@@ -99,6 +104,12 @@ fn valid_call_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// A "move" names a group and the call started in it.
+fn valid_move(data: &Value) -> bool {
+    let id = |k: &str| data.get(k).and_then(Value::as_str);
+    id("group_id").is_some_and(crate::util::is_id) && id("call_id").is_some_and(valid_call_id)
+}
+
 impl Inner {
     pub async fn call_signal(self: &Rc<Self>, req: CallSignalRequest) -> Result<()> {
         if !valid_call_id(&req.call_id) || !KINDS.contains(&req.kind.as_str()) {
@@ -129,9 +140,13 @@ impl Inner {
                 _ => {}
             }
         }
-        // A restart or a renegotiation is for the device of the call in progress, never a broadcast.
-        if (req.kind == "reoffer" || req.kind == "renegotiate") && (req.to_own_devices || req.target_device.is_none()) {
+        // A restart, a renegotiation or a move is for the device of the call in progress, never a
+        // broadcast.
+        if matches!(req.kind.as_str(), "reoffer" | "renegotiate" | "move") && (req.to_own_devices || req.target_device.is_none()) {
             return Err(CoreError::invalid("a call restart needs its target device"));
+        }
+        if req.kind == "move" && !valid_move(&data) {
+            return Err(CoreError::invalid("invalid call signal"));
         }
         let signal = CallSignal { call_id: req.call_id, kind: req.kind, data, target_device: req.target_device, group_id: None };
         // Stored by the server (not "online only"): a callee that is briefly offline still
@@ -151,7 +166,8 @@ impl Inner {
         match s.kind.as_str() {
             "offer" | "answer" | "reoffer" | "renegotiate" if !call_checks::valid_sdp_signal(&s.data) => return Ok(()),
             // A restart or a renegotiation names the device of the call in progress.
-            "reoffer" | "renegotiate" if s.target_device.is_none() => return Ok(()),
+            "reoffer" | "renegotiate" | "move" if s.target_device.is_none() => return Ok(()),
+            "move" if !valid_move(&s.data) => return Ok(()),
             "ice" => match call_checks::clean_ice_signal(&s.data) {
                 Some(data) => s.data = data,
                 None => return Ok(()),

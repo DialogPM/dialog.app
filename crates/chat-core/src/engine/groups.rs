@@ -559,6 +559,45 @@ impl Inner {
         Ok(b64(crypto::aead_seal(key, &serde_json::to_vec(md)?, METADATA_AAD)?))
     }
 
+    /// The group for a call with exactly these people (adding a person to a one-to-one call,
+    /// see engine/calls.rs "move"): a group we are in whose members are just us and them, or a
+    /// new one named `name`. It is an ordinary group and stays in the chat list.
+    pub async fn group_for_call(&self, req: CallGroupRequest) -> Result<Conversation> {
+        let me = self.me()?;
+        let mut wanted: Vec<String> = req.account_ids.iter().filter(|a| **a != me).cloned().collect();
+        wanted.sort();
+        wanted.dedup();
+        if wanted.len() < 2 || wanted.len() >= super::group_calls::MAX_PARTICIPANTS {
+            return Err(CoreError::invalid("a call group needs two to seven other people"));
+        }
+        if wanted.iter().any(|a| self.is_blocked(a)) {
+            return Err(CoreError::invalid("cannot call this account"));
+        }
+        let ids: Vec<String> = self
+            .db
+            .borrow()
+            .conn
+            .prepare("SELECT group_id FROM groups WHERE left_group = 0 ORDER BY group_id")
+            .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect())?;
+        for gid in ids {
+            let Some(g) = self.group_row(&gid)? else { continue };
+            let mut others: Vec<&str> = g.members.iter().map(|m| m.account_id.as_str()).filter(|a| *a != me).collect();
+            others.sort_unstable();
+            // Everyone must be a member an admin vouched for, or the call would not reach them.
+            let same = g.members.iter().any(|m| m.account_id == me)
+                && others.len() == wanted.len()
+                && others.iter().zip(&wanted).all(|(a, b)| *a == b.as_str())
+                && wanted.iter().all(|a| self.is_attested_member(&gid, a));
+            if !same {
+                continue;
+            }
+            if let Some(conv) = self.conversation_id_for_group(&gid)? {
+                return self.conversation_model(&self.conversation_row(&conv)?);
+            }
+        }
+        self.create_group(CreateGroupRequest { name: req.name, description: None, member_account_ids: wanted, avatar_path: None, settings: None }).await
+    }
+
     pub async fn create_group(&self, req: CreateGroupRequest) -> Result<Conversation> {
         self.create_group_with(req, None).await
     }

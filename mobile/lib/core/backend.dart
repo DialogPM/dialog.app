@@ -905,6 +905,9 @@ class Backend {
           .toList();
 
   // --- groups -----------------------------------------------------------------
+  /// The group for a call with exactly these people (found, or created with [name]).
+  Future<Conversation> groupForCall({required List<String> accountIds, required String name}) async =>
+      Conversation.fromJson(await _obj('group_for_call', {'account_ids': accountIds, 'name': name}));
   Future<Conversation> createGroup({
     required String name,
     String? description,

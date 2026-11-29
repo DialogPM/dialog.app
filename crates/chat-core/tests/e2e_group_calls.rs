@@ -135,6 +135,32 @@ async fn group_calls() {
     let m: SendMessageRequest = serde_json::from_value(json!({ "conversation_id": bid, "text": "hi from bob" })).unwrap();
     bob.core.run(move |i| async move { i.send_message(m).await }).await.unwrap();
     ana.wait_event("bob's message", |n, v| n == "message" && v["message"]["text"] == "hi from bob").await;
+    // --- the group of a call that a person is added to -----------------------------------
+    // The same people as "Call team": that group is used again, whatever the order, and no
+    // other group appears. With Dan instead of Cris there is none yet: one is created.
+    let ids = vec![c.account_id.clone(), b.account_id.clone()];
+    let req: CallGroupRequest = serde_json::from_value(json!({ "account_ids": ids, "name": "ignored" })).unwrap();
+    let same = ana.core.run(move |i| async move { i.group_for_call(req).await }).await.unwrap();
+    assert_eq!(same.id, group.id, "a group with exactly these members is used again");
+    assert_eq!(same.title, "Call team");
+    let number = d.number.clone();
+    ana.core.run(move |i| async move { i.add_contact_by_number(&number, None).await }).await.unwrap();
+    let ids = vec![b.account_id.clone(), d.account_id.clone()];
+    let req: CallGroupRequest = serde_json::from_value(json!({ "account_ids": ids, "name": "Bob, Dan" })).unwrap();
+    let other = ana.core.run(move |i| async move { i.group_for_call(req).await }).await.unwrap();
+    assert_ne!(other.id, group.id, "other people: another group");
+    assert_eq!(other.title, "Bob, Dan");
+    let ids = vec![d.account_id.clone(), b.account_id.clone()];
+    let req: CallGroupRequest = serde_json::from_value(json!({ "account_ids": ids, "name": "again" })).unwrap();
+    let again = ana.core.run(move |i| async move { i.group_for_call(req).await }).await.unwrap();
+    assert_eq!(again.id, other.id, "asked twice: one group");
+    // One other person is a one-to-one call, not a group.
+    let req: CallGroupRequest = serde_json::from_value(json!({ "account_ids": [b.account_id.clone()], "name": "x" })).unwrap();
+    assert!(ana.core.run(move |i| async move { i.group_for_call(req).await }).await.is_err());
+    // Ana leaves that second group again: Dan stays outside every call below.
+    let oid = other.id.clone();
+    ana.core.run(move |i| async move { i.leave_group(&oid).await }).await.unwrap();
+
     // Cris muted the group: the call does not ring there, it only shows as in progress.
     let patch: ConversationSettingsPatch = serde_json::from_value(json!({ "conversation_id": cris_conv, "muted_until": -1 })).unwrap();
     cris.core.run(move |i| async move { i.set_conversation_settings(patch).await }).await.unwrap();

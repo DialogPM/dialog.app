@@ -380,21 +380,25 @@ async fn full_flow() {
     let req = signal(&a_acc.account_id, "offer", serde_json::json!({ "sdp": bad }), None, false);
     bob.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
     // Bob calls Alice: both of her devices ring.
-    let req = signal(&a_acc.account_id, "offer", serde_json::json!({ "sdp": offer_sdp }), None, false);
+    // What the caller's version can do during the call (`caps`: turning the camera on in a
+    // voice call) travels with the offer, and with the answer below.
+    let req = signal(&a_acc.account_id, "offer", serde_json::json!({ "sdp": offer_sdp, "video": false, "caps": ["camera"] }), None, false);
     bob.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
     let offer = alice.wait_event("call offer", call_kind("offer")).await;
     alice2.wait_event("call offer on device 2", call_kind("offer")).await;
     assert_eq!(offer["account_id"], b_acc.account_id.as_str());
     assert_eq!(offer["data"]["sdp"], offer_sdp.as_str());
+    assert_eq!(offer["data"]["caps"], serde_json::json!(["camera"]));
     let offers = alice.events.0.lock().unwrap().iter().filter(|(n, v)| call_kind("offer")(n, v)).count();
     assert_eq!(offers, 1, "the data channel offer must be dropped");
     assert_eq!(offer["conversation_id"], conv.id.as_str());
     let bob_device = offer["device_id"].as_u64().unwrap() as u32;
     // Alice answers on device 1, to Bob's calling device, and stops the ringing elsewhere.
-    let req = signal(&b_acc.account_id, "answer", serde_json::json!({ "sdp": answer_sdp }), Some(bob_device), false);
+    let req = signal(&b_acc.account_id, "answer", serde_json::json!({ "sdp": answer_sdp, "caps": ["camera"] }), Some(bob_device), false);
     alice.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
     let answer = bob.wait_event("call answer", call_kind("answer")).await;
     assert_eq!(answer["device_id"], a_acc.device_id);
+    assert_eq!(answer["data"]["caps"], serde_json::json!(["camera"]));
     let req = signal("", "hangup", serde_json::json!({ "reason": "answered_elsewhere" }), None, true);
     alice.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
     let elsewhere = alice2.wait_event("answered elsewhere", call_kind("hangup")).await;
@@ -439,6 +443,18 @@ async fn full_flow() {
     bob.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
     let request = alice.wait_event("screen request", call_kind("screen")).await;
     assert_eq!(request["data"]["request"], true);
+    // "move": a person is added and the call continues as a group call. Only for the device of
+    // the call in progress, and only naming a group and the call started in it.
+    let moved = serde_json::json!({ "group_id": "0b7e5c5e-8f0a-4b0e-9d67-0d2d0f1c2a3b", "call_id": "group-call-1" });
+    let req = signal(&b_acc.account_id, "move", moved.clone(), None, false);
+    assert!(alice.core.run(move |i| async move { i.call_signal(req).await }).await.is_err(), "a move names its device");
+    let req = signal(&b_acc.account_id, "move", serde_json::json!({ "group_id": "not-a-group", "call_id": "group-call-1" }), Some(bob_device), false);
+    assert!(alice.core.run(move |i| async move { i.call_signal(req).await }).await.is_err(), "a move names a group");
+    let req = signal(&b_acc.account_id, "move", moved.clone(), Some(bob_device), false);
+    alice.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
+    let got = bob.wait_event("call moved", call_kind("move")).await;
+    assert_eq!(got["data"], moved);
+    assert_eq!(got["device_id"], a_acc.device_id);
     // History entry, once.
     for _ in 0..2 {
         let rec: chat_core::engine::RecordCallRequest = serde_json::from_value(serde_json::json!({

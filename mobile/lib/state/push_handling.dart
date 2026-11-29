@@ -22,7 +22,7 @@ import '../services/notifications.dart';
 import '../services/push.dart';
 import 'call_settings.dart' show callsAllowed;
 import 'calls.dart';
-import 'group_calls.dart' show groupCallKitId, groupCallState, handleGroupCallKitAction, setGroupMuted;
+import 'group_calls.dart' show groupCallOwnsKit, groupCallState, handleGroupCallKitAction, setGroupMuted;
 import 'events.dart' show appInForeground;
 import 'profiles.dart' show switchAccount;
 
@@ -43,14 +43,15 @@ void initPushHandling() {
   Notifications.instance.onCallAction = (action, callId) => unawaited(handleCallAction(action, callId));
   Notifications.instance.onOpenProfiles = _openProfiles;
   CallKit.onIncoming = (callId, tag) => unawaited(_onCallKitIncoming(callId, tag));
-  // Group calls are known to CallKit as "g:<conversation id>" (group_calls.dart).
+  // Group calls are known to CallKit as "g:<conversation id>", or by the id of the one-to-one
+  // call that continued as a group call (group_calls.dart).
   CallKit.onAnswer = (callId) =>
-      unawaited(callId.startsWith('g:') ? handleGroupCallKitAction('answer', callId) : handleCallAction('answer', callId));
+      unawaited(groupCallOwnsKit(callId) ? handleGroupCallKitAction('answer', callId) : handleCallAction('answer', callId));
   CallKit.onEnd = (callId) =>
-      unawaited(callId.startsWith('g:') ? handleGroupCallKitAction('end', callId) : handleCallAction('decline', callId));
+      unawaited(groupCallOwnsKit(callId) ? handleGroupCallKitAction('end', callId) : handleCallAction('decline', callId));
   CallKit.onMute = (callId, muted) {
-    if (callId.startsWith('g:')) {
-      if (groupCallState.value != null && groupCallKitId(groupCallState.value!.conversationId) == callId) setGroupMuted(muted);
+    if (groupCallOwnsKit(callId)) {
+      if (groupCallState.value != null) setGroupMuted(muted);
     } else if (callState.value?.callId == callId) {
       setCallMuted(muted);
     }

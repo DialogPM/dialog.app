@@ -630,6 +630,15 @@ pub struct CreateGroupRequest {
     pub settings: Option<GroupSettingsPatch>,
 }
 
+/// The people of a call that becomes a group call (engine/groups.rs `group_for_call`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct CallGroupRequest {
+    /// Everyone but us.
+    pub account_ids: Vec<String>,
+    /// Name of the group if one has to be created.
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateGroupRequest {
     pub conversation_id: String,

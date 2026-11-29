@@ -15,6 +15,23 @@
 // in place of its camera; in a voice call it adds the section with a "renegotiate" offer, which
 // we answer). "media" `{screen: bool}` tells what the peer's video is; "screen" `{request: true}`
 // asks for it, `{declined: true}` says no (we answer `unsupported: true` when asked).
+//
+// Camera in a voice call (call_camera.dart): either side can turn its camera on later. Its video
+// section is added with a "renegotiate" offer of ours, on the same peer connection, so the call's
+// encryption does not change. Each side turns on only its own camera; the peer learns it from
+// "media" `{camera: true}` and can then turn on its own. Both sides announce the ability in the
+// call's offer / answer (`caps: ["camera"]`): with a peer on an older version, which would never
+// show the video, the camera is not started and the user is told why.
+//
+// Adding a person ([addToCall]): the call continues as a group call on the existing full mesh
+// (group_calls.dart), in a group with exactly these people (one that exists, or a new one). We
+// start the group call, tell the peer with "move" `{group_id, call_id}`, and the peer joins it by
+// itself; the added person gets an ordinary group call it can decline. Each side ends the
+// one-to-one call only once its pair with the other is connected in the group call, so the voice
+// does not drop; if that does not happen in time the group call is left and this call goes on.
+// Only with a peer that announced "group" in `caps`: an older version would drop the "move".
+// On iOS the group call takes over this call's entry on the system call screen (CallKit), which
+// owns the audio session: ending that entry would cut the sound of the group call.
 
 import 'dart:async';
 import 'dart:io';
@@ -25,6 +42,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../app/globals.dart';
 import '../core/backend.dart';
+import '../core/models.dart';
 import '../l10n/i18n.dart';
 import '../services/call_sounds.dart';
 import '../services/callkit.dart';
@@ -33,9 +51,11 @@ import '../services/voice_fx.dart';
 import '../services/security.dart';
 import '../widgets/toast.dart';
 import 'call_audio.dart';
+import 'call_camera.dart';
 import 'call_checks.dart';
 import 'call_settings.dart';
-import 'group_calls.dart' show groupCallState;
+import 'group_calls.dart'
+    show GroupCallPhase, groupCallState, groupCallsOngoing, joinGroupCall, leaveGroupCall, refreshGroupCall, startGroupCall;
 import 'dnd.dart' show dndActive;
 import 'events.dart' show appInForeground;
 
@@ -52,6 +72,13 @@ const _restartEvery = Duration(seconds: 8);
 const _iceBatch = Duration(milliseconds: 120);
 /// A request to see the peer's screen is given up (button enabled again) after this long.
 const _askTimeout = Duration(seconds: 30);
+/// A call being moved into a group call goes on as it was if the two of us are not connected
+/// there after this long.
+const _moveTimeout = Duration(seconds: 25);
+/// How long the peer's group and its call may take to reach us after its "move".
+const _moveWait = Duration(seconds: 15);
+/// People added in one go (a group call holds 8 devices).
+const callAddMax = 6;
 
 enum CallPhase { outgoing, incoming, connecting, active }
 
@@ -73,6 +100,15 @@ class CallState {
   final bool cameraOn;
   /// The peer's camera is sending.
   final bool remoteCameraOn;
+  /// The peer's version shows a camera turned on during a voice call (call_camera.dart); known
+  /// once the call is answered.
+  final bool peerCanCamera;
+  /// Our camera is being turned on (the system may be asking for permission).
+  final bool cameraStarting;
+  /// The peer's version follows the call into a group call when a person is added.
+  final bool peerCanGroup;
+  /// The call is being moved into a group call (a person was added).
+  final bool moving;
   /// The peer's video is its screen, not its camera.
   final bool remoteScreenOn;
   /// We asked to see the peer's screen and wait for it.
@@ -108,6 +144,10 @@ class CallState {
     required this.video,
     required this.cameraOn,
     required this.remoteCameraOn,
+    this.peerCanCamera = false,
+    this.cameraStarting = false,
+    this.peerCanGroup = false,
+    this.moving = false,
     this.remoteScreenOn = false,
     this.screenAsked = false,
     this.streamVersion = 0,
@@ -125,6 +165,11 @@ class CallState {
 
   bool get hasCamera => localStream?.getVideoTracks().isNotEmpty ?? false;
 
+  bool get inProgress => phase == CallPhase.connecting || phase == CallPhase.active;
+
+  /// The video layout: a video call, or a voice call in which a camera was turned on.
+  bool get videoShown => videoLayout(video: video, cameraOn: cameraOn, remoteCameraOn: remoteCameraOn);
+
   /// The peer's screen is on the wire and received.
   bool get remoteScreen => remoteScreenOn && (remoteStream?.getVideoTracks().isNotEmpty ?? false);
 
@@ -134,6 +179,10 @@ class CallState {
     bool? muted,
     bool? cameraOn,
     bool? remoteCameraOn,
+    bool? peerCanCamera,
+    bool? cameraStarting,
+    bool? peerCanGroup,
+    bool? moving,
     bool? remoteScreenOn,
     bool? screenAsked,
     int? streamVersion,
@@ -160,6 +209,10 @@ class CallState {
         video: video,
         cameraOn: cameraOn ?? this.cameraOn,
         remoteCameraOn: remoteCameraOn ?? this.remoteCameraOn,
+        peerCanCamera: peerCanCamera ?? this.peerCanCamera,
+        cameraStarting: cameraStarting ?? this.cameraStarting,
+        peerCanGroup: peerCanGroup ?? this.peerCanGroup,
+        moving: moving ?? this.moving,
         remoteScreenOn: remoteScreenOn ?? this.remoteScreenOn,
         screenAsked: screenAsked ?? this.screenAsked,
         streamVersion: streamVersion ?? this.streamVersion,
@@ -216,6 +269,13 @@ class _Session {
   Timer? askTimer;
   /// Caller: an ICE restart offer is waiting for its answer.
   bool restartPending = false;
+  /// Our renegotiation offer (the camera's video section) waits for its answer.
+  bool renegotiatePending = false;
+  Timer? renegotiateTimer;
+  /// The group call (its conversation) this call is being moved into, until we are connected
+  /// to the peer there.
+  String? moveConversation;
+  Timer? moveTimer;
   DateTime? lastRestart;
   void Function()? stopSound;
   bool ended = false;
@@ -449,6 +509,52 @@ Future<void> _restartIce(_Session s) async {
   }
 }
 
+/// A new offer for the media of the call in progress (our camera's video section), on the same
+/// peer connection, from either side; answered with a plain "answer". Waits for a stable
+/// signaling state (an ICE restart in flight) and gives up after a few tries.
+Future<void> _renegotiate(_Session s, [int attempt = 0]) async {
+  s.renegotiateTimer = null;
+  final pc = s.pc;
+  if (_session != s || s.ended || pc == null || s.peerDevice == null) return;
+  if (s.restartPending || await pc.getSignalingState() != RTCSignalingState.RTCSignalingStateStable) {
+    if (attempt < 5 && _session == s && !s.ended) {
+      s.renegotiateTimer = Timer(const Duration(seconds: 1), () => unawaited(_renegotiate(s, attempt + 1)));
+    }
+    return;
+  }
+  try {
+    final offer = tuned(await pc.createOffer());
+    if (_session != s || s.ended) return;
+    await pc.setLocalDescription(offer);
+    if (_session != s || s.ended) return;
+    s.renegotiatePending = true;
+    await _signal('renegotiate', {'sdp': offer.sdp});
+  } catch (e) {
+    debugPrint('call: renegotiation failed: $e');
+  }
+}
+
+/// The peer's offer arrived: false when it must be ignored (ours waits for its answer and we
+/// are the caller). As the callee we give way: our offer is withdrawn and made again once the
+/// peer's is answered (call_camera.dart).
+Future<bool> _yieldToOffer(_Session s, RTCPeerConnection pc) async {
+  final pending = await pc.getSignalingState() == RTCSignalingState.RTCSignalingStateHaveLocalOffer;
+  switch (offerClash(ourOfferPending: pending, outgoing: callState.value?.outgoing ?? true)) {
+    case OfferClash.none:
+      return true;
+    case OfferClash.ignore:
+      return false;
+    case OfferClash.yield_:
+      await pc.setLocalDescription(RTCSessionDescription('', 'rollback'));
+      if (s.renegotiatePending) {
+        s.renegotiatePending = false;
+        s.renegotiateTimer?.cancel();
+        s.renegotiateTimer = Timer(const Duration(milliseconds: 500), () => unawaited(_renegotiate(s)));
+      }
+      return true;
+  }
+}
+
 Future<void> _applyRemoteIce() async {
   final s = _session;
   final pc = s?.pc;
@@ -465,18 +571,22 @@ Future<void> _applyRemoteIce() async {
 }
 
 /// [local]: ended by the user here; [failed]: the connection was lost (for CallKit).
-void _cleanup({bool local = false, bool failed = false}) {
+/// [moved]: the call continues as a group call, which keeps this call's entry on the system
+/// call screen and the voice effects it set up.
+void _cleanup({bool local = false, bool failed = false, bool moved = false}) {
   final s = _session;
   if (s == null) return;
   s.ended = true;
+  s.moveTimer?.cancel();
   _stopSound();
   s.iceTimer?.cancel();
   s.ringTimer?.cancel();
   s.disconnectTimer?.cancel();
   s.restartTimer?.cancel();
+  s.renegotiateTimer?.cancel();
   s.askTimer?.cancel();
   s.qualityTimer?.cancel();
-  unawaited(VoiceFxNative.configure('none', false));
+  if (!moved) unawaited(VoiceFxNative.configure('none', false));
   final stream = s.stream;
   final pc = s.pc;
   _session = null;
@@ -484,7 +594,7 @@ void _cleanup({bool local = false, bool failed = false}) {
   callMinimized.value = false;
   // The ringing notification / system call screen go with the call.
   unawaited(Notifications.instance.cancelCall());
-  unawaited(CallKit.end(s.callId, local: local, failed: failed));
+  if (!moved) unawaited(CallKit.end(s.callId, local: local, failed: failed));
   unawaited(setShowOverLockScreen(false));
   // Released after the call screen has dropped its renderers (next frames).
   Future<void>.delayed(const Duration(milliseconds: 400), () async {
@@ -497,7 +607,7 @@ void _cleanup({bool local = false, bool failed = false}) {
 }
 
 /// Ends the current call, records it in the conversation and optionally tells the peer.
-Future<void> _endCall(String status, {required bool notifyPeer, String? reason}) async {
+Future<void> _endCall(String status, {required bool notifyPeer, String? reason, bool moved = false}) async {
   final call = callState.value;
   final s = _session;
   if (call == null || s == null || s.ended) return;
@@ -505,7 +615,7 @@ Future<void> _endCall(String status, {required bool notifyPeer, String? reason})
   final now = DateTime.now().millisecondsSinceEpoch;
   final duration = call.connectedAt != null ? now - call.connectedAt! : 0;
   final finalStatus = call.connectedAt != null ? 'answered' : status;
-  _cleanup(local: notifyPeer && status != 'failed', failed: status == 'failed');
+  _cleanup(local: notifyPeer && status != 'failed', failed: status == 'failed', moved: moved);
   try {
     await backend.recordCall(
       conversationId: call.conversationId,
@@ -572,7 +682,7 @@ Future<void> startCall(String conversationId, {bool video = false}) async {
   final offer = tuned(await pc.createOffer());
   await pc.setLocalDescription(offer);
   if (_session != s) return;
-  await _signal('offer', {'sdp': offer.sdp, 'video': video});
+  await _signal('offer', {'sdp': offer.sdp, 'video': video, 'caps': callCaps});
   unawaited(_playSound(s, startRingback));
   s.ringTimer = Timer(_ringTimeout, () => unawaited(_endCall('missed', notifyPeer: true, reason: 'timeout')));
 }
@@ -613,7 +723,7 @@ Future<void> acceptCall() async {
   final answer = tuned(await pc.createAnswer());
   await pc.setLocalDescription(answer);
   if (_session != s) return;
-  await _signal('answer', {'sdp': answer.sdp});
+  await _signal('answer', {'sdp': answer.sdp, 'caps': callCaps});
   if (call.video && stream.getVideoTracks().isEmpty) unawaited(_signal('media', {'camera': false}));
   // Our other devices stop ringing.
   unawaited(_signal('hangup', {'reason': 'answered_elsewhere'}, true));
@@ -632,6 +742,14 @@ Future<void> hangUp() async {
   final call = callState.value;
   if (call == null) return;
   if (call.phase == CallPhase.incoming) return declineCall();
+  // Hung up while the call was being moved into a group call: out of that one too.
+  final s = _session;
+  final moving = s?.moveConversation;
+  if (s != null && moving != null) {
+    s.moveTimer?.cancel();
+    s.moveConversation = null;
+    if (groupCallState.value?.conversationId == moving) unawaited(leaveGroupCall());
+  }
   await _endCall(call.outgoing && call.connectedAt == null ? 'cancelled' : 'answered', notifyPeer: true);
 }
 
@@ -654,7 +772,7 @@ void setCallMuted(bool muted) {
 
 const _qualityEvery = Duration(seconds: 2);
 
-/// Updates the "weak connection" notice; in a video call, stops our camera when the
+/// Updates the "weak connection" notice; while our camera is on, stops it when the
 /// connection cannot carry it any more (6 s below [videoMinBitrate]), so the voice stays clear.
 Future<void> _checkQuality(_Session s) async {
   final pc = s.pc;
@@ -670,7 +788,7 @@ Future<void> _checkQuality(_Session s) async {
   if (call.quality != q.level || call.qualityWho != q.who) _set((c) => c.copyWith(quality: q.level, qualityWho: () => q.who));
   final low = q.outBitrate != null && q.outBitrate! < videoMinBitrate && q.level != QualityLevel.good;
   s.lowBitrate = low ? s.lowBitrate + 1 : 0;
-  if (call.video && call.cameraOn && s.lowBitrate >= 3) {
+  if (call.cameraOn && s.lowBitrate >= 3) {
     s.lowBitrate = 0;
     toggleCamera();
     _set((c) => c.copyWith(autoCameraOff: true));
@@ -699,10 +817,70 @@ Future<void> setVoiceEffect({String? effect, bool? denoise}) async {
   }
 }
 
+/// Turns our camera on in a call that has none of ours yet: a voice call (or a video call whose
+/// camera was unavailable at the start). The video section is added to the call's own peer
+/// connection with a "renegotiate" offer; the peer sees the picture and can turn on its own
+/// camera the same way. Only for a peer that said it supports it (call_camera.dart): an older
+/// version would answer and never show the video.
+Future<void> _startCamera() async {
+  final call = callState.value;
+  final s = _session;
+  if (call == null || s == null || s.ended || s.pc == null || s.stream == null || s.peerDevice == null) return;
+  if (call.cameraStarting || !call.inProgress) return;
+  if (!call.peerCanCamera) {
+    showToast(tr('call.cameraNeedsUpdate', args: {'name': call.peerName}));
+    return;
+  }
+  _set((c) => c.copyWith(cameraStarting: true));
+  MediaStream? camera;
+  var added = false;
+  try {
+    camera = await navigator.mediaDevices.getUserMedia({'audio': false, 'video': _video});
+    final tracks = camera.getVideoTracks();
+    final pc = s.pc;
+    final stream = s.stream;
+    // The call ended while the system asked for the camera.
+    if (_session != s || s.ended || pc == null || stream == null || tracks.isEmpty || stream.getVideoTracks().isNotEmpty) {
+      await _release(camera);
+      if (_session == s) _set((c) => c.copyWith(cameraStarting: false));
+      return;
+    }
+    final track = tracks.first;
+    // In our stream (the peer sees one stream). Also takes over a section that so far only
+    // receives the peer's video.
+    await pc.addTrack(track, stream);
+    // Kept in the call's stream: the call's end stops it, the preview shows it.
+    await stream.addTrack(track);
+    added = true;
+  } catch (e) {
+    debugPrint('camera unavailable for call: $e');
+    if (camera != null && !added) {
+      try {
+        await _release(camera);
+      } catch (_) {}
+    }
+    if (_session == s) {
+      _set((c) => c.copyWith(cameraStarting: false));
+      showToast(tr('call.cameraError'));
+    }
+    return;
+  }
+  if (_session != s || s.ended) return;
+  // The phone is held in front of the face now: the loudspeaker, as in a video call.
+  _set((c) => c.copyWith(cameraStarting: false, cameraOn: true, autoCameraOff: false, localStream: s.stream, speaker: true));
+  unawaited(Helper.setSpeakerphoneOn(true).catchError((_) {}));
+  unawaited(_signal('media', {'camera': true}));
+  unawaited(_renegotiate(s));
+}
+
 void toggleCamera() {
   final call = callState.value;
   final s = _session;
   final tracks = s?.stream?.getVideoTracks() ?? const <MediaStreamTrack>[];
+  if (call != null && s != null && tracks.isEmpty) {
+    unawaited(_startCamera());
+    return;
+  }
   if (call == null || s == null || tracks.isEmpty) return;
   final on = !call.cameraOn;
   tracks.first.enabled = on;
@@ -731,6 +909,139 @@ Future<void> toggleSpeaker() async {
   } catch (e) {
     debugPrint('speakerphone: $e');
   }
+}
+
+// --- adding a person: the call continues as a group call ------------------------------------
+
+/// The move did not happen: this call goes on as it was.
+void _moveFailed(_Session s, {required bool tell}) {
+  if (_session != s || s.ended) return;
+  s.moveTimer?.cancel();
+  final conversationId = s.moveConversation;
+  s.moveConversation = null;
+  _set((c) => c.copyWith(moving: false));
+  // Out of the group call we entered for it (the added person may still be ringing: the call
+  // there ends when the last one leaves).
+  if (conversationId != null && groupCallState.value?.conversationId == conversationId) unawaited(leaveGroupCall());
+  if (tell) showToast(tr('call.addFailed'));
+}
+
+/// We are in the group call of [conversationId]: this call ends once the peer is connected
+/// there ([callMovedTo]), or goes on if that takes too long.
+void _awaitMove(_Session s, String conversationId, {required bool tell}) {
+  s.moveConversation = conversationId;
+  s.moveTimer?.cancel();
+  s.moveTimer = Timer(_moveTimeout, () => _moveFailed(s, tell: tell));
+}
+
+bool _inGroupCall(String conversationId) {
+  final g = groupCallState.value;
+  return g != null && g.conversationId == conversationId && g.phase == GroupCallPhase.active;
+}
+
+/// Adds people to the call: it continues as a group call with them (see the top of the file).
+Future<void> addToCall(List<String> accountIds) async {
+  final call = callState.value;
+  final s = _session;
+  if (call == null || s == null || s.ended || s.peerDevice == null || call.phase != CallPhase.active || call.moving) return;
+  if (!call.peerCanGroup) {
+    showToast(tr('call.addNeedsUpdate', args: {'name': call.peerName}));
+    return;
+  }
+  final added = accountIds.toSet().where((id) => id != call.peerAccountId).take(callAddMax).toList();
+  if (added.isEmpty || groupCallState.value != null) return;
+  _set((c) => c.copyWith(moving: true));
+  final names = [
+    appData.profile?.name ?? '',
+    call.peerName,
+    for (final id in added) appData.contacts[id]?.displayName ?? '',
+  ];
+  final String conversationId;
+  final String groupId;
+  try {
+    final conv = await backend.groupForCall(accountIds: [call.peerAccountId, ...added], name: callGroupName(names));
+    final gid = conv.groupId;
+    if (gid == null) throw StateError('not a group');
+    store.upsertConversation(conv);
+    conversationId = conv.id;
+    groupId = gid;
+  } catch (e) {
+    debugPrint('call: group for the call: $e');
+    _moveFailed(s, tell: true);
+    return;
+  }
+  if (_session != s || s.ended) return;
+  // Our camera goes along if it is on; nobody else's starts by itself.
+  await startGroupCall(conversationId, video: callState.value?.cameraOn == true, movingFrom: call.callId);
+  // This call ended meanwhile: the group call (if we got in) simply goes on.
+  if (_session != s || s.ended) return;
+  final callId = groupCallState.value?.callId ?? '';
+  if (!_inGroupCall(conversationId) || callId.isEmpty) {
+    _moveFailed(s, tell: true);
+    return;
+  }
+  _awaitMove(s, conversationId, tell: true);
+  await _signal('move', {'group_id': groupId, 'call_id': callId});
+}
+
+/// The peer added a person: we join the group call it started and this call ends once we are
+/// connected to the peer there. Only a call the peer itself started, in a group we are in.
+Future<void> _followMove(_Session s, String groupId, String callId) async {
+  final call = callState.value;
+  if (call == null) return;
+  _set((c) => c.copyWith(moving: true));
+  final deadline = DateTime.now().add(_moveWait);
+  String? conversationId;
+  // The new group and its call arrive on their own (group messages), maybe after the "move".
+  while (_session == s && !s.ended && DateTime.now().isBefore(deadline)) {
+    Conversation? conv;
+    for (final c in appData.conversations.values) {
+      if (c.groupId == groupId) conv = c;
+    }
+    if (conv != null) {
+      await refreshGroupCall(conv.id);
+      final info = groupCallsOngoing.value[conv.id];
+      if (info != null && !info.ended && info.callId == callId && info.startedBy == call.peerAccountId) {
+        conversationId = conv.id;
+        break;
+      }
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+  }
+  if (_session != s || s.ended) return;
+  if (conversationId == null || groupCallState.value != null) {
+    _moveFailed(s, tell: false);
+    return;
+  }
+  showToast(tr('call.movedToGroup', args: {'name': call.peerName}));
+  await joinGroupCall(conversationId, video: callState.value?.cameraOn == true, movingFrom: call.callId);
+  if (_session != s || s.ended) return;
+  if (!_inGroupCall(conversationId)) {
+    _moveFailed(s, tell: false);
+    return;
+  }
+  _awaitMove(s, conversationId, tell: false);
+}
+
+/// From the group call (group_calls.dart): our pair with [accountId] is connected there. If that
+/// is the call this one is being moved into, this one is over (no gap in the voice).
+void callMovedTo(String conversationId, String accountId) {
+  final call = callState.value;
+  final s = _session;
+  if (call == null || s == null || s.ended || s.moveConversation != conversationId || call.peerAccountId != accountId) return;
+  s.moveTimer?.cancel();
+  s.moveConversation = null;
+  unawaited(_endCall('answered', notifyPeer: true, reason: 'moved', moved: true));
+}
+
+/// From the group call: the user left it. If this call was being moved there, the user hung
+/// up: this call ends too (a failed move clears the target first and keeps the call).
+void callMoveLeft(String conversationId) {
+  final s = _session;
+  if (s == null || s.ended || s.moveConversation != conversationId) return;
+  s.moveTimer?.cancel();
+  s.moveConversation = null;
+  unawaited(hangUp());
 }
 
 /// Asks the peer (a desktop) to share its screen.
@@ -863,6 +1174,8 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
         video: video,
         cameraOn: video,
         remoteCameraOn: video,
+        peerCanCamera: peerSupportsCamera(ev.data),
+        peerCanGroup: peerSupportsGroup(ev.data),
         speaker: video,
         startedAt: DateTime.now().millisecondsSinceEpoch,
       );
@@ -906,6 +1219,21 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
     case 'ringing':
       if (current?.outgoing == true) _set((c) => c.copyWith(ringing: true));
     case 'answer':
+      if (current != null && s != null && s.renegotiatePending && !s.restartPending && ev.deviceId == s.peerDevice && current.inProgress) {
+        // Answer to our renegotiation (our camera's video section).
+        final sdp = _sdpOf(ev.data);
+        final pc = s.pc;
+        if (sdp == null || pc == null) return;
+        s.renegotiatePending = false;
+        try {
+          await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+          // The video sender is new: voice keeps its priority over it.
+          unawaited(prioritizeAudio(pc));
+        } catch (e) {
+          debugPrint('call: renegotiation answer rejected: $e');
+        }
+        return;
+      }
       if (current != null && current.outgoing && s != null && s.restartPending && ev.deviceId == s.peerDevice) {
         // Answer to our ICE restart.
         final sdp = _sdpOf(ev.data);
@@ -931,7 +1259,7 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
       s.peerDevice = ev.deviceId;
       _stopSound();
       s.ringTimer?.cancel();
-      _set((c) => c.copyWith(phase: CallPhase.connecting));
+      _set((c) => c.copyWith(phase: CallPhase.connecting, peerCanCamera: peerSupportsCamera(ev.data), peerCanGroup: peerSupportsGroup(ev.data)));
       if (current.video && callState.value?.cameraOn == false) unawaited(_signal('media', {'camera': false}));
       await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
       s.remoteDescriptionSet = true;
@@ -954,6 +1282,8 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
       s.remoteIce.clear();
       s.remoteIceCount = 0;
       try {
+        // Our renegotiation offer gives way to the caller's restart.
+        await _yieldToOffer(s, pc);
         await pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
         final answer = tuned(await pc.createAnswer());
         if (_session != s || s.ended) return;
@@ -969,17 +1299,18 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
       await _applyRemoteIce();
       _flushLocalIce();
     case 'renegotiate':
-      // The media of the call in progress changed (the peer's screen in a voice call): a new
-      // offer from the device we talk to, on the same peer connection, answered like a restart.
+      // The media of the call in progress changed (the peer's screen or camera in a voice
+      // call): a new offer from the device we talk to, on the same peer connection, answered
+      // like a restart.
       if (current == null || s == null || ev.deviceId != s.peerDevice) return;
       if (current.phase != CallPhase.connecting && current.phase != CallPhase.active) return;
       final sdp = _sdpOf(ev.data);
       final pc = s.pc;
       if (sdp == null || pc == null) return;
-      // Our ICE restart offer is waiting for its answer: the peer (the callee) gives way and
-      // answers it first, then offers again.
-      if (await pc.getSignalingState() == RTCSignalingState.RTCSignalingStateHaveLocalOffer) return;
       try {
+        // An offer of ours is waiting for its answer (an ICE restart, or our camera): as the
+        // caller we keep it and the peer gives way; as the callee we give way.
+        if (!await _yieldToOffer(s, pc)) return;
         await pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
         final answer = tuned(await pc.createAnswer());
         if (_session != s || s.ended) return;
@@ -990,6 +1321,7 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
         debugPrint('call: renegotiation offer rejected: $e');
         return;
       }
+      unawaited(prioritizeAudio(pc));
       await _applyRemoteIce();
       _flushLocalIce();
     case 'ice':
@@ -1001,7 +1333,13 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
     case 'media':
       if (current == null || s == null || ev.deviceId != s.peerDevice) return;
       final camera = ev.data?['camera'];
-      if (camera is bool) _set((c) => c.copyWith(remoteCameraOn: camera));
+      if (camera is bool) {
+        // A voice call: the screen changes to the peer's picture, say why.
+        if (camera && !current.remoteCameraOn && !current.video && current.inProgress) {
+          showToast(tr('call.peerCameraStarted', args: {'name': current.peerName}));
+        }
+        _set((c) => c.copyWith(remoteCameraOn: camera));
+      }
       final screen = ev.data?['screen'];
       if (screen is bool) {
         if (screen) s.askTimer?.cancel();
@@ -1018,6 +1356,12 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
         final key = ev.data?['unsupported'] == true ? 'call.screenUnsupported' : 'call.screenDeclined';
         showToast(tr(key, args: {'name': current.peerName}));
       }
+    case 'move':
+      // The peer added a person: the call continues as a group call.
+      if (current == null || s == null || ev.deviceId != s.peerDevice || current.phase != CallPhase.active) return;
+      if (current.moving || groupCallState.value != null) return;
+      final target = moveTarget(ev.data);
+      if (target != null) unawaited(_followMove(s, target.groupId, target.callId));
     case 'busy':
       if (current != null && current.outgoing && current.phase == CallPhase.outgoing) {
         showToast(tr('call.busy', args: {'name': current.peerName}));
@@ -1044,7 +1388,14 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
           : current.phase == CallPhase.incoming
               ? 'missed'
               : 'answered';
-      await _endCall(status, notifyPeer: false);
+      // The peer is already connected to us in the group call this one was being moved into.
+      final moving = s.moveConversation;
+      final moved = reason == 'moved' && moving != null && _inGroupCall(moving);
+      if (moved) {
+        s.moveTimer?.cancel();
+        s.moveConversation = null;
+      }
+      await _endCall(status, notifyPeer: false, moved: moved);
   }
 }
 

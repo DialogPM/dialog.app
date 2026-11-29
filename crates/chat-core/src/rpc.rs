@@ -539,6 +539,7 @@ rpc_table! {
     search_messages(req: SearchReq) -> Vec<Message> => |i| i.search_messages(&req.query, req.conversation_id.as_deref(), req.limit);
     list_media(req: MediaReq) -> Vec<Message> => |i| i.list_media(&req.conversation_id, &req.kind, req.limit);
     create_group(req: CreateGroupRequest) -> Conversation => |i| i.create_group(req).await;
+    group_for_call(req: CallGroupRequest) -> Conversation => |i| i.group_for_call(req).await;
     get_group_info(req: ConvReq) -> GroupInfo => |i| i.group_info(&req.conversation_id);
     update_group(req: UpdateGroupRequest) -> GroupInfo => |i| i.update_group(req).await;
     add_group_members(req: MembersReq) -> GroupInfo => |i| i.add_group_members(&req.conversation_id, req.account_ids).await;
