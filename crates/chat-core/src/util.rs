@@ -31,7 +31,13 @@ pub fn normalize_number(input: &str) -> Option<String> {
     (digits.len() == 16 && !other).then_some(digits)
 }
 
-/// Normalizes a server URL: trims, adds https:// when missing, removes trailing slashes.
+/// The address the official server had before `chat.dialog.pm`: the same server, so an account
+/// made with it, and links and codes that carry it, are on the official one.
+const OLD_OFFICIAL_HOST: &str = "dialogapp.duckdns.org";
+const OFFICIAL_SERVER: &str = "https://chat.dialog.pm";
+
+/// Normalizes a server URL: trims, adds https:// when missing, removes trailing slashes. The
+/// official server's old address becomes its current one.
 pub fn normalize_server_url(input: &str) -> Option<String> {
     let s = input.trim().trim_end_matches('/');
     if s.is_empty() {
@@ -45,6 +51,9 @@ pub fn normalize_server_url(input: &str) -> Option<String> {
     // server on this machine or the local network (development, testing).
     if url.scheme() == "http" && !is_local_host(&url) {
         return None;
+    }
+    if url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(OLD_OFFICIAL_HOST)) && url.port().is_none() && url.path() == "/" {
+        return Some(OFFICIAL_SERVER.to_string());
     }
     Some(with_scheme)
 }
@@ -161,5 +170,11 @@ mod tests {
         assert_eq!(normalize_server_url("chat.example.com/").as_deref(), Some("https://chat.example.com"));
         assert_eq!(normalize_server_url("http://localhost:8080").as_deref(), Some("http://localhost:8080"));
         assert_eq!(normalize_server_url("  "), None);
+        // The official server's old address is the official server.
+        for old in ["https://dialogapp.duckdns.org", "dialogapp.duckdns.org/", "https://DialogApp.DuckDNS.org"] {
+            assert_eq!(normalize_server_url(old).as_deref(), Some("https://chat.dialog.pm"), "{old}");
+        }
+        assert_eq!(normalize_server_url("https://dialogapp.duckdns.org:8443").as_deref(), Some("https://dialogapp.duckdns.org:8443"));
+        assert_eq!(normalize_server_url("https://chat.dialog.pm").as_deref(), Some("https://chat.dialog.pm"));
     }
 }

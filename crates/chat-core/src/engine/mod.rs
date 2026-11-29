@@ -380,7 +380,14 @@ impl Inner {
         let token: Option<String> = db.kv_get_json("token")?;
         let secret = db.kv_get("account_secret")?;
         let reg: Option<u32> = db.kv_get_json("registration_id")?;
-        if let (Some(account), Some(token), Some(secret), Some(reg)) = (account, token, secret, reg) {
+        if let (Some(mut account), Some(token), Some(secret), Some(reg)) = (account, token, secret, reg) {
+            // An account made when the official server had its old address: same server, same
+            // account, under the current address (so its codes and links match everyone's).
+            if let Some(url) = crate::util::normalize_server_url(&account.server_url).filter(|u| *u != account.server_url) {
+                log::info!("the account's server address is now {url}");
+                account.server_url = url;
+                db.kv_set_json("account", &account)?;
+            }
             if !valid_device_id(account.device_id) {
                 log::error!("stored session has an invalid device id ({}); a new login is needed", account.device_id);
                 return Ok(());
