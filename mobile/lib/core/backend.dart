@@ -144,6 +144,7 @@ abstract final class Events {
   static const pinsChanged = 'pins_changed';
   static const callSignal = 'call_signal';
   static const groupCall = 'group_call';
+  static const conferenceReminder = 'conference_reminder';
   static const groupCallSignal = 'group_call_signal';
   static const deviceAlerts = 'device_alerts';
   static const loginRequests = 'login_requests';
@@ -202,8 +203,10 @@ class GroupCallParticipant {
   final bool me;
   /// Not a contact: the pair goes through the TURN relay only.
   final bool relay;
+  /// This device is recording the call (a conference whose rule allows it).
+  final bool recording;
 
-  const GroupCallParticipant({required this.accountId, required this.deviceId, this.me = false, this.relay = false});
+  const GroupCallParticipant({required this.accountId, required this.deviceId, this.me = false, this.relay = false, this.recording = false});
 
   String get key => '$accountId:$deviceId';
 
@@ -212,6 +215,7 @@ class GroupCallParticipant {
         deviceId: (j['device_id'] as num?)?.toInt() ?? 0,
         me: j['me'] == true,
         relay: j['relay'] == true,
+        recording: j['recording'] == true,
       );
 }
 
@@ -231,6 +235,10 @@ class GroupCallInfo {
   /// The call is over.
   final bool ended;
   final int maxParticipants;
+  /// Who may record: "none" | "creator" | "all"; null when the group is not a conference.
+  final String? recordingRule;
+  /// This device may record (never on phones in this version).
+  final bool canRecord;
 
   const GroupCallInfo({
     required this.groupId,
@@ -244,6 +252,8 @@ class GroupCallInfo {
     required this.ringing,
     required this.ended,
     required this.maxParticipants,
+    this.recordingRule,
+    this.canRecord = false,
   });
 
   factory GroupCallInfo.fromJson(Json j) => GroupCallInfo(
@@ -260,6 +270,8 @@ class GroupCallInfo {
         ringing: j['ringing'] == true,
         ended: j['ended'] == true,
         maxParticipants: (j['max_participants'] as num?)?.toInt() ?? 8,
+        recordingRule: j['recording_rule'] is String ? j['recording_rule'] as String : null,
+        canRecord: j['can_record'] == true,
       );
 }
 
@@ -344,6 +356,8 @@ class Backend {
   Stream<CallSignalEvent> get onCallSignal => _on(Events.callSignal, (e) => CallSignalEvent.fromJson(e.json));
   /// State of a group call (also its end: `ended`).
   Stream<GroupCallInfo> get onGroupCall => _on(Events.groupCall, (e) => GroupCallInfo.fromJson(e.json));
+  /// A conference starts in 10 minutes ("soon") or now ("start").
+  Stream<ConferenceReminder> get onConferenceReminder => _on(Events.conferenceReminder, (e) => ConferenceReminder.fromJson(e.json));
   Stream<GroupCallSignalEvent> get onGroupCallSignal => _on(Events.groupCallSignal, (e) => GroupCallSignalEvent.fromJson(e.json));
   /// Do not disturb changed (here or synced from another device): its end, 0 = off.
   Stream<int> get onDndChanged => _on(Events.dndChanged, (e) => _dndUntil(e.json));
@@ -922,6 +936,32 @@ class Backend {
         'avatar_path': ?avatarPath,
         'settings': ?settings?.toJson(),
       }));
+  // --- scheduled conferences (crates/chat-core/src/engine/conferences.rs) -------
+  /// Creates a conference: a group made for it, with its invite link on. [startsAt]: UTC ms;
+  /// [recording]: "none" | "creator" | "all".
+  Future<Conference> createConference({
+    required String title,
+    required int startsAt,
+    required int durationMin,
+    String recording = 'none',
+  }) async =>
+      Conference.fromJson(await _obj('create_conference', {
+        'title': title,
+        'starts_at': startsAt,
+        'duration_min': durationMin,
+        'recording': recording,
+      }));
+  /// Our conferences, soonest first.
+  Future<List<Conference>> listConferences() async => (await _list('list_conferences')).map(Conference.fromJson).toList();
+  /// The conference of a group conversation, null when it is an ordinary group.
+  Future<Conference?> getConference(String conversationId) async {
+    final r = await call('get_conference', {'conversation_id': conversationId});
+    return r is Map ? Conference.fromJson(Json.from(r)) : null;
+  }
+  /// Admins only.
+  Future<Conference> cancelConference(String conversationId) async =>
+      Conference.fromJson(await _obj('cancel_conference', {'conversation_id': conversationId}));
+
   // Group invite links.
   Future<GroupInfo> setGroupInvite(String conversationId, {required bool enabled, bool? approval, bool reset = false}) async =>
       GroupInfo.fromJson(await _obj('set_group_invite', {

@@ -19,6 +19,7 @@ import '../services/call_sounds.dart';
 import '../services/callkit.dart';
 import '../services/notifications.dart';
 import '../services/voice_fx.dart';
+import '../util/conference.dart';
 import '../widgets/toast.dart';
 import 'call_audio.dart';
 import 'call_camera.dart';
@@ -113,6 +114,10 @@ class GroupCallUi {
   final String voiceEffect;
   /// AI noise reduction of our microphone (starts from the setting).
   final bool denoise;
+  /// Devices ("account:device") that record the call right now (from every `group_call` event).
+  final Set<String> recordingKeys;
+  /// Names of the people who record, each once (for the banner of the call screen).
+  final List<String> recorderNames;
 
   const GroupCallUi({
     required this.conversationId,
@@ -132,6 +137,8 @@ class GroupCallUi {
     this.maxParticipants = 8,
     this.voiceEffect = 'none',
     this.denoise = false,
+    this.recordingKeys = const {},
+    this.recorderNames = const [],
   });
 
   bool get hasCamera => localStream?.getVideoTracks().isNotEmpty ?? false;
@@ -149,6 +156,8 @@ class GroupCallUi {
     int? joinedAt,
     String? voiceEffect,
     bool? denoise,
+    Set<String>? recordingKeys,
+    List<String>? recorderNames,
   }) =>
       GroupCallUi(
         conversationId: conversationId,
@@ -168,6 +177,8 @@ class GroupCallUi {
         maxParticipants: maxParticipants,
         voiceEffect: voiceEffect ?? this.voiceEffect,
         denoise: denoise ?? this.denoise,
+        recordingKeys: recordingKeys ?? this.recordingKeys,
+        recorderNames: recorderNames ?? this.recorderNames,
       );
 }
 
@@ -636,6 +647,7 @@ void _cleanup({bool local = false}) {
   }
   final stream = s.stream;
   _session = null;
+  _recordingAccounts = const [];
   groupCallState.value = null;
   // Released after the call screen has dropped its renderers (next frames).
   Future<void>.delayed(const Duration(milliseconds: 400), () async {
@@ -646,9 +658,35 @@ void _cleanup({bool local = false}) {
   });
 }
 
+/// Accounts recording the call of this device, as of the last participant list (to tell a
+/// recording that starts while we are in the call from one already running when we joined).
+List<String> _recordingAccounts = const [];
+
+List<String> _recorderNames(GroupCallInfo info) =>
+    [for (final a in recordingAccounts(info.participants)) _peerName(a, info.conversationId).name];
+
+/// Keeps who records from a participant list: the call screen shows it for as long as it lasts,
+/// also to someone who joins late (the list comes with the join) or opens the screen later.
+/// [announce]: a recording that starts now is also said once in a toast.
+void _syncRecording(GroupCallInfo info, {bool announce = false}) {
+  final call = groupCallState.value;
+  if (call == null || call.conversationId != info.conversationId) return;
+  final accounts = recordingAccounts(info.participants);
+  final started = newRecorders(_recordingAccounts, accounts);
+  _recordingAccounts = accounts;
+  _set((c) => c.copyWith(recordingKeys: recordingKeys(info.participants), recorderNames: _recorderNames(info)));
+  if (announce && started.isNotEmpty) {
+    final names = [for (final a in started) _peerName(a, info.conversationId).name];
+    final text = recordingLabel(names, currentLanguage);
+    if (text != null) showToast(text, error: true, title: tr('mobile.conf.recordingStarted'));
+  }
+}
+
 GroupCallUi _uiFor(GroupCallInfo info, GroupCallPhase phase) {
   final conv = appData.conversations[info.conversationId];
   return GroupCallUi(
+    recordingKeys: recordingKeys(info.participants),
+    recorderNames: _recorderNames(info),
     conversationId: info.conversationId,
     callId: info.callId,
     title: conv?.title ?? '',
@@ -730,7 +768,7 @@ Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() joi
     info = await join();
   } catch (e) {
     debugPrint('group call join failed: $e');
-    showToast(tr('groupCall.joinFailed'), error: true);
+    showToast(groupCallErrorText(e), error: true);
     _cleanup();
     return;
   }
@@ -742,6 +780,8 @@ Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() joi
   _set((c) => c.copyWith(callId: info.callId, phase: GroupCallPhase.active, joinedAt: DateTime.now().millisecondsSinceEpoch));
   unawaited(CallKit.connected(_kitId(s)));
   _setOngoing(info);
+  // Already being recorded when we come in: shown at once, without the "started" toast.
+  _syncRecording(info);
   s.heartbeat = Timer.periodic(_heartbeatEvery, (_) => unawaited(backend.groupCallHeartbeat(s.conversationId).catchError((_) {})));
   s.stats = Timer.periodic(_statsEvery, (_) => unawaited(_pollSpeaking(s)));
   await _syncParticipants(info);
@@ -751,6 +791,16 @@ Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() joi
 bool _canCall([String? movingFrom]) {
   final call = callState.value;
   return (call == null || (movingFrom != null && call.callId == movingFrom)) && groupCallState.value == null;
+}
+
+/// Why starting or joining a group call failed: a conference that is not open yet or was
+/// cancelled says so; anything else is the generic "could not join".
+String groupCallErrorText(Object err) {
+  final code = parseError(err).code;
+  if ((code == 'conference_not_open' || code == 'conference_cancelled') && hasTranslation('errors.$code')) {
+    return tr('errors.$code');
+  }
+  return tr('groupCall.joinFailed');
 }
 
 // --- public actions -------------------------------------------------------------------------
@@ -1017,6 +1067,7 @@ Future<void> handleGroupCall(GroupCallInfo info) async {
       await joinGroupCall(info.conversationId, video: video);
       return;
     }
+    if (!info.ended && info.callId == call.callId) _syncRecording(info, announce: call.phase == GroupCallPhase.active);
     if (call.phase == GroupCallPhase.active) await _syncParticipants(info);
     return;
   }

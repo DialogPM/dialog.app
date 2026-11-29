@@ -48,6 +48,14 @@ pub(super) struct GroupRow {
     pub(super) invite_on: bool,
     pub(super) invite_approval: bool,
     join_requests: i64,
+    /// The group is a scheduled conference (engine/conferences.rs).
+    pub(super) conference: Option<crate::content::ConferenceMeta>,
+}
+
+impl GroupRow {
+    pub(super) fn is_left(&self) -> bool {
+        self.left
+    }
 }
 
 impl Inner {
@@ -73,7 +81,7 @@ impl Inner {
             .query_row(
                 "SELECT group_key, revision, name, description, avatar_path, avatar_id, only_admins_send, only_admins_edit,
                         members_json, left_group, created_by, created_at, disappearing_seconds, hide_members, member_names,
-                        invite_secret, invite_on, invite_approval, join_requests
+                        invite_secret, invite_on, invite_approval, join_requests, conference_json
                  FROM groups WHERE group_id = ?1",
                 [group_id],
                 |r| {
@@ -98,6 +106,7 @@ impl Inner {
                         invite_on: r.get(16)?,
                         invite_approval: r.get(17)?,
                         join_requests: r.get(18)?,
+                        conference: r.get::<_, Option<String>>(19)?.and_then(|j| serde_json::from_str(&j).ok()),
                     })
                 },
             )
@@ -277,15 +286,18 @@ impl Inner {
             )?;
         }
         if let Some(md) = metadata {
+            let conference = md.conference.as_ref().and_then(super::conferences::clean_meta);
             self.db.borrow().conn.execute(
-                "UPDATE groups SET name = ?2, description = ?3, invite_secret = ?4 WHERE group_id = ?1",
+                "UPDATE groups SET name = ?2, description = ?3, invite_secret = ?4, conference_json = ?5 WHERE group_id = ?1",
                 params![
                     group_id,
                     crate::sanitize::clean_display_text(&md.name, 100),
                     md.description.chars().take(2000).collect::<String>(),
-                    md.invite
+                    md.invite,
+                    conference.as_ref().map(serde_json::to_string).transpose()?
                 ],
             )?;
+            self.note_conference_change(group_id, old.conference.as_ref(), conference.as_ref())?;
             match md.avatar {
                 Some(_) if !accepted => {}
                 Some(a) if old.avatar_id.as_deref() != Some(a.cdn_id.as_str()) || old.avatar_path.is_none() => {
@@ -481,6 +493,9 @@ impl Inner {
                     if let Some(snapshot) = self.outgoing_snapshot(&gid) {
                         self.send_group_control_to(&gid, GroupChange::Snapshot, &[sender.to_string()], Some(snapshot), None)?;
                     }
+                    // A call in progress (a conference people enter with the link while it
+                    // runs): the newcomer hears of it now.
+                    self.announce_call_to(&gid, sender).await;
                 }
                 _ => {}
             }
@@ -602,6 +617,12 @@ impl Inner {
         self.create_group_with(req, None).await
     }
 
+    /// Creates an ordinary (v1) group whatever the server's default (conferences: invite links
+    /// are v1-only).
+    pub(super) async fn create_group_v1(&self, req: CreateGroupRequest) -> Result<Conversation> {
+        self.create_group_with(req, Some(1)).await
+    }
+
     /// Creates a private group (v2) whatever the server's default (fails if it has none).
     pub async fn create_group_v2(&self, req: CreateGroupRequest) -> Result<Conversation> {
         self.create_group_with(req, Some(2)).await
@@ -640,6 +661,7 @@ impl Inner {
             description: req.description.unwrap_or_default().trim().chars().take(2000).collect(),
             avatar: avatar.as_ref().map(|(_, a)| a.clone()),
             invite: None,
+            conference: None,
         };
         let (gid, key) = if v2 {
             self.create_group_v2_on_server(&md, &settings, &members).await?
@@ -733,6 +755,7 @@ impl Inner {
                 description: g.description.clone(),
                 avatar: current_avatar,
                 invite: g.invite_secret.clone(),
+                conference: g.conference.clone(),
             };
             let mut change = None;
             if let Some(n) = &req.name {
@@ -860,9 +883,21 @@ impl Inner {
         let old_key = self.group_key(&gid)?;
         let avatar = self.current_group_avatar(&gid, &old_key).await;
         let new_key = crypto::random_bytes::<32>();
-        // The removed member may know the invite link: it is replaced by a new one.
-        let new_secret = g.invite_on.then(super::invites::new_invite_secret);
-        let md = GroupMetadata { name: g.name, description: g.description, avatar, invite: new_secret.clone().or(g.invite_secret) };
+        // The removed member may know the invite link: it is replaced by a new one. A conference
+        // keeps the link its creator handed out (the removed account is banned from joining
+        // with it, and the creator can replace the link); its blob still gets the new key.
+        let new_secret = match (&g.conference, g.invite_on) {
+            (Some(_), true) => g.invite_secret.clone(),
+            (None, true) => Some(super::invites::new_invite_secret()),
+            _ => None,
+        };
+        let md = GroupMetadata {
+            name: g.name,
+            description: g.description,
+            avatar,
+            invite: new_secret.clone().or(g.invite_secret),
+            conference: g.conference.clone(),
+        };
         let _: serde_json::Value = api
             .put(
                 &format!("/v1/groups/{gid}/metadata"),
@@ -971,6 +1006,7 @@ impl Inner {
         }
         members.sort_by_key(|m| (!m.is_me, m.role != "admin", m.display_name.to_lowercase()));
         Ok(GroupInfo {
+            conference: self.conference_of(conv_id, &gid),
             conversation_id: conv_id.to_string(),
             group_id: gid,
             name: if g.name.is_empty() { "Group".into() } else { g.name },

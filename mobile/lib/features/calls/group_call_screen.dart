@@ -13,6 +13,7 @@ import '../../state/call_settings.dart' show callSettings;
 import '../../state/calls.dart' show callState;
 import '../../state/group_calls.dart';
 import '../../theme/app_theme.dart';
+import '../../util/conference.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
@@ -98,6 +99,8 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
               padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
               child: _header(context, context.t(call.video ? 'groupCall.incomingVideo' : 'groupCall.incoming')),
             ),
+            if (recordingLabel(call.recorderNames, context.lang) case final String rec)
+              Padding(padding: const EdgeInsets.only(top: 12), child: _RecordingBanner(text: rec)),
             Expanded(child: Center(child: Avatar(name: call.title, path: call.avatar, seed: call.conversationId, size: 120, group: true))),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 28),
@@ -147,8 +150,11 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
           stream: p.showsVideo && !p.showsScreen ? p.stream : null,
           speaking: p.speaking,
           connected: p.connected,
+          recording: call.recordingKeys.contains(p.key),
         ),
     ];
+    // Someone records: said for as long as it lasts (also to those who join late).
+    final recording = recordingLabel(call.recorderNames, context.lang);
     // A screen someone shares (from a computer) gets the upper part, shown whole; the tiles
     // move below it.
     GroupPeer? sharer;
@@ -165,6 +171,7 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
         _background(context),
         SafeArea(
           child: Column(children: [
+            if (recording != null) _RecordingBanner(text: recording),
             Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 8), child: _header(context, status, mono: call.joinedAt != null)),
             if (sharer != null)
               Expanded(
@@ -231,6 +238,31 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
   }
 }
 
+/// "● Ana is recording this call": red, across the top, for as long as anyone records.
+class _RecordingBanner extends StatelessWidget {
+  const _RecordingBanner({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        key: const ValueKey('call-recording'),
+        width: double.infinity,
+        color: _danger,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Container(width: 10, height: 10, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
+          const SizedBox(width: 8),
+          Flexible(child: Text(text, textAlign: TextAlign.center, style: ts(13.5, weight: 700, color: Colors.white))),
+        ]),
+      ),
+    );
+  }
+}
+
 /// The screen a participant shares: the whole picture (not cropped), with whose it is.
 class _ScreenView extends StatelessWidget {
   const _ScreenView({required this.peer});
@@ -283,6 +315,7 @@ class _Tile extends StatelessWidget {
     required this.speaking,
     this.muted = false,
     required this.connected,
+    this.recording = false,
   });
 
   final String name;
@@ -293,6 +326,8 @@ class _Tile extends StatelessWidget {
   final bool speaking;
   final bool muted;
   final bool connected;
+  /// This participant records the call (red dot on the tile).
+  final bool recording;
 
   @override
   Widget build(BuildContext context) {
@@ -308,6 +343,20 @@ class _Tile extends StatelessWidget {
           CallStreamView(stream: stream!, mirror: mirror, cover: true)
         else
           Center(child: Avatar(name: name, path: avatar, seed: seed, size: 64)),
+        if (recording)
+          Positioned(
+            top: 8,
+            right: 8,
+            child: Semantics(
+              label: context.t('mobile.conf.recordingDot'),
+              child: Container(
+                key: const ValueKey('tile-recording'),
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(color: _danger, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2)),
+              ),
+            ),
+          ),
         Positioned(
           left: 8,
           bottom: 8,

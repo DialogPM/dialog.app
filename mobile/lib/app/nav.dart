@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../features/chats/new_chat_page.dart';
 import '../features/chats/new_group_page.dart';
 import '../features/chats/qr_sheet.dart';
+import '../features/conferences/conference_pages.dart';
 import '../features/conversation/conversation_page.dart';
 import '../features/info/info_page.dart';
 import '../features/notices/notices_page.dart';
@@ -98,6 +99,11 @@ void openSettingsSection(String section) => _nav?.push(pageRoute<void>(SettingsS
 void openNewChat() => _nav?.push(pageRoute<void>(const NewChatPage(), name: 'new_chat'));
 
 void openNewGroup() => _nav?.push(pageRoute<void>(const NewGroupPage(), name: 'new_group'));
+
+/// The list of scheduled conferences (chat list menu).
+void openConferences() => _nav?.push(pageRoute<void>(const ConferencesPage(), name: 'conferences'));
+
+void openNewConference() => _nav?.push(pageRoute<void>(const NewConferencePage(), name: 'new_conference'));
 
 void openQr({String tab = 'mine'}) {
   final ctx = navigatorKey.currentContext;

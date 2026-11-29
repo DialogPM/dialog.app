@@ -43,6 +43,9 @@ struct InviteBlob {
     /// Only when joining needs no approval.
     #[serde(default)]
     group_key: Option<String>,
+    /// The group is a scheduled conference (engine/conferences.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conference: Option<crate::content::ConferenceMeta>,
 }
 
 /// The requester introduces themselves to the admins (approval links).
@@ -72,6 +75,8 @@ pub struct InvitePreview {
     pub banned: bool,
     /// The group's conversation, when we are a member.
     pub conversation_id: Option<String>,
+    /// The link leads to a scheduled conference.
+    pub conference: Option<super::conferences::ConferencePreview>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,6 +149,7 @@ impl Inner {
             description: g.description.clone(),
             avatar: self.current_group_avatar(gid, &key).await,
             group_key: (!approval).then(|| b64(key)),
+            conference: g.conference.clone(),
         };
         let sealed = crypto::aead_seal(&blob_key, &serde_json::to_vec(&blob)?, BLOB_AAD)?;
         let _: serde_json::Value = self
@@ -159,7 +165,7 @@ impl Inner {
         let g = self.group_row(gid)?.ok_or_else(|| CoreError::not_found("group"))?;
         let key = self.group_key(gid)?;
         let avatar = self.current_group_avatar(gid, &key).await;
-        let md = crate::content::GroupMetadata { name: g.name, description: g.description, avatar, invite: secret.clone() };
+        let md = crate::content::GroupMetadata { name: g.name, description: g.description, avatar, invite: secret.clone(), conference: g.conference };
         let _: serde_json::Value = self
             .session()?
             .api
@@ -211,6 +217,7 @@ impl Inner {
         let plain = crypto::aead_open(&blob_key, &sealed, BLOB_AAD).map_err(|_| invalid_link())?;
         let mut blob: InviteBlob = serde_json::from_slice(&plain)?;
         blob.name = crate::sanitize::clean_display_text(&blob.name, 100);
+        blob.conference = blob.conference.as_ref().and_then(super::conferences::clean_meta);
         if Some(blob.group_id.as_str()) != res["group_id"].as_str() {
             return Err(invalid_link());
         }
@@ -223,11 +230,13 @@ impl Inner {
         let (res, blob, _) = self.lookup_invite(&secret).await?;
         let is_member = res["is_member"].as_bool().unwrap_or(false);
         let conversation_id = if is_member { self.conversation_id_for_group(&blob.group_id)? } else { None };
+        let member_count = res["member_count"].as_i64().unwrap_or(0);
         Ok(InvitePreview {
+            conference: blob.conference.as_ref().map(|c| super::conferences::preview_of(c, member_count, now_ms())),
             group_id: blob.group_id,
             name: blob.name,
             description: blob.description,
-            member_count: res["member_count"].as_i64().unwrap_or(0),
+            member_count,
             approval: res["approval"].as_bool().unwrap_or(false),
             is_member,
             requested: res["requested"].as_bool().unwrap_or(false),
@@ -239,8 +248,15 @@ impl Inner {
     /// Joins with a link (or asks the admins, when the link requires approval).
     pub async fn join_group_by_link(&self, link: &str) -> Result<JoinResult> {
         let secret = parse_invite_link(link)?;
-        let (_, blob, token) = self.lookup_invite(&secret).await?;
+        let (found, blob, token) = self.lookup_invite(&secret).await?;
         let (_, blob_key) = crypto::invite_keys(&secret);
+        // A conference takes a limited number of people, until it is over (the server knows
+        // neither: honest clients stop here, see engine/conferences.rs).
+        if let (Some(c), false) = (&blob.conference, found["is_member"].as_bool().unwrap_or(false)) {
+            if let Some(e) = super::conferences::join_refusal(c, found["member_count"].as_i64().unwrap_or(0), now_ms()) {
+                return Err(e);
+            }
+        }
         let s = self.session()?;
         let intro = Intro { name: self.get_profile()?.name, profile_key: self.profile_key_b64()?, account_id: Some(self.me()?) };
         let intro = crypto::aead_seal(&blob_key, &serde_json::to_vec(&intro)?, INTRO_AAD)?;

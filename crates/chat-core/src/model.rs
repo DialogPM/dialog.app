@@ -494,6 +494,8 @@ pub struct GroupInfo {
     pub invite_approval: bool,
     /// Pending join requests (admins only).
     pub join_requests: i64,
+    /// Set when the group is a scheduled conference (engine/conferences.rs).
+    pub conference: Option<crate::engine::conferences::Conference>,
 }
 
 #[derive(Debug, Clone, Serialize)]

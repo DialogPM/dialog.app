@@ -286,6 +286,10 @@ CREATE TABLE bot_buttons (
     message_id TEXT PRIMARY KEY,
     json       TEXT NOT NULL
 );
+"#, r#"
+-- 20: scheduled conferences (engine/conferences.rs): the conference of a group (a JSON
+-- ConferenceMeta from the group's encrypted metadata), or NULL for an ordinary group.
+ALTER TABLE groups ADD COLUMN conference_json TEXT;
 "#];
 
 pub struct Db {

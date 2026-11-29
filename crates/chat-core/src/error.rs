@@ -46,6 +46,13 @@ pub enum ErrorCode {
     NoDevices,
     /// The recipient account was deleted.
     AccountGone,
+    /// Conferences (engine/conferences.rs): the link cannot be used to join, the call cannot be
+    /// started yet, or the recording rule does not let us record.
+    ConferenceFull,
+    ConferenceEnded,
+    ConferenceCancelled,
+    ConferenceNotOpen,
+    RecordingNotAllowed,
     Internal,
 }
 
@@ -77,6 +84,11 @@ impl ErrorCode {
             ErrorCode::Banned => "banned",
             ErrorCode::NoDevices => "no_devices",
             ErrorCode::AccountGone => "account_gone",
+            ErrorCode::ConferenceFull => "conference_full",
+            ErrorCode::ConferenceEnded => "conference_ended",
+            ErrorCode::ConferenceCancelled => "conference_cancelled",
+            ErrorCode::ConferenceNotOpen => "conference_not_open",
+            ErrorCode::RecordingNotAllowed => "recording_not_allowed",
             ErrorCode::Internal => "internal",
         }
     }

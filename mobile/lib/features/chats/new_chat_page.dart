@@ -73,6 +73,12 @@ class _NewChatPageState extends ConsumerState<NewChatPage> {
         if (q.isEmpty) ...[
           PickRow(leading: const RowIcon('users'), title: context.t('newGroup.title'), onTap: openNewGroup),
           PickRow(
+            leading: const RowIcon('video'),
+            title: context.t('mobile.conf.newTitle'),
+            sub: context.t('mobile.conf.newHint'),
+            onTap: openNewConference,
+          ),
+          PickRow(
             leading: const RowIcon('plus'),
             title: context.t('newChat.byNumber'),
             sub: context.t('newChat.byNumberHint'),

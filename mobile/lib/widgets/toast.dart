@@ -6,14 +6,15 @@ import '../theme/tokens.dart';
 import 'app_icon.dart';
 
 /// Short floating message at the bottom of the screen (like Mantine notifications on desktop).
-void showToast(String message, {bool error = false, String? title}) {
+/// [action] / [onAction]: a button at the end (the toast then stays longer, see [duration]).
+void showToast(String message, {bool error = false, String? title, String? action, VoidCallback? onAction, Duration? duration}) {
   final m = messengerKey.currentState;
   final ctx = messengerKey.currentContext;
   if (m == null || ctx == null) return;
   final t = ChatTokens.of(ctx);
   m.hideCurrentSnackBar();
   m.showSnackBar(SnackBar(
-    duration: Duration(milliseconds: error ? 4500 : 2500),
+    duration: duration ?? Duration(milliseconds: error ? 4500 : 2500),
     backgroundColor: t.ink,
     margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
     content: Row(
@@ -31,6 +32,18 @@ void showToast(String message, {bool error = false, String? title}) {
             ],
           ),
         ),
+        if (action != null)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              m.hideCurrentSnackBar();
+              onAction?.call();
+            },
+            child: Padding(
+              padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
+              child: Text(action, style: ts(14, weight: 700, color: t.accent)),
+            ),
+          ),
       ],
     ),
   ));

@@ -17,6 +17,20 @@ use crate::error::{CoreError, Result};
 use crate::model::*;
 
 #[derive(Deserialize)]
+pub struct OptConvReq {
+    #[serde(default)]
+    conversation_id: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct RecordingIdReq {
+    id: String,
+}
+#[derive(Deserialize)]
+pub struct RecordingExportReq {
+    id: String,
+    dest_path: String,
+}
+#[derive(Deserialize)]
 pub struct UrlReq {
     url: String,
 }
@@ -527,6 +541,20 @@ rpc_table! {
     group_call_heartbeat(req: ConvReq) -> () => |i| i.group_call_heartbeat(&req.conversation_id);
     group_call_state(req: ConvReq) -> Option<crate::engine::GroupCallInfo> => |i| i.group_call_state(&req.conversation_id);
     group_call_signal(req: crate::engine::GroupCallSignalRequest) -> () => |i| i.group_call_signal(req).await;
+    group_call_recording(req: crate::engine::GroupCallRecordingRequest) -> crate::engine::GroupCallInfo => |i| i.group_call_recording(req).await;
+    // Scheduled conferences (engine/conferences.rs).
+    create_conference(req: crate::engine::conferences::CreateConferenceRequest) -> crate::engine::conferences::Conference => |i| i.create_conference(req).await;
+    list_conferences() -> Vec<crate::engine::conferences::Conference> => |i| i.list_conferences();
+    get_conference(req: ConvReq) -> Option<crate::engine::conferences::Conference> => |i| i.get_conference(&req.conversation_id);
+    cancel_conference(req: ConvReq) -> crate::engine::conferences::Conference => |i| i.cancel_conference(&req.conversation_id).await;
+    // Recordings of conference calls kept on this device (engine/recordings.rs).
+    recording_begin(req: crate::engine::recordings::RecordingBeginRequest) -> crate::engine::recordings::Recording => |i| i.recording_begin(req);
+    recording_append(req: crate::engine::recordings::RecordingAppendRequest) -> crate::engine::recordings::Recording => |i| i.recording_append(req).await;
+    recording_finish(req: crate::engine::recordings::RecordingFinishRequest) -> crate::engine::recordings::Recording => |i| i.recording_finish(req).await;
+    recordings_list(req: OptConvReq) -> Vec<crate::engine::recordings::Recording> => |i| i.recordings_list(req.conversation_id.as_deref());
+    recording_delete(req: RecordingIdReq) -> () => |i| i.recording_delete(&req.id);
+    recording_send(req: RecordingIdReq) -> Message => |i| i.recording_send(&req.id).await;
+    recording_export(req: RecordingExportReq) -> () => |i| i.recording_export(&req.id, &req.dest_path).await;
     retry_message(req: MessageIdReq) -> Message => |i| i.retry_message(&req.message_id);
     get_message_info(req: MessageIdReq) -> MessageInfo => |i| i.message_info(&req.message_id);
     get_edit_history(req: MessageIdReq) -> Vec<EditVersion> => |i| i.get_edit_history(&req.message_id);

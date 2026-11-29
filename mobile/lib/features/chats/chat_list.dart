@@ -57,6 +57,7 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
         onTap: () => unawaited(toggleDnd(context)),
       ),
       SheetAction(label: context.t('newGroup.title'), icon: 'users', onTap: openNewGroup),
+      SheetAction(label: context.t('mobile.conf.listTitle'), icon: 'video', onTap: openConferences),
       SheetAction(label: context.t('qr.myCode'), icon: 'qr', onTap: () => openQr()),
       SheetAction(label: context.t('qr.scan'), icon: 'scan', onTap: () => openQr(tab: 'scan')),
       SheetAction(label: context.t('invite.joinTitle'), icon: 'link', onTap: () => openJoinLink(context)),

@@ -15,6 +15,7 @@ import '../../services/notifications.dart';
 import '../../state/calls.dart' show startCall;
 import '../../state/group_calls.dart' show startGroupCall;
 import '../calls/group_call_screen.dart' show GroupCallBanner;
+import '../conferences/conference_pages.dart' show ConferenceBanner;
 import '../../state/actions.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
@@ -111,6 +112,7 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
             else
               _ChatHeader(conv: conv, onSearch: () => setState(() => _searching = true)),
             if (!selecting && !_searching) PinnedBar(conv: conv),
+            if (!selecting && !_searching && conv.isGroup && !conv.left) ConferenceBanner(conversationId: conv.id),
             if (!selecting && !_searching && conv.isGroup && !conv.left) GroupCallBanner(conversationId: conv.id),
             if (!selecting && !_searching && conv.isGroup && !conv.left) JoinRequestsBanner(conversationId: conv.id),
             Expanded(

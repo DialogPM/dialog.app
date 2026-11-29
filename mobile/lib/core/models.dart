@@ -761,6 +761,147 @@ class GroupMember {
       );
 }
 
+/// A scheduled conference: an ordinary group plus conference data in its encrypted metadata
+/// (crates/chat-core/src/engine/conferences.rs). People join with the group's invite link; its
+/// call is the group call.
+class Conference {
+  final String conversationId;
+  final String groupId;
+  final String title;
+
+  /// UTC milliseconds.
+  final int startsAt;
+  final int durationMin;
+  final int endsAt;
+
+  /// From when the call can be started by anyone (the creator can start it any time).
+  final int opensAt;
+
+  /// "none" | "creator" | "all": who may record the call.
+  final String recording;
+  final String? createdBy;
+
+  /// We created it.
+  final bool mine;
+  final bool cancelled;
+
+  /// "upcoming" | "open" | "ended" | "cancelled", as of when the core answered.
+  final String state;
+
+  /// The invite link (admins only, while the link is on).
+  final String? link;
+  final int memberCount;
+  final int maxPeople;
+
+  /// This device may record (never on phones in this version; shown only).
+  final bool canRecord;
+
+  const Conference({
+    required this.conversationId,
+    this.groupId = '',
+    required this.title,
+    required this.startsAt,
+    required this.durationMin,
+    required this.endsAt,
+    required this.opensAt,
+    this.recording = 'none',
+    this.createdBy,
+    this.mine = false,
+    this.cancelled = false,
+    this.state = 'upcoming',
+    this.link,
+    this.memberCount = 0,
+    this.maxPeople = 8,
+    this.canRecord = false,
+  });
+
+  factory Conference.fromJson(Json j) {
+    final startsAt = _int(j['starts_at']);
+    final durationMin = _int(j['duration_min']);
+    final cancelled = _bool(j['cancelled']);
+    return Conference(
+      conversationId: _str(j['conversation_id']) ?? '',
+      groupId: _str(j['group_id']) ?? '',
+      title: _str(j['title']) ?? '',
+      startsAt: startsAt,
+      durationMin: durationMin,
+      endsAt: _int(j['ends_at'], startsAt + durationMin * 60000),
+      opensAt: _int(j['opens_at'], startsAt),
+      recording: _str(j['recording']) ?? 'none',
+      createdBy: _str(j['created_by']),
+      mine: _bool(j['mine']),
+      cancelled: cancelled,
+      state: _str(j['state']) ?? (cancelled ? 'cancelled' : 'upcoming'),
+      link: _str(j['link']),
+      memberCount: _int(j['member_count']),
+      maxPeople: _int(j['max_people'], 8),
+      canRecord: _bool(j['can_record']),
+    );
+  }
+}
+
+/// The conference part of an invite preview (what the link leads to, before joining).
+class ConferenceInvite {
+  final int startsAt;
+  final int durationMin;
+  final int endsAt;
+  final String recording;
+  final bool cancelled;
+  final bool ended;
+  final bool full;
+  final int maxPeople;
+
+  const ConferenceInvite({
+    required this.startsAt,
+    required this.durationMin,
+    required this.endsAt,
+    this.recording = 'none',
+    this.cancelled = false,
+    this.ended = false,
+    this.full = false,
+    this.maxPeople = 8,
+  });
+
+  /// Joining is refused: cancelled, over, or no place left.
+  bool get closed => cancelled || ended || full;
+
+  factory ConferenceInvite.fromJson(Json j) {
+    final startsAt = _int(j['starts_at']);
+    final durationMin = _int(j['duration_min']);
+    return ConferenceInvite(
+      startsAt: startsAt,
+      durationMin: durationMin,
+      endsAt: _int(j['ends_at'], startsAt + durationMin * 60000),
+      recording: _str(j['recording']) ?? 'none',
+      cancelled: _bool(j['cancelled']),
+      ended: _bool(j['ended']),
+      full: _bool(j['full']),
+      maxPeople: _int(j['max_people'], 8),
+    );
+  }
+}
+
+/// "A conference starts soon / now" (event `conference_reminder`, emitted while the core runs).
+class ConferenceReminder {
+  final String conversationId;
+  final String groupId;
+  final String title;
+  final int startsAt;
+
+  /// "soon" (10 minutes before the start) | "start".
+  final String kind;
+
+  const ConferenceReminder({required this.conversationId, this.groupId = '', required this.title, required this.startsAt, required this.kind});
+
+  factory ConferenceReminder.fromJson(Json j) => ConferenceReminder(
+        conversationId: _str(j['conversation_id']) ?? '',
+        groupId: _str(j['group_id']) ?? '',
+        title: _str(j['title']) ?? '',
+        startsAt: _int(j['starts_at']),
+        kind: _str(j['kind']) ?? 'soon',
+      );
+}
+
 class GroupInfo {
   final String conversationId;
   final String groupId;
@@ -787,6 +928,9 @@ class GroupInfo {
   /// Pending join requests (admins only).
   final int joinRequests;
 
+  /// The group is a scheduled conference.
+  final Conference? conference;
+
   const GroupInfo({
     required this.conversationId,
     required this.groupId,
@@ -803,6 +947,7 @@ class GroupInfo {
     this.inviteLink,
     this.inviteApproval = false,
     this.joinRequests = 0,
+    this.conference,
   });
 
   factory GroupInfo.fromJson(Json j) => GroupInfo(
@@ -821,6 +966,7 @@ class GroupInfo {
         inviteLink: _str(j['invite_link']),
         inviteApproval: _bool(j['invite_approval']),
         joinRequests: _int(j['join_requests']),
+        conference: _map(j['conference']) == null ? null : Conference.fromJson(_map(j['conference'])!),
       );
 }
 
@@ -838,6 +984,9 @@ class InvitePreview {
   final bool banned;
   final String? conversationId;
 
+  /// The link leads to a scheduled conference.
+  final ConferenceInvite? conference;
+
   const InvitePreview({
     required this.groupId,
     required this.name,
@@ -848,6 +997,7 @@ class InvitePreview {
     required this.requested,
     this.banned = false,
     this.conversationId,
+    this.conference,
   });
 
   factory InvitePreview.fromJson(Json j) => InvitePreview(
@@ -860,6 +1010,7 @@ class InvitePreview {
         requested: _bool(j['requested']),
         banned: _bool(j['banned']),
         conversationId: _str(j['conversation_id']),
+        conference: _map(j['conference']) == null ? null : ConferenceInvite.fromJson(_map(j['conference'])!),
       );
 }
 

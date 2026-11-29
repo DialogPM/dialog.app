@@ -25,8 +25,16 @@
 //! also keeps this device from starting or joining one; otherwise the UI just shows that a call
 //! is in progress. With relay-only calls every pair says `relay`. When the
 //! last participant leaves, every member's history gets a "group call" entry.
+//!
+//! Recording (conferences only, engine/conferences.rs): a device that records the call on its
+//! own disk says so in its presence, `group_join` with `rec: true` (sent at once when it starts
+//! or stops, repeated in every heartbeat and in the reply to a newcomer), so everyone in the
+//! call, also who joins later, sees who records for as long as they do. The conference's rule
+//! decides who may; this device refuses to record against it. Nothing can stop a modified
+//! client from recording without saying so, as with any call. Clients from before recording
+//! ignore `rec`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -88,6 +96,8 @@ pub struct GroupCall {
     ringing: bool,
     ring_at: i64,
     declined: bool,
+    /// Devices in the call that say they are recording it.
+    recording: BTreeSet<(String, u32)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +108,8 @@ pub struct GroupCallParticipant {
     pub me: bool,
     /// We are not in contact with them: their pair must use the TURN relay only.
     pub relay: bool,
+    /// This device says it is recording the call.
+    pub recording: bool,
 }
 
 /// State of a group call (also the payload of the `group_call` event).
@@ -116,6 +128,21 @@ pub struct GroupCallInfo {
     /// The call is over (last event for it).
     pub ended: bool,
     pub max_participants: usize,
+    /// Who may record: "none" | "creator" | "all" for a conference, None for an ordinary group
+    /// call (nobody records those).
+    pub recording_rule: Option<String>,
+    /// The rule lets this account record.
+    pub can_record: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GroupCallRecordingRequest {
+    pub conversation_id: String,
+    pub on: bool,
+    /// A line for the conference's chat, in the user's language ("recording started"): people
+    /// on a version from before recording see at least that. Not sent when empty.
+    #[serde(default)]
+    pub notice: Option<String>,
 }
 
 /// Payload of the `group_call_signal` event: WebRTC signaling of one pair.
@@ -175,11 +202,16 @@ impl GroupCall {
             ringing: false,
             ring_at: 0,
             declined: false,
+            recording: BTreeSet::new(),
         }
     }
 
     fn live(&self) -> bool {
         self.joined || !self.participants.is_empty()
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.live()
     }
 }
 
@@ -227,12 +259,15 @@ impl Inner {
                     device_id: *d,
                     me: *a == me && *d == dev,
                     relay: !(*a == me && *d == dev) && (relay_only || (*a != me && !self.is_contact(a))),
+                    recording: c.recording.contains(&(a.clone(), *d)),
                 })
                 .collect(),
             joined: c.joined,
             ringing: c.ringing && !ended,
             ended,
             max_participants: MAX_PARTICIPANTS,
+            recording_rule: self.conference_meta(&c.group_id).map(|m| m.recording),
+            can_record: self.may_record_in(&c.group_id),
         }
     }
 
@@ -284,6 +319,8 @@ impl Inner {
                 .group_call_join(GroupCallJoinRequest { conversation_id: req.conversation_id, call_id, video: req.video })
                 .await;
         }
+        // A conference's call opens shortly before its start (engine/conferences.rs).
+        self.conference_call_gate(&gid)?;
         let me = self.me()?;
         let call_id = new_id();
         let call = GroupCall::new(&call_id, &gid, &req.conversation_id, &me, now_ms(), req.video);
@@ -350,6 +387,7 @@ impl Inner {
             }
             c.joined = false;
             c.participants.remove(&me);
+            c.recording.remove(&me);
             c.call_id.clone()
         };
         if tell && !self.group_left(gid) {
@@ -376,6 +414,68 @@ impl Inner {
         self.enqueue(&Job::OwnDevices { content: group_signal(&gid, &call_id, "group_decline", Value::Null, None) })?;
         self.emit_group_call(&gid);
         Ok(())
+    }
+
+    /// This device starts or stops recording the call it is in: everyone in the call is told
+    /// (see the module docs). Refused when the conference's rule does not let us record.
+    pub async fn group_call_recording(self: &Rc<Self>, req: GroupCallRecordingRequest) -> Result<GroupCallInfo> {
+        let gid = self.call_group(&req.conversation_id)?;
+        let me = self.me_device()?;
+        if req.on && !self.may_record_in(&gid) {
+            return Err(CoreError::new(ErrorCode::RecordingNotAllowed, "recording is not allowed in this call"));
+        }
+        let (call_id, video, changed) = {
+            let mut calls = self.group_calls.borrow_mut();
+            let c = calls.get_mut(&gid).filter(|c| c.joined).ok_or_else(|| CoreError::not_found("not in this call"))?;
+            let changed = if req.on { c.recording.insert(me.clone()) } else { c.recording.remove(&me) };
+            (c.call_id.clone(), c.video, changed)
+        };
+        if changed {
+            // Reliable (not a heartbeat that may be dropped): the others must see it now.
+            self.enqueue(&Job::Group {
+                group_id: gid.clone(),
+                content: group_signal(&gid, &call_id, "group_join", json!({ "heartbeat": true, "video": video, "rec": req.on }), None),
+            })?;
+            if let Some(text) = req.notice.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                let text: String = text.chars().take(200).collect();
+                let msg: crate::model::SendMessageRequest =
+                    serde_json::from_value(json!({ "conversation_id": req.conversation_id, "text": text }))?;
+                if let Err(e) = self.send_message(msg).await {
+                    log::warn!("recording notice: {e}");
+                }
+            }
+            self.emit_group_call(&gid);
+        }
+        let info = self.group_calls.borrow().get(&gid).map(|c| self.group_call_info(c, false));
+        info.ok_or_else(|| CoreError::not_found("this call is over"))
+    }
+
+    /// Someone just joined the group with its link while we are in its call: they are told at
+    /// once that a call is on (and whether we record it) instead of at our next heartbeat, so
+    /// that they join it rather than start a second one.
+    pub(super) async fn announce_call_to(&self, group_id: &str, account: &str) {
+        let Ok(me) = self.me_device() else { return };
+        let state = self
+            .group_calls
+            .borrow()
+            .get(group_id)
+            .filter(|c| c.joined)
+            .map(|c| (c.call_id.clone(), c.video, c.recording.contains(&me)));
+        let Some((call_id, video, recording)) = state else { return };
+        let mut data = json!({ "heartbeat": true, "video": video });
+        if recording {
+            data["rec"] = Value::Bool(true);
+        }
+        let content = group_signal(group_id, &call_id, "group_join", data, None);
+        if let Err(e) = self.send_to_account(account, &content, false).await {
+            log::warn!("group call presence to {account}: {e}");
+        }
+    }
+
+    /// Whether this device is in the group's call and has said it is recording it.
+    pub(super) fn recording_announced(&self, group_id: &str) -> bool {
+        let Ok(me) = self.me_device() else { return false };
+        self.group_calls.borrow().get(group_id).is_some_and(|c| c.joined && c.recording.contains(&me))
     }
 
     /// The UI is still in the call (called every few seconds); without it this device leaves.
@@ -471,7 +571,7 @@ impl Inner {
                 }
                 let now = now_ms();
                 let mut replaced: Option<String> = None;
-                let (new_participant, joined) = {
+                let (new_participant, joined, recording) = {
                     let mut calls = self.group_calls.borrow_mut();
                     match calls.get(&gid) {
                         Some(c) if c.call_id == s.call_id => {}
@@ -491,6 +591,12 @@ impl Inner {
                         return Ok(());
                     }
                     c.participants.insert(key.clone(), now);
+                    // What the device says about recording, every time (absent: it is not).
+                    if s.data.get("rec").and_then(Value::as_bool).unwrap_or(false) {
+                        c.recording.insert(key.clone());
+                    } else {
+                        c.recording.remove(&key);
+                    }
                     if from_me {
                         // Joined on another of our devices: stop ringing here.
                         c.ringing = false;
@@ -498,7 +604,7 @@ impl Inner {
                         c.ringing = true;
                         c.ring_at = now;
                     }
-                    (new, c.joined)
+                    (new, c.joined, c.recording.contains(&(me.clone(), my_dev)))
                 };
                 if let Some(old) = replaced {
                     // We were in the call that lost: leave it; the UI moves to the winner.
@@ -506,7 +612,11 @@ impl Inner {
                 }
                 if new_participant && joined && !targeted {
                     // Tell the newcomer we are here (it may have missed our join).
-                    let reply = group_signal(&gid, &s.call_id, "group_join", json!({ "heartbeat": true }), Some(device));
+                    let mut data = json!({ "heartbeat": true });
+                    if recording {
+                        data["rec"] = Value::Bool(true);
+                    }
+                    let reply = group_signal(&gid, &s.call_id, "group_join", data, Some(device));
                     let (inner, to) = (self.clone(), from.to_string());
                     tokio::task::spawn_local(async move {
                         if let Err(e) = inner.send_to_account(&to, &reply, false).await {
@@ -522,7 +632,10 @@ impl Inner {
                 }
                 let removed = {
                     let mut calls = self.group_calls.borrow_mut();
-                    calls.get_mut(&gid).filter(|c| c.call_id == s.call_id).is_some_and(|c| c.participants.remove(&key).is_some())
+                    calls.get_mut(&gid).filter(|c| c.call_id == s.call_id).is_some_and(|c| {
+                        c.recording.remove(&key);
+                        c.participants.remove(&key).is_some()
+                    })
                 };
                 if removed {
                     self.emit_group_call(&gid);
@@ -627,13 +740,14 @@ impl Inner {
                 if let Some(c) = self.group_calls.borrow_mut().get_mut(&gid) {
                     c.joined = false;
                     c.participants.clear();
+                    c.recording.clear();
                 }
                 self.end_group_call_if_empty(&gid);
                 continue;
             }
             let attested = self.attested(&gid);
             let mut leave = false;
-            let mut heartbeat: Option<(String, bool)> = None;
+            let mut heartbeat: Option<(String, bool, bool)> = None;
             let changed = {
                 let mut calls = self.group_calls.borrow_mut();
                 let Some(c) = calls.get_mut(&gid) else { continue };
@@ -647,6 +761,8 @@ impl Inner {
                     member && now - *seen <= PRESENCE_TIMEOUT_MS
                 });
                 let mut changed = c.participants.len() != before;
+                let present = &c.participants;
+                c.recording.retain(|k| present.contains_key(k));
                 if c.ringing && now - c.ring_at > RING_TIMEOUT_MS {
                     c.ringing = false;
                     changed = true;
@@ -655,7 +771,7 @@ impl Inner {
                     leave = true;
                 } else if c.joined && now - c.heartbeat_at >= HEARTBEAT_MS {
                     c.heartbeat_at = now;
-                    heartbeat = Some((c.call_id.clone(), c.video));
+                    heartbeat = Some((c.call_id.clone(), c.video, c.recording.contains(&me)));
                 }
                 changed
             };
@@ -670,8 +786,12 @@ impl Inner {
                 self.emit_group_call(&gid);
                 self.end_group_call_if_empty(&gid);
             }
-            if let Some((call_id, video)) = heartbeat {
-                let content = group_signal(&gid, &call_id, "group_join", json!({ "heartbeat": true, "video": video }), None);
+            if let Some((call_id, video, recording)) = heartbeat {
+                let mut data = json!({ "heartbeat": true, "video": video });
+                if recording {
+                    data["rec"] = Value::Bool(true);
+                }
+                let content = group_signal(&gid, &call_id, "group_join", data, None);
                 if let Err(e) = self.send_to_group(&gid, &content, true).await {
                     log::debug!("group call heartbeat: {e}");
                 }

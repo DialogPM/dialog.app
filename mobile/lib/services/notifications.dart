@@ -200,6 +200,44 @@ class Notifications {
     }
   }
 
+  int _conferenceIdFor(String conversationId) => 'conference:$conversationId'.hashCode & 0x7fffffff;
+
+  /// A conference starts soon or now (state/conferences.dart). The caller decides what [title]
+  /// and [body] may say ("notification preview" off: no conference title). Tapping it opens the
+  /// conference's conversation; a later reminder of the same conference replaces it.
+  Future<void> showConferenceReminder({
+    required String conversationId,
+    required String title,
+    required String body,
+    bool sound = true,
+  }) async {
+    if (!_ready) return;
+    try {
+      await _plugin.show(
+        id: _conferenceIdFor(conversationId),
+        title: title,
+        body: body,
+        payload: conversationId,
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            'Messages',
+            importance: Importance.high,
+            priority: Priority.high,
+            playSound: sound,
+            category: AndroidNotificationCategory.reminder,
+            // Lock screen: no title or text until the device is unlocked, like messages.
+            visibility: NotificationVisibility.private,
+          ),
+          iOS: DarwinNotificationDetails(presentSound: sound, presentAlert: true, presentBanner: true),
+          linux: LinuxNotificationDetails(suppressSound: !sound),
+        ),
+      );
+    } catch (e) {
+      debugPrint('notification failed: $e');
+    }
+  }
+
   Future<void> cancelNotices() async {
     if (!_ready) return;
     try {
@@ -283,6 +321,7 @@ class Notifications {
     if (!_ready) return;
     try {
       await _plugin.cancel(id: _idFor(conversationId));
+      await _plugin.cancel(id: _conferenceIdFor(conversationId));
     } catch (_) {}
   }
 

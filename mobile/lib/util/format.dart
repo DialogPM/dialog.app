@@ -61,6 +61,9 @@ String formatDateTime(int ts, String lang) {
   return '${DateFormat.yMMMd(l).format(_d(ts))}, ${formatTime(ts, lang)}';
 }
 
+/// "Mon, Nov 30, 2026" in the language's own form.
+String formatDate(int ts, String lang) => DateFormat.yMMMEd(_intlLocale(lang)).format(_d(ts));
+
 /// Chat list: time today, "Yesterday", weekday this week, date otherwise.
 String formatListTime(int ts, String lang) {
   final d = _daysAgo(ts);
@@ -304,6 +307,8 @@ String systemText(SystemEvent s, String lang) {
       return t('system.adminGranted', {'actor': actor, 'targets': targets});
     case 'group_admin_revoked':
       return t('system.adminRevoked', {'actor': actor, 'targets': targets});
+    case 'conference_cancelled':
+      return t(you ? 'mobile.conf.sysCancelledYou' : 'mobile.conf.sysCancelled', {'actor': actor});
     case 'group_history_cleared':
       return t(you ? 'system.historyClearedYou' : 'system.historyCleared', {'actor': actor});
     case 'disappearing_changed':

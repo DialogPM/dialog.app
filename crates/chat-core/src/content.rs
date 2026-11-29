@@ -237,6 +237,25 @@ pub struct GroupMetadata {
     /// Secret of the group's invite link (base64url), when there is one (see engine/invites.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<String>,
+    /// Set when the group is a scheduled conference (see engine/conferences.rs). Clients from
+    /// before conferences ignore it (and drop it if they rewrite the metadata as an admin).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conference: Option<ConferenceMeta>,
+}
+
+/// A scheduled conference: a group people join with its invite link, whose group call is the
+/// conference. Travels in the group's encrypted metadata and in the invite link's blob.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ConferenceMeta {
+    /// Start, UTC milliseconds (every device shows it in its own time zone).
+    pub starts_at: i64,
+    pub duration_min: i64,
+    /// Who may record: "none" | "creator" | "all".
+    pub recording: String,
+    /// Account id of the creator.
+    pub created_by: String,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Reference to an encrypted avatar attachment.

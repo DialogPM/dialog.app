@@ -12,6 +12,8 @@ mod bots;
 mod call_checks;
 mod call_settings;
 mod calls;
+pub mod conferences;
+pub mod recordings;
 mod default_timer;
 mod dnd;
 mod group_calls;
@@ -70,7 +72,7 @@ pub use call_settings::{CallSettings, CallSettingsPatch};
 pub use calls::{CallSignalRequest, RecordCallRequest};
 pub use default_timer::DefaultDisappearing;
 pub use dnd::{DndState, DND_FOREVER};
-pub use group_calls::{GroupCallInfo, GroupCallJoinRequest, GroupCallSignalRequest, GroupCallStartRequest, MAX_PARTICIPANTS as MAX_GROUP_CALL_PARTICIPANTS};
+pub use group_calls::{GroupCallInfo, GroupCallJoinRequest, GroupCallRecordingRequest, GroupCallSignalRequest, GroupCallStartRequest, MAX_PARTICIPANTS as MAX_GROUP_CALL_PARTICIPANTS};
 pub use net::ConnState;
 
 /// Receives events for the UI (implemented by the Tauri shell).
@@ -434,6 +436,7 @@ impl Inner {
         tasks.push(tokio::task::spawn_local(self.clone().view_once_loop()));
         self.resume_profile_key_rotation();
         tasks.push(tokio::task::spawn_local(self.clone().group_call_loop()));
+        tasks.push(tokio::task::spawn_local(self.clone().conference_loop()));
         tasks.push(tokio::task::spawn_local(self.clone().revocation_setup()));
         let me = self.clone();
         tasks.push(tokio::task::spawn_local(async move {

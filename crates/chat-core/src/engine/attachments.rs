@@ -87,7 +87,13 @@ impl Inner {
                 if meta.len() as usize > MAX_ATTACHMENT {
                     return Err(CoreError::new(ErrorCode::PayloadTooLarge, "file is larger than 100 MB"));
                 }
-                tokio::fs::read(p).await?
+                // One of our own media files (a recording, engine/recordings.rs) is encrypted
+                // at rest: its content is what is sent.
+                if self.is_own_media(Path::new(p)) {
+                    self.read_media_file(Path::new(p)).await?
+                } else {
+                    tokio::fs::read(p).await?
+                }
             }
             (None, Some(d)) => {
                 let d = d.split_once("base64,").map(|(_, rest)| rest).unwrap_or(d);

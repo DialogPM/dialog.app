@@ -16,6 +16,7 @@ import 'call_settings.dart';
 import 'default_timer.dart';
 import 'media_retention.dart';
 import 'calls.dart';
+import 'conferences.dart';
 import 'dnd.dart';
 import 'group_calls.dart';
 import 'notices.dart';
@@ -111,6 +112,7 @@ void startEventBridge() {
     backend.onCallSignal.listen((ev) => unawaited(handleCallSignal(ev))),
     backend.onGroupCall.listen((ev) => unawaited(handleGroupCall(ev))),
     backend.onGroupCallSignal.listen((ev) => unawaited(handleGroupCallSignal(ev))),
+    backend.onConferenceReminder.listen(handleConferenceReminder),
     backend.onNotice.listen(_onNotice),
     backend.onNoticesChanged.listen(applyNoticesUnread),
     backend.onLoggedOut.listen((p) {

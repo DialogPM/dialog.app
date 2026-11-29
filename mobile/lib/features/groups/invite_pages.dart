@@ -14,6 +14,7 @@ import '../../l10n/i18n.dart';
 import '../../state/actions.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
+import '../../util/conference.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
@@ -423,8 +424,12 @@ class _JoinLinkPageState extends State<JoinLinkPage> {
   Widget build(BuildContext context) {
     final t = context.tk;
     final p = _link == null ? null : _preview;
+    // The link leads to a scheduled conference: shown as one, and not joinable when it is
+    // cancelled, over or full (the core refuses with the same reasons).
+    final conf = p?.conference;
+    final closed = conf != null && conf.closed;
     return PaneScaffold(
-      header: PaneHeader(title: context.t('invite.joinTitle')),
+      header: PaneHeader(title: context.t(conf != null ? 'mobile.conf.joinTitle' : 'invite.joinTitle')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         AppField(
           controller: _text,
@@ -439,7 +444,39 @@ class _JoinLinkPageState extends State<JoinLinkPage> {
           Center(child: Avatar(name: p.name, seed: p.groupId, size: 72, group: true)),
           const SizedBox(height: 10),
           Text(p.name, key: const ValueKey('invite-name'), textAlign: TextAlign.center, style: ts(19, weight: 700, color: t.ink)),
-          Text(context.t('group.subtitle', count: p.memberCount), textAlign: TextAlign.center, style: ts(13.5, color: t.muted)),
+          if (conf != null) ...[
+            const SizedBox(height: 6),
+            Center(child: SoftBadge(context.t('mobile.conf.badge'))),
+            const SizedBox(height: 10),
+            Text(
+              '${conferenceWhen(conf.startsAt, context.lang)} · ${conferenceDurationLabel(conf.durationMin, context.lang)}',
+              key: const ValueKey('invite-conference-when'),
+              textAlign: TextAlign.center,
+              style: ts(15, weight: 650, color: t.ink),
+            ),
+            Text(
+              context.t('mobile.conf.timeZone', args: {'zone': timeZoneLabel(DateTime.fromMillisecondsSinceEpoch(conf.startsAt))}),
+              textAlign: TextAlign.center,
+              style: ts(12.5, color: t.muted),
+            ),
+            const SizedBox(height: 4),
+            Text(recordingRuleLabel(conf.recording, context.lang), textAlign: TextAlign.center, style: ts(13.5, color: t.muted)),
+            Text('${p.memberCount}/${conf.maxPeople}', textAlign: TextAlign.center, style: ts(13.5, color: t.muted)),
+            if (closed && !p.isMember) ...[
+              const SizedBox(height: 8),
+              Text(
+                conf.cancelled
+                    ? context.t('errors.conference_cancelled')
+                    : conf.ended
+                        ? context.t('errors.conference_ended')
+                        : context.t('errors.conference_full'),
+                key: const ValueKey('invite-conference-closed'),
+                textAlign: TextAlign.center,
+                style: ts(13.5, weight: 600, color: t.danger),
+              ),
+            ],
+          ] else
+            Text(context.t('group.subtitle', count: p.memberCount), textAlign: TextAlign.center, style: ts(13.5, color: t.muted)),
           if (p.description.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(p.description, textAlign: TextAlign.center, style: ts(14.5, color: t.ink, height: 1.4)),
@@ -461,7 +498,7 @@ class _JoinLinkPageState extends State<JoinLinkPage> {
             const SizedBox(height: 10),
             Btn(label: context.t('invite.cancelRequest'), kind: BtnKind.secondary, busy: _busy, onPressed: _cancel),
           ] else
-            Btn(label: context.t(p.approval ? 'invite.askToJoin' : 'invite.join'), busy: _busy, onPressed: p.banned ? null : _join),
+            Btn(label: context.t(p.approval ? 'invite.askToJoin' : 'invite.join'), busy: _busy, onPressed: p.banned || closed ? null : _join),
         ],
       ]),
     );

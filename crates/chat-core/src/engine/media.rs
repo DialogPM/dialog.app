@@ -38,7 +38,7 @@ impl Inner {
                 _ => path.starts_with(&base),
             }
         };
-        inside(self.media_dir()) || inside(self.temp_media_dir())
+        inside(self.media_dir()) || inside(self.temp_media_dir()) || inside(self.recordings_dir())
     }
 
     /// Encrypts `plain` into `path` (atomically).
@@ -233,6 +233,13 @@ impl Inner {
             Ok(0) => {}
             Ok(n) => log::info!("encrypted {n} media files left unencrypted by an older version"),
             Err(e) => log::warn!("media migration: {e}"),
+        }
+        // Recordings (engine/recordings.rs): finish interrupted ones, drop expired ones.
+        loop {
+            if let Err(e) = self.tidy_recordings().await {
+                log::warn!("recordings: {e}");
+            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
         }
     }
 }
