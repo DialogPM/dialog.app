@@ -156,6 +156,12 @@ class ChatTokens extends ThemeExtension<ChatTokens> {
     required this.waveOnOut,
     required this.waveOffOut,
     required this.mapBg,
+    required this.ai,
+    required this.aiSoft,
+    required this.aiInk,
+    required this.warn,
+    required this.warnSoft,
+    required this.warnInk,
   });
 
   final Direction direction;
@@ -187,6 +193,11 @@ class ChatTokens extends ThemeExtension<ChatTokens> {
 
   /// Base color of the location placeholder grid.
   final Color mapBg;
+
+  /// Virtual assistant (docs: ChatApp Asistent AI.dc.html, TK; the oklch values converted to
+  /// sRGB): [ai] bubbles of an assistant's replies, [aiSoft] their ring and soft notes, [aiInk]
+  /// the label text; [warn]/[warnSoft]/[warnInk] "needs you".
+  final Color ai, aiSoft, aiInk, warn, warnSoft, warnInk;
 
   bool get isB => direction == Direction.b;
 
@@ -251,6 +262,14 @@ class ChatTokens extends ThemeExtension<ChatTokens> {
       waveOnOut: b ? Colors.white : p.accent,
       waveOffOut: b ? const Color.fromRGBO(255, 255, 255, .42) : p.faint,
       mapBg: dark ? const Color(0xFF26302C) : const Color(0xFFE6EDE4),
+      // oklch(0.955 0.022 290) / (0.945 0.028 290) / (0.45 0.13 290); dark (0.27 0.04 290) /
+      // (0.28 0.045 290) / (0.82 0.1 290).
+      ai: dark ? _c(0xFF262339) : _c(0xFFEFEEFE),
+      aiSoft: dark ? _c(0xFF29253E) : _c(0xFFECEAFF),
+      aiInk: dark ? _c(0xFFC3B9FF) : _c(0xFF564597),
+      warn: dark ? _c(0xFFE07B32) : _c(0xFFC25E14),
+      warnSoft: dark ? _c(0xFF3A2716) : _c(0xFFF8E6D3),
+      warnInk: dark ? _c(0xFFF0A36A) : _c(0xFF9A4A0E),
     );
   }
 

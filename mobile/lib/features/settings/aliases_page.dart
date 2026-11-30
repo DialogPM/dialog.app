@@ -36,6 +36,9 @@ String aliasErrorText(Object e, {int? limit}) {
 Future<String> aliasShareLink(String alias) async =>
     userLinksAvailable ? userLink(alias) : (await backend.getAliasLink(alias)).link;
 
+/// The longest display name of an alias (the server's limit).
+const kAliasNameMax = 64;
+
 class AliasesPage extends StatefulWidget {
   const AliasesPage({super.key});
 
@@ -90,6 +93,27 @@ class _AliasesPageState extends State<AliasesPage> {
     }
   }
 
+  /// "Change name": the display name of an alias; saving it empty removes the name.
+  Future<void> _rename(AliasEntry a) async {
+    final v = await showTextEdit(
+      context,
+      title: context.t('mobile.alias.changeName'),
+      label: context.t('mobile.alias.name'),
+      description: context.t('mobile.alias.nameHint'),
+      initial: a.name ?? '',
+      maxLength: kAliasNameMax,
+      allowEmpty: true,
+    );
+    if (v == null || v.trim() == (a.name ?? '')) return;
+    try {
+      final l = await backend.setAliasName(a.alias, v.trim());
+      if (mounted) setState(() => _list = l);
+      notifyOk(tr('common.saved'));
+    } catch (e) {
+      showToast(aliasErrorText(e, limit: _list?.limit), error: true);
+    }
+  }
+
   Future<void> _add() async {
     final l = await showAppDialog<AliasList>(
       context,
@@ -135,11 +159,13 @@ class _AliasesPageState extends State<AliasesPage> {
                     ListRow(
                       key: ValueKey('alias-${a.alias}'),
                       icon: 'user',
-                      title: '@${a.alias}',
-                      sub: userLinksAvailable ? '$kUserLinkHost/@${a.alias}' : null,
+                      // With a display name: the name on top, "@alias" (or its link) under it.
+                      title: a.name ?? '@${a.alias}',
+                      sub: userLinksAvailable ? '$kUserLinkHost/@${a.alias}' : (a.name != null ? '@${a.alias}' : null),
                       chevron: false,
                       onTap: () => _copy(a.alias),
                       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                        IconBtn('edit', size: 38, iconSize: 18, tooltip: context.t('mobile.alias.changeName'), onPressed: () => _rename(a)),
                         IconBtn('copy', size: 38, iconSize: 18, tooltip: context.t('qr.copyLink'), onPressed: () => _copy(a.alias)),
                         IconBtn('trash', size: 38, iconSize: 18, color: t.danger, tooltip: context.t('mobile.alias.remove'), onPressed: () => _remove(a.alias)),
                       ]),
@@ -170,12 +196,14 @@ class _AddAliasBody extends StatefulWidget {
 
 class _AddAliasBodyState extends State<_AddAliasBody> {
   final _c = TextEditingController();
+  final _name = TextEditingController();
   String? _error;
   bool _busy = false;
 
   @override
   void dispose() {
     _c.dispose();
+    _name.dispose();
     super.dispose();
   }
 
@@ -189,7 +217,7 @@ class _AddAliasBodyState extends State<_AddAliasBody> {
       _error = null;
     });
     try {
-      final l = await backend.addAlias(v);
+      final l = await backend.addAlias(v, name: _name.text.trim());
       if (mounted) Navigator.of(context).pop(l);
     } catch (e) {
       if (!mounted) return;
@@ -216,6 +244,7 @@ class _AddAliasBodyState extends State<_AddAliasBody> {
         Expanded(
           child: AppField(
             controller: _c,
+            key: const ValueKey('alias-field'),
             autofocus: true,
             hint: 'name',
             maxLength: 33,
@@ -227,8 +256,18 @@ class _AddAliasBodyState extends State<_AddAliasBody> {
           ),
         ),
       ]),
+      const SizedBox(height: 14),
+      AppField(
+        key: const ValueKey('alias-name'),
+        controller: _name,
+        label: context.t('mobile.alias.name'),
+        description: context.t('mobile.alias.nameHint'),
+        maxLength: kAliasNameMax,
+        onSubmitted: (_) => _save(),
+      ),
       const SizedBox(height: 16),
       DialogActions(children: [
+
         Btn(label: context.t('common.cancel'), kind: BtnKind.secondary, height: 42, expand: false, onPressed: () => Navigator.of(context).pop()),
         Btn(label: context.t('common.add'), height: 42, expand: false, busy: _busy, onPressed: valid ? _save : null),
       ]),

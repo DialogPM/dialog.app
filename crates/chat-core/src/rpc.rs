@@ -13,6 +13,7 @@ use crate::engine::invites::{InvitePreview, JoinRequest, JoinResult, SetInviteRe
 use crate::engine::security::{LoginRequestInfo, NewDeviceAlert};
 use crate::engine::keytrans::{KtContactStatus, KtOverview};
 use crate::engine::aliases::AliasList;
+use crate::engine::assistant::{self as assistant, Assistant, AssistantConvState, AssistantSettings, AssistantSource, Connector, ProviderConnection};
 use crate::engine::username_link::UsernameLink;
 use crate::error::{CoreError, Result};
 use crate::model::*;
@@ -201,6 +202,9 @@ pub struct PathReq {
 #[derive(Deserialize)]
 pub struct AliasReq {
     alias: String,
+    /// The display name of the alias (add_alias, set_alias_name); absent or empty: none.
+    #[serde(default)]
+    name: Option<String>,
 }
 #[derive(Deserialize)]
 pub struct LinkReq {
@@ -380,6 +384,12 @@ pub struct PushTokenReq {
     token: String,
 }
 
+/// `{ id }` of an assistant, source, provider connection or connector (engine/assistant).
+#[derive(Deserialize)]
+pub struct AssistantIdReq {
+    id: String,
+}
+
 macro_rules! rpc_table {
     ($( $name:ident ( $($req:ident : $ty:ty)? ) -> $ret:ty => |$i:ident| $body:expr ; )*) => {
         /// Names of all commands.
@@ -490,7 +500,8 @@ rpc_table! {
     reset_username_link() -> Option<UsernameLink> => |i| i.reset_username_link().await;
     resolve_username_link(req: LinkReq) -> FoundAccount => |i| i.resolve_username_link(&req.link).await;
     list_aliases() -> AliasList => |i| i.list_aliases().await;
-    add_alias(req: AliasReq) -> AliasList => |i| i.add_alias(&req.alias).await;
+    add_alias(req: AliasReq) -> AliasList => |i| i.add_alias(&req.alias, req.name.as_deref()).await;
+    set_alias_name(req: AliasReq) -> AliasList => |i| i.set_alias_name(&req.alias, req.name.as_deref()).await;
     remove_alias(req: AliasReq) -> AliasList => |i| i.remove_alias(&req.alias).await;
     get_alias_link(req: AliasReq) -> UsernameLink => |i| i.alias_link(&req.alias).await;
     get_safety_number(req: AccountIdReq) -> SafetyNumber => |i| i.safety_number(&req.account_id).await;
@@ -610,4 +621,32 @@ rpc_table! {
     list_notices() -> crate::engine::operator::NoticeList => |i| i.list_notices();
     mark_notices_read() -> Value => |i| i.mark_notices_read();
     delete_notice(req: NoticeIdReq) -> Value => |i| i.delete_notice(req.id);
+    // Virtual assistant (engine/assistant): local to this device, nothing synced.
+    assistant_get_settings() -> AssistantSettings => |i| Ok(i.assistant_get_settings());
+    assistant_set_settings(req: AssistantSettings) -> AssistantSettings => |i| i.assistant_set_settings(req);
+    assistant_status() -> assistant::AssistantStatus => |i| i.assistant_status();
+    assistant_sources_list() -> Vec<AssistantSource> => |i| Ok(i.assistant_sources_list());
+    assistant_source_save(req: assistant::SourceSaveRequest) -> AssistantSource => |i| i.assistant_source_save(req);
+    assistant_source_delete(req: AssistantIdReq) -> () => |i| i.assistant_source_delete(&req.id);
+    assistant_list() -> Vec<Assistant> => |i| Ok(i.assistant_list());
+    assistant_save(req: Assistant) -> Assistant => |i| i.assistant_save(req);
+    assistant_delete(req: AssistantIdReq) -> () => |i| i.assistant_delete(&req.id);
+    assistant_test(req: assistant::AssistantTestRequest) -> assistant::AssistantTestResult => |i| i.assistant_test(req).await;
+    assistant_providers_list() -> Vec<ProviderConnection> => |i| Ok(i.assistant_providers_list());
+    assistant_provider_test(req: assistant::ProviderTestRequest) -> assistant::ProviderModels => |i| i.assistant_provider_test(req).await;
+    assistant_provider_add(req: assistant::ProviderAddRequest) -> ProviderConnection => |i| i.assistant_provider_add(req).await;
+    assistant_provider_set_models(req: assistant::ProviderModelsRequest) -> ProviderConnection => |i| i.assistant_provider_set_models(req);
+    assistant_provider_remove(req: AssistantIdReq) -> () => |i| i.assistant_provider_remove(&req.id);
+    assistant_connectors_list() -> Vec<Connector> => |i| Ok(i.assistant_connectors_list());
+    assistant_connector_begin(req: assistant::ConnectorBeginRequest) -> assistant::ConnectorSession => |i| i.assistant_connector_begin(req);
+    assistant_connector_status(req: assistant::ConnectorSessionRequest) -> assistant::ConnectorSession => |i| i.assistant_connector_status(&req.session_id);
+    assistant_connector_save(req: assistant::ConnectorSaveRequest) -> Connector => |i| i.assistant_connector_save(req);
+    assistant_connector_cancel(req: assistant::ConnectorSessionRequest) -> () => |i| i.assistant_connector_cancel(&req.session_id);
+    assistant_connector_set_permission(req: assistant::ConnectorPermissionRequest) -> Connector => |i| i.assistant_connector_set_permission(req);
+    assistant_connector_remove(req: AssistantIdReq) -> () => |i| i.assistant_connector_remove(&req.id);
+    assistant_conversation_state(req: ConvReq) -> AssistantConvState => |i| i.assistant_conversation_state(&req.conversation_id);
+    assistant_take_over(req: ConvReq) -> AssistantConvState => |i| i.assistant_take_over(&req.conversation_id);
+    assistant_hand_back(req: ConvReq) -> AssistantConvState => |i| i.assistant_hand_back(&req.conversation_id);
+    assistant_send_suggestion(req: ConvReq) -> AssistantConvState => |i| i.assistant_send_suggestion(&req.conversation_id).await;
+    assistant_approve(req: assistant::ApproveRequest) -> AssistantConvState => |i| i.assistant_approve(req);
 }

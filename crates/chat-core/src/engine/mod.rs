@@ -6,6 +6,7 @@
 //! closures to that thread (see [`Core::run`]).
 
 mod account;
+pub mod assistant;
 mod attachments;
 mod attest;
 mod bots;
@@ -275,6 +276,8 @@ pub struct Inner {
     pub group_calls: RefCell<HashMap<String, group_calls::GroupCall>>,
     /// A password login of this device waiting for approval (security.rs).
     pub pending_login: RefCell<Option<security::PendingLogin>>,
+    /// The virtual assistant's running and waiting answers (engine/assistant).
+    pub(crate) assistant: assistant::Runtime,
     /// Ends the engine loop ([`Core::shutdown`]).
     shutdown: Notify,
 }
@@ -337,6 +340,7 @@ impl Inner {
             call_offers: RefCell::new(HashMap::new()),
             group_calls: RefCell::new(HashMap::new()),
             pending_login: RefCell::new(None),
+            assistant: assistant::Runtime::default(),
             shutdown: Notify::new(),
         };
         if !locked {
@@ -442,6 +446,7 @@ impl Inner {
         tasks.push(tokio::task::spawn_local(self.clone().group_call_loop()));
         tasks.push(tokio::task::spawn_local(self.clone().conference_loop()));
         tasks.push(tokio::task::spawn_local(self.clone().revocation_setup()));
+        tasks.push(tokio::task::spawn_local(self.clone().assistant_loop()));
         let me = self.clone();
         tasks.push(tokio::task::spawn_local(async move {
             if let Err(e) = me.zk_setup().await {
@@ -479,6 +484,7 @@ impl Inner {
         for t in self.background.borrow_mut().drain(..) {
             t.abort();
         }
+        self.assistant_stop();
         *self.ws_out.borrow_mut() = None;
     }
 

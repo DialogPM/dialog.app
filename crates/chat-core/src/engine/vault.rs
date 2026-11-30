@@ -149,6 +149,11 @@ enum Record {
         /// records from older versions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         via_alias: Option<String>,
+        /// The alias of theirs through which we found them, and its display name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        found_alias: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        found_alias_name: Option<String>,
     },
     Group {
         group_id: String,
@@ -216,6 +221,10 @@ struct VaultMessage {
     system: Option<StoredSystemEvent>,
     reactions: Vec<(String, String)>,
     read: bool,
+    /// Written by a virtual assistant ("reply" | "notice", engine/assistant): a restored
+    /// history keeps the label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assistant: Option<String>,
 }
 
 impl Inner {
@@ -318,7 +327,7 @@ impl Inner {
             let r = db
                 .conn
                 .query_row(
-                    "SELECT number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias FROM contacts WHERE account_id = ?1",
+                    "SELECT number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name FROM contacts WHERE account_id = ?1",
                     [id],
                     |r| {
                         Ok(Record::Contact {
@@ -333,6 +342,8 @@ impl Inner {
                             updated_at: r.get(7)?,
                             identity_key: None,
                             via_alias: r.get(8)?,
+                            found_alias: r.get(9)?,
+                            found_alias_name: r.get(10)?,
                         })
                     },
                 )
@@ -342,8 +353,8 @@ impl Inner {
                 .query_row("SELECT identity_key FROM identities WHERE account_id = ?1", [id], |r| r.get(0))
                 .optional()?;
             return Ok(r.map(|rec| match rec {
-                Record::Contact { identity_key: _, account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias } => {
-                    Record::Contact { identity_key: identity.map(b64), account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias }
+                Record::Contact { identity_key: _, account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name } => {
+                    Record::Contact { identity_key: identity.map(b64), account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name }
                 }
                 other => other,
             }));
@@ -828,7 +839,7 @@ impl Inner {
                     self.set_rotated_profile_key(&k, false)?;
                 }
             }
-            Record::Contact { account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, identity_key, via_alias } => {
+            Record::Contact { account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, identity_key, via_alias, found_alias, found_alias_name } => {
                 if let Some(key) = identity_key.as_deref().and_then(|k| unb64(k).ok()) {
                     self.pin_identity(&account_id, &key)?;
                 }
@@ -842,15 +853,19 @@ impl Inner {
                     return Ok(());
                 }
                 let pk = profile_key.and_then(|k| unb64(&k).ok());
+                let found_alias = found_alias.as_deref().and_then(super::aliases::normalize_alias);
+                let found_alias_name = found_alias_name.as_deref().filter(|_| found_alias.is_some()).and_then(super::aliases::clean_alias_name);
                 self.db.borrow().conn.execute(
-                    "INSERT INTO contacts (account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    "INSERT INTO contacts (account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT(account_id) DO UPDATE SET number = CASE WHEN excluded.number = '' THEN contacts.number ELSE excluded.number END,
                         local_name = excluded.local_name, phone = excluded.phone, blocked = excluded.blocked,
                         verified = excluded.verified, is_contact = excluded.is_contact,
                         profile_key = COALESCE(excluded.profile_key, contacts.profile_key), updated_at = excluded.updated_at,
-                        via_alias = COALESCE(excluded.via_alias, contacts.via_alias)",
-                    params![account_id, number, local_name, phone, blocked, verified, is_contact, pk, updated_at, via_alias.as_deref().and_then(super::aliases::normalize_alias)],
+                        via_alias = COALESCE(excluded.via_alias, contacts.via_alias),
+                        found_alias_name = CASE WHEN excluded.found_alias IS NULL THEN contacts.found_alias_name ELSE excluded.found_alias_name END,
+                        found_alias = COALESCE(excluded.found_alias, contacts.found_alias)",
+                    params![account_id, number, local_name, phone, blocked, verified, is_contact, pk, updated_at, via_alias.as_deref().and_then(super::aliases::normalize_alias), found_alias, found_alias_name],
                 )?;
                 if let Ok(c) = self.contact_model(&account_id) {
                     self.emit("contact_updated", &c);
@@ -948,6 +963,9 @@ impl Inner {
                         expires_in: call_timer,
                         expires_at: (call_timer > 0).then(|| m.sent_at.saturating_add(call_timer.saturating_mul(1000))),
                         system: m.system.clone(),
+                        assistant: super::assistant::normalize_label(m.assistant.as_deref()),
+                        wants_human: false,
+                        assistant_meta: None,
                     })?;
                     let db = self.db.borrow();
                     db.conn.execute(
@@ -1048,6 +1066,7 @@ fn vault_message(m: MessageRow, target: Target, reactions: Vec<(String, String)>
         system: m.system,
         reactions,
         read,
+        assistant: m.assistant,
     }
 }
 

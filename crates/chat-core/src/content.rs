@@ -110,6 +110,14 @@ pub struct DataMessage {
     /// only while the recipient has not answered yet, and only in direct chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_alias: Option<String>,
+    /// Written by the sender's virtual assistant (engine/assistant): "reply" | "notice".
+    /// Absent for messages a person wrote. Receivers never answer such a message with their
+    /// own assistant (two assistants cannot talk to each other forever).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<String>,
+    /// The sender pressed "I want to talk to a human" (the recipient's assistant hands over).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wants_human: bool,
     /// Sender's latest verified key transparency tree head (gossip, engine/keytrans.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kt: Option<crate::keytrans::TreeHead>,
@@ -296,5 +304,38 @@ impl Content {
             return Err(crate::error::CoreError::invalid("message content is too large"));
         }
         Ok(serde_json::from_slice(crate::crypto::unpad(data)?)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The assistant fields are optional both ways: a message without them decodes, they are
+    /// left out when unset, and a client that predates them ignores them.
+    #[test]
+    fn assistant_fields_round_trip_and_stay_optional() {
+        let old = r#"{"id":"m1","body":"hi","sent_at":5}"#;
+        let dm: DataMessage = serde_json::from_str(old).unwrap();
+        assert_eq!((dm.assistant.as_deref(), dm.wants_human), (None, false));
+        let json = serde_json::to_value(&dm).unwrap();
+        assert!(json.get("assistant").is_none() && json.get("wants_human").is_none(), "{json}");
+
+        let dm = DataMessage { id: "m2".into(), body: Some("x".into()), assistant: Some("reply".into()), wants_human: true, sent_at: 7, ..Default::default() };
+        let text = serde_json::to_string(&dm).unwrap();
+        let back: DataMessage = serde_json::from_str(&text).unwrap();
+        assert_eq!((back.assistant.as_deref(), back.wants_human), (Some("reply"), true));
+
+        // An older client's struct (no such fields, unknown fields ignored as serde does).
+        #[derive(Deserialize)]
+        struct OldDataMessage {
+            id: String,
+            body: Option<String>,
+            sent_at: i64,
+        }
+        let old: OldDataMessage = serde_json::from_str(&text).unwrap();
+        assert_eq!((old.id.as_str(), old.body.as_deref(), old.sent_at), ("m2", Some("x"), 7));
+        let wrapped: Content = serde_json::from_str(&serde_json::to_string(&Content::Data(dm)).unwrap()).unwrap();
+        assert!(matches!(wrapped, Content::Data(d) if d.assistant.as_deref() == Some("reply")));
     }
 }

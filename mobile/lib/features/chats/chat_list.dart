@@ -16,6 +16,7 @@ import '../../state/prefs.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
+import '../../widgets/alias_label.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/official_badge.dart';
@@ -23,6 +24,7 @@ import '../../state/actions.dart';
 import '../../widgets/ui.dart';
 import 'chat_actions.dart';
 import 'starred_page.dart';
+import '../conversation/assistant.dart' show AssistantModePill;
 import '../conversation/view_once_bubble.dart' show viewOnceLabel;
 import '../groups/invite_pages.dart';
 
@@ -354,6 +356,8 @@ class ChatListItem extends ConsumerWidget {
     final muted = conv.isMuted();
     final last = conv.lastMessage;
     final unread = conv.unreadCount;
+    // A chat that started through an alias: "via @alias" (ours) or "@alias" (theirs).
+    final aliasTag = aliasTagText(context, conv);
 
     Widget? lead;
     InlineSpan preview;
@@ -440,6 +444,13 @@ class ChatListItem extends ConsumerWidget {
                     if (conv.bot != null) ...[const SizedBox(width: 6), const BotBadge(small: true)],
                     OfficialBadge(official, size: 15),
                     if (verified) ...[const SizedBox(width: 6), AppIcon('shield', size: 14, color: t.accentText, semanticLabel: context.t('safety.verified'))],
+                    if (aliasTag != null)
+                      Container(
+                        key: const ValueKey('alias-tag'),
+                        constraints: const BoxConstraints(maxWidth: 120),
+                        padding: const EdgeInsets.only(left: 7),
+                        child: Text(aliasTag, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12, color: t.faint)),
+                      ),
                   ]),
                 ),
                 if (time != null) ...[
@@ -488,6 +499,11 @@ class ChatListItem extends ConsumerWidget {
                   ),
                 ],
               ]),
+              // Our virtual assistant's state here (normally only known on the desktop running it).
+              if (conv.assistantMode != null && sp == null) ...[
+                const SizedBox(height: 5),
+                Align(alignment: AlignmentDirectional.centerStart, child: AssistantModePill(mode: conv.assistantMode!)),
+              ],
             ]),
           ),
         ]),
@@ -682,6 +698,8 @@ class _FoundAccountRowState extends State<_FoundAccountRow> {
   Widget build(BuildContext context) {
     final t = context.tk;
     final f = widget.found;
+    // Found through an alias with a name: the name on top (displayName already is that name),
+    // "@alias" under it ([username] is then the alias).
     final sub = [if (f.username != null) '@${f.username}', formatAccountNumber(f.number)].join(' · ');
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: t.rowMx),

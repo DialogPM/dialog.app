@@ -294,6 +294,22 @@ ALTER TABLE groups ADD COLUMN conference_json TEXT;
 -- 21: the alias of ours through which this person found us (engine/aliases.rs), as their
 -- first messages said; NULL when they reached us some other way.
 ALTER TABLE contacts ADD COLUMN via_alias TEXT;
+"#, r#"
+-- 22: the other direction: the alias of theirs through which we found this person, and the
+-- display name they gave that alias (engine/aliases.rs). It names them here until we give
+-- them a name of our own; NULL when we reached them some other way.
+ALTER TABLE contacts ADD COLUMN found_alias TEXT;
+ALTER TABLE contacts ADD COLUMN found_alias_name TEXT;
+"#, r#"
+-- 23: the virtual assistant (engine/assistant). `assistant`: "reply" | "notice" when the
+-- message was written by an assistant (ours: outgoing; the peer's: incoming), as the
+-- encrypted message says. `wants_human`: the sender asked for a person. `assistant_meta`:
+-- local only, on our assistant's replies (JSON AssistantMeta). `assistant_json`: our
+-- assistant's state in the conversation (JSON ConvState); goes wherever the row goes.
+ALTER TABLE messages ADD COLUMN assistant TEXT;
+ALTER TABLE messages ADD COLUMN wants_human INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN assistant_meta TEXT;
+ALTER TABLE conversations ADD COLUMN assistant_json TEXT;
 "#];
 
 pub struct Db {

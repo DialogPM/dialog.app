@@ -406,3 +406,119 @@ async fn found_through_an_alias() {
     ana.wait_message("hello from dan").await;
     assert_eq!(ana.conversation_with(&dan_acc.account_id).await["via_alias"], Value::Null);
 }
+
+/// Two accounts that already talk (accepted both ways); one gives an alias a display name,
+/// the other looks the alias up and writes. The one who looked up sees the person under the
+/// alias' name with the alias (search result, conversation, contact), and keeps seeing it
+/// after looking them up some other way; the one who was found sees the label, with the name,
+/// although nothing asks to be accepted; writing later through another alias updates it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn named_alias_in_an_existing_conversation() {
+    if skip() {
+        return;
+    }
+    let (ana, bob) = (Client::new("ana"), Client::new("bob"));
+    let ana_acc = ana.register("ana").await;
+    let bob_acc = bob.register("bob").await;
+
+    // They already talk: Bob wrote by number, Ana accepted and answered.
+    bob.find(&ana_acc.number).await.unwrap();
+    bob.write_to(&ana_acc.account_id, "first contact").await;
+    ana.wait_message("first contact").await;
+    let ana_conv = ana.conversation_with(&bob_acc.account_id).await["id"].as_str().unwrap().to_string();
+    ana.rpc("accept_conversation", json!({ "conversation_id": ana_conv })).await.unwrap();
+    ana.rpc("send_message", json!({ "conversation_id": ana_conv, "text": "hi bob" })).await.unwrap();
+    bob.wait_message("hi bob").await;
+    let before = bob.conversation_with(&ana_acc.account_id).await;
+    assert_eq!(before["found_alias"], Value::Null);
+    let old_title = before["title"].as_str().unwrap().to_string();
+
+    // Ana adds an alias with a display name (cleaned like any name), and one without.
+    let (app, shop) = (name("app"), name("shop"));
+    let list = ana.rpc("add_alias", json!({ "alias": app, "name": "  Ana   from\u{202E} MyApp \n" })).await.unwrap();
+    assert_eq!(list["aliases"][0]["name"], json!("Ana from MyApp"));
+    ana.add_alias(&shop).await.unwrap();
+    assert_eq!(ana.rpc("list_aliases", json!({})).await.unwrap()["aliases"][1]["name"], Value::Null);
+
+    // Bob looks the alias up: the person found is the alias' name, with the alias.
+    let found = bob.find(&format!("@{app}")).await.unwrap();
+    assert_eq!(found.account_id, ana_acc.account_id);
+    assert_eq!(found.display_name, "Ana from MyApp");
+    assert_eq!(found.alias_name.as_deref(), Some("Ana from MyApp"));
+    assert_eq!(found.via_alias.as_deref(), Some(app.as_str()));
+    // ...and so is the conversation he already had, and the contact.
+    let conv = bob.conversation_with(&ana_acc.account_id).await;
+    assert_eq!(conv["title"], json!("Ana from MyApp"), "was {old_title}");
+    assert_eq!(conv["found_alias"], json!(app));
+    let contact = bob.rpc("get_contact", json!({ "account_id": ana_acc.account_id })).await.unwrap();
+    assert_eq!(contact["display_name"], json!("Ana from MyApp"));
+    assert_eq!((&contact["found_alias"], &contact["found_alias_name"]), (&json!(app), &json!("Ana from MyApp")));
+
+    // A message of Ana's that crosses his lookup is not an answer to what he has not said yet.
+    ana.rpc("send_message", json!({ "conversation_id": ana_conv, "text": "are you there?" })).await.unwrap();
+    bob.wait_message("are you there?").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(bob.announcing().await.get(&ana_acc.account_id), Some(&app));
+
+    // Bob writes. Ana, who accepted him long ago, sees through which alias, with its name.
+    assert_eq!(ana.conversation_with(&bob_acc.account_id).await["via_alias"], Value::Null);
+    bob.write_to(&ana_acc.account_id, "found you in the app").await;
+    ana.wait_message("found you in the app").await;
+    let conv = ana.conversation_with(&bob_acc.account_id).await;
+    assert_eq!(conv["accepted"], json!(true));
+    assert_eq!((&conv["via_alias"], &conv["via_alias_name"]), (&json!(app), &json!("Ana from MyApp")));
+    let contact = ana.rpc("get_contact", json!({ "account_id": bob_acc.account_id })).await.unwrap();
+    assert_eq!((&contact["via_alias"], &contact["via_alias_name"]), (&json!(app), &json!("Ana from MyApp")));
+    // Ana did not look Bob up through anything: he is named as before on her side.
+    assert_eq!(contact["found_alias"], Value::Null);
+
+    // Looking Ana up by number afterwards does not undo how Bob has her.
+    assert_eq!(bob.find(&ana_acc.number).await.unwrap().display_name, "Ana from MyApp");
+    assert_eq!(bob.conversation_with(&ana_acc.account_id).await["found_alias"], json!(app));
+
+    // Ana renames the alias: her label follows at once, Bob's name on his next lookup.
+    let list = ana.rpc("set_alias_name", json!({ "alias": app, "name": "MyApp support" })).await.unwrap();
+    assert_eq!(list["aliases"][0]["name"], json!("MyApp support"));
+    assert_eq!(ana.conversation_with(&bob_acc.account_id).await["via_alias_name"], json!("MyApp support"));
+    assert_eq!(bob.conversation_with(&ana_acc.account_id).await["title"], json!("Ana from MyApp"));
+    bob.find(&app).await.unwrap();
+    assert_eq!(bob.conversation_with(&ana_acc.account_id).await["title"], json!("MyApp support"));
+    // Only the owner names an alias.
+    assert_eq!(bob.rpc("set_alias_name", json!({ "alias": app, "name": "Bob's" })).await.unwrap_err().code.as_str(), "not_found");
+
+    // He looked the alias up again, so his next message says so again; Ana answers it and he
+    // stops. Later Bob comes back through the other alias, which has no name: her label
+    // changes to it, and he has her under the alias itself (she has no profile name).
+    bob.write_to(&ana_acc.account_id, "still me").await;
+    ana.wait_message("still me").await;
+    ana.rpc("send_message", json!({ "conversation_id": ana_conv, "text": "how can I help?" })).await.unwrap();
+    bob.wait_message("how can I help?").await;
+    for _ in 0..50 {
+        if bob.announcing().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(bob.announcing().await.is_empty(), "still announcing after the answer");
+    assert_eq!(bob.find(&shop).await.unwrap().display_name, format!("@{shop}"));
+    bob.write_to(&ana_acc.account_id, "now from the shop").await;
+    ana.wait_message("now from the shop").await;
+    let conv = ana.conversation_with(&bob_acc.account_id).await;
+    assert_eq!((&conv["via_alias"], &conv["via_alias_name"]), (&json!(shop), &Value::Null));
+    let conv = bob.conversation_with(&ana_acc.account_id).await;
+    assert_eq!((&conv["title"], &conv["found_alias"]), (&json!(format!("@{shop}")), &json!(shop)));
+
+    // A name Bob gives her himself wins over the alias' name; the alias stays under it.
+    bob.find(&app).await.unwrap();
+    bob.rpc("rename_contact", json!({ "account_id": ana_acc.account_id, "name": "Ana P." })).await.unwrap();
+    let conv = bob.conversation_with(&ana_acc.account_id).await;
+    assert_eq!((&conv["title"], &conv["found_alias"]), (&json!("Ana P."), &json!(app)));
+
+    // Removing the name: the alias is shown as it was before names existed.
+    let list = ana.rpc("set_alias_name", json!({ "alias": app, "name": "" })).await.unwrap();
+    assert_eq!(list["aliases"][0]["name"], Value::Null);
+    let carol = Client::new("carol");
+    carol.register("carol").await;
+    let found = carol.find(&app).await.unwrap();
+    assert_eq!((found.display_name.as_str(), found.alias_name), (format!("@{app}").as_str(), None));
+}

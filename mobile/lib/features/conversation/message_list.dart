@@ -54,6 +54,9 @@ List<_Row> _buildRows(List<String> ids, Map<String, Message> messages, bool comp
         prev.kind == 'system' ||
         prev.senderAccountId != m.senderAccountId ||
         prev.outgoing != m.outgoing ||
+        // A virtual assistant's replies form their own run (labelled on its first bubble).
+        prev.isAssistantReply != m.isAssistantReply ||
+        prev.isAssistantNotice ||
         m.sentAt - prev.sentAt > _groupGapMs;
     rows.add(_MsgRow(m.id, first));
     prev = m;
@@ -318,8 +321,28 @@ class _TypingFooter extends ConsumerWidget {
     final t = context.tk;
     final typing = ref.watch(storeProvider.select((s) => s.typing[conversationId]));
     final isGroup = ref.watch(storeProvider.select((s) => s.conversations[conversationId]?.isGroup ?? false));
+    final peerAssistant = ref.watch(storeProvider.select((s) => s.conversations[conversationId]?.peerAssistant ?? false));
     final names = typing?.values.map((x) => x.name).toList() ?? const <String>[];
     if (names.isEmpty) return const SizedBox(height: 22);
+    if (peerAssistant && !isGroup) {
+      // The peer's virtual assistant is writing.
+      return Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 22),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Container(
+            key: const ValueKey('assistant-typing'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(color: t.aiSoft, borderRadius: BorderRadius.circular(14)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              AppIcon('spark', size: 13, color: t.aiInk),
+              const SizedBox(width: 5),
+              Text(context.t('mobile.assistant.typing'), style: ts(13, color: t.aiInk)),
+            ]),
+          ),
+        ),
+      );
+    }
     var text = context.t('presence.typing');
     if (isGroup && names.length == 1) text = context.t('presence.typingName', args: {'name': names.first});
     if (isGroup && names.length > 1) text = context.t('presence.typingMany', count: names.length);

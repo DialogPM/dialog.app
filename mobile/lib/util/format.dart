@@ -328,6 +328,17 @@ String systemText(SystemEvent s, String lang) {
       return t('system.identityMismatch', {'actor': actor});
     case 'decryption_failed':
       return t('system.decryptionFailed', {'actor': actor});
+    // Our virtual assistant (local to the desktop running it; message_bubble.dart draws these
+    // as tinted notes, the text here serves previews and exports).
+    case 'assistant_started':
+      return t(switch (s.value) { 'off_hours' => 'mobile.assistant.startedOffHours', 'late' => 'mobile.assistant.startedLate', _ => 'mobile.assistant.started' });
+    case 'assistant_escalated':
+      final reason = s.value?.trim() ?? '';
+      return reason.isEmpty ? t('mobile.assistant.escalatedNoReason') : t('mobile.assistant.escalated', {'reason': reason});
+    case 'assistant_taken_over':
+      return t('mobile.assistant.takenOver');
+    case 'assistant_handed_back':
+      return t('mobile.assistant.handedBack');
     default:
       return '';
   }

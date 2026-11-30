@@ -175,6 +175,14 @@ class Contact {
   /// reached us any other way.
   final String? viaAlias;
 
+  /// The display name WE gave that alias of ours (what this person saw); null when it has none.
+  final String? viaAliasName;
+
+  /// The alias of THEIRS through which we found them (without "@"), and the name they gave it.
+  /// [displayName] already takes the name into account.
+  final String? foundAlias;
+  final String? foundAliasName;
+
   const Contact({
     required this.accountId,
     required this.number,
@@ -188,6 +196,9 @@ class Contact {
     required this.verified,
     this.official,
     this.viaAlias,
+    this.viaAliasName,
+    this.foundAlias,
+    this.foundAliasName,
   });
 
   factory Contact.fromJson(Json j) => Contact(
@@ -203,6 +214,9 @@ class Contact {
         verified: _bool(j['verified']),
         official: _official(j['official']),
         viaAlias: _alias(j['via_alias']),
+        viaAliasName: _alias(j['via_alias']) == null ? null : _alias(j['via_alias_name']),
+        foundAlias: _alias(j['found_alias']),
+        foundAliasName: _alias(j['found_alias']) == null ? null : _alias(j['found_alias_name']),
       );
 }
 
@@ -306,6 +320,21 @@ class Conversation {
   /// they reached us any other way, and for groups.
   final String? viaAlias;
 
+  /// The display name WE gave that alias (what the peer saw); null when it has none.
+  final String? viaAliasName;
+
+  /// Our own virtual assistant's state here: "ai" | "escalated" | "human"; null when it never
+  /// engaged (always null on a phone in practice: the state lives on the desktop that runs it).
+  final String? assistantMode;
+
+  /// Direct chats: the latest incoming message carries an assistant label (the peer's virtual
+  /// assistant answers us): header status, "I want to talk to a human" chip.
+  final bool peerAssistant;
+
+  /// Direct chats: the alias of the PEER's through which we found them (without "@"); null
+  /// otherwise and for groups. [title] is already the right name.
+  final String? foundAlias;
+
   const Conversation({
     required this.id,
     required this.kind,
@@ -332,6 +361,10 @@ class Conversation {
     this.official,
     this.bot,
     this.viaAlias,
+    this.viaAliasName,
+    this.foundAlias,
+    this.assistantMode,
+    this.peerAssistant = false,
   });
 
   bool get isGroup => kind == 'group';
@@ -376,6 +409,10 @@ class Conversation {
         official: _str(j['kind']) == 'group' ? null : _official(j['official']),
         bot: _map(j['bot']) == null ? null : BotInfo.fromJson(_map(j['bot'])!),
         viaAlias: _str(j['kind']) == 'group' ? null : _alias(j['via_alias']),
+        viaAliasName: _str(j['kind']) == 'group' || _alias(j['via_alias']) == null ? null : _alias(j['via_alias_name']),
+        foundAlias: _str(j['kind']) == 'group' ? null : _alias(j['found_alias']),
+        assistantMode: switch (_str(j['assistant_mode'])) { final m? when const ['ai', 'escalated', 'human'].contains(m) => m, _ => null },
+        peerAssistant: _str(j['kind']) != 'group' && _bool(j['peer_assistant']),
       );
 }
 
@@ -568,6 +605,16 @@ class Message {
   /// A bot's message: the rows of buttons under it (empty for everything else).
   final List<List<BotButton>> buttons;
 
+  /// Written by a virtual assistant: "reply" | "notice" (the introduction); null for a person.
+  /// Incoming: the peer's assistant; outgoing: ours (it runs on our desktop).
+  final String? assistant;
+
+  /// The sender pressed "I want to talk to a human".
+  final bool wantsHuman;
+
+  bool get isAssistantReply => assistant == 'reply';
+  bool get isAssistantNotice => assistant == 'notice';
+
   bool get isViewOnce => viewOnce != null;
 
   const Message({
@@ -598,6 +645,8 @@ class Message {
     this.starred = false,
     this.viewOnce,
     this.buttons = const [],
+    this.assistant,
+    this.wantsHuman = false,
   });
 
   factory Message.fromJson(Json j) => Message(
@@ -628,6 +677,8 @@ class Message {
         starred: _bool(j['starred']),
         viewOnce: _str(j['view_once']),
         buttons: _botButtons(j['buttons']),
+        assistant: switch (_str(j['assistant'])) { final a? when a == 'reply' || a == 'notice' => a, _ => null },
+        wantsHuman: _bool(j['wants_human']),
       );
 }
 
@@ -1297,6 +1348,9 @@ class FoundAccount {
   /// The looked-up name was an alias of the account ([username] is then that alias).
   final String? viaAlias;
 
+  /// The name the owner gave that alias ([displayName] is then already this name).
+  final String? aliasName;
+
   const FoundAccount({
     required this.accountId,
     required this.number,
@@ -1306,6 +1360,7 @@ class FoundAccount {
     required this.isMe,
     this.official,
     this.viaAlias,
+    this.aliasName,
   });
 
   factory FoundAccount.fromJson(Json j) => FoundAccount(
@@ -1317,6 +1372,7 @@ class FoundAccount {
         isMe: _bool(j['is_me']),
         official: _official(j['official']),
         viaAlias: _alias(j['via_alias']),
+        aliasName: _alias(j['alias_name']),
       );
 }
 
@@ -1324,11 +1380,14 @@ class FoundAccount {
 class AliasEntry {
   /// Lower case, without "@".
   final String alias;
+
+  /// The display name the owner gave it (public: whoever finds us through the alias sees it).
+  final String? name;
   final int createdAt;
 
-  const AliasEntry({required this.alias, this.createdAt = 0});
+  const AliasEntry({required this.alias, this.name, this.createdAt = 0});
 
-  factory AliasEntry.fromJson(Json j) => AliasEntry(alias: _str(j['alias']) ?? '', createdAt: _int(j['created_at']));
+  factory AliasEntry.fromJson(Json j) => AliasEntry(alias: _str(j['alias']) ?? '', name: _alias(j['name']), createdAt: _int(j['created_at']));
 }
 
 /// Our aliases and how many the server allows ([limit] null = any number).

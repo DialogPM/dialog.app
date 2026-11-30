@@ -40,6 +40,11 @@ pub struct NewMessage {
     pub expires_in: i64,
     pub expires_at: Option<i64>,
     pub system: Option<StoredSystemEvent>,
+    /// "reply" | "notice": written by a virtual assistant (engine/assistant).
+    pub assistant: Option<String>,
+    pub wants_human: bool,
+    /// Our assistant's replies only (local, never sent).
+    pub assistant_meta: Option<AssistantMeta>,
 }
 
 /// A raw row of the messages table.
@@ -69,6 +74,10 @@ pub struct MessageRow {
     pub view_once: i64,
     /// Why an outgoing message is pending or failed ("no_devices", "account_gone").
     pub status_reason: Option<String>,
+    /// "reply" | "notice": written by a virtual assistant (engine/assistant).
+    pub assistant: Option<String>,
+    pub wants_human: bool,
+    pub assistant_meta: Option<AssistantMeta>,
 }
 
 impl MessageRow {
@@ -80,7 +89,8 @@ impl MessageRow {
 }
 
 pub const MESSAGE_COLUMNS: &str = "id, conversation_id, sender_account_id, outgoing, kind, body, attachments_json, \
-    location_json, reply_to_id, forwarded, status, sent_at, received_at, edited_at, deleted, expires_in, expires_at, system_json, contacts_json, mentions_json, view_once, status_reason";
+    location_json, reply_to_id, forwarded, status, sent_at, received_at, edited_at, deleted, expires_in, expires_at, system_json, contacts_json, mentions_json, view_once, status_reason, \
+    assistant, wants_human, assistant_meta";
 
 pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
     let atts: String = r.get(6)?;
@@ -88,6 +98,7 @@ pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
     let sys: Option<String> = r.get(17)?;
     let contacts: Option<String> = r.get(18)?;
     let mentions: Option<String> = r.get(19)?;
+    let assistant_meta: Option<String> = r.get(24)?;
     Ok(MessageRow {
         id: r.get(0)?,
         conversation_id: r.get(1)?,
@@ -111,6 +122,9 @@ pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
         system: sys.and_then(|s| serde_json::from_str(&s).ok()),
         view_once: r.get(20)?,
         status_reason: r.get(21)?,
+        assistant: r.get(22)?,
+        wants_human: r.get(23)?,
+        assistant_meta: assistant_meta.and_then(|m| serde_json::from_str(&m).ok()),
     })
 }
 
@@ -170,8 +184,8 @@ impl Inner {
             let n = db.conn.execute(
                 "INSERT OR IGNORE INTO messages (id, conversation_id, sender_account_id, sender_device, outgoing, kind, body,
                     attachments_json, location_json, reply_to_id, forwarded, status, sent_at, received_at, expires_in,
-                    expires_at, system_json, read_local, contacts_json, mentions_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                    expires_at, system_json, read_local, contacts_json, mentions_json, assistant, wants_human, assistant_meta)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     m.id,
                     m.conversation_id,
@@ -193,6 +207,9 @@ impl Inner {
                     m.outgoing || m.system.is_some(),
                     (!m.contacts.is_empty()).then(|| serde_json::to_string(&m.contacts)).transpose()?,
                     (!m.mentions.is_empty()).then(|| serde_json::to_string(&m.mentions)).transpose()?,
+                    m.assistant,
+                    m.wants_human,
+                    m.assistant_meta.as_ref().map(serde_json::to_string).transpose()?,
                 ],
             )?;
             n > 0
@@ -317,6 +334,9 @@ impl Inner {
             starred: marks.starred_until.is_some(),
             view_once: super::view_once::state_label(row.view_once),
             buttons: if row.outgoing || row.deleted { Vec::new() } else { self.bot_buttons(&row.id) },
+            assistant: row.assistant.clone(),
+            wants_human: row.wants_human,
+            assistant_meta: if row.outgoing { row.assistant_meta.clone() } else { None },
         })
     }
 
@@ -580,6 +600,9 @@ impl Inner {
             expires_in: timer_seconds,
             expires_at,
             system: Some(StoredSystemEvent { kind: kind.to_string(), actor, targets, value }),
+            assistant: None,
+            wants_human: false,
+            assistant_meta: None,
         })?;
         if inserted {
             self.emit_message(&id, false);
@@ -677,7 +700,12 @@ impl Inner {
             expires_in: conv.disappearing_seconds,
             expires_at: (conv.disappearing_seconds > 0).then(|| now + conv.disappearing_seconds * 1000),
             system: None,
+            assistant: None,
+            wants_human: req.wants_human,
+            assistant_meta: None,
         })?;
+        // The user wrote here themself: our assistant steps back (engine/assistant).
+        self.assistant_on_human_outgoing(&conv.id);
         if req.view_once {
             self.mark_view_once(&id)?;
         }
@@ -707,6 +735,8 @@ impl Inner {
                 expire_timer: row.expires_in,
                 forwarded: row.forwarded,
                 view_once: row.view_once != 0,
+                assistant: row.assistant.clone(),
+                wants_human: row.wants_human,
                 sent_at: row.sent_at,
                 ..Default::default()
             },
@@ -860,9 +890,15 @@ impl Inner {
                     expires_in: conv.disappearing_seconds,
                     expires_at: (conv.disappearing_seconds > 0).then(|| now + conv.disappearing_seconds * 1000),
                     system: None,
+                    assistant: None,
+                    wants_human: false,
+                    assistant_meta: None,
                 })?;
                 self.enqueue(&Job::Message { message_id: id.clone() })?;
                 self.emit_message(&id, false);
+            }
+            if !rows.is_empty() {
+                self.assistant_on_human_outgoing(&conv.id);
             }
             self.emit_conversation(&conv.id);
         }

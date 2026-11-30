@@ -31,6 +31,7 @@ import '../../widgets/official_badge.dart';
 import '../../widgets/ui.dart';
 import '../chats/chat_list.dart';
 import '../groups/invite_pages.dart';
+import 'assistant.dart';
 import 'attachments.dart';
 import 'location.dart';
 import 'message_dialogs.dart';
@@ -39,10 +40,13 @@ import 'share_contacts.dart';
 import 'view_once_bubble.dart';
 import 'voice.dart';
 
-/// Colors of a bubble depending on its direction.
+/// Colors of a bubble depending on its direction. A virtual assistant's reply ([assistant]) has
+/// its own background in both directions and otherwise the colors of an incoming bubble.
 class BubbleColors {
-  BubbleColors(ChatTokens t, bool out)
-      : bg = out ? t.bubbleOut : t.bubbleIn,
+  BubbleColors(ChatTokens t, bool out, {bool assistant = false}) : this._(t, out && !assistant, assistant);
+
+  BubbleColors._(ChatTokens t, bool out, bool assistant)
+      : bg = assistant ? t.ai : out ? t.bubbleOut : t.bubbleIn,
         gradient = out ? t.bubbleOutGradient : null,
         fg = out ? t.bubbleOutFg : t.bubbleInFg,
         meta = out ? t.outMeta : t.inMeta,
@@ -264,13 +268,21 @@ class MessageRow extends ConsumerWidget {
       );
     }
     if (m.kind == 'system' && m.system != null) {
+      final note = assistantEventNote(context, m.system!);
+      if (note != null) return note;
+      final text = systemText(m.system!, context.lang);
+      // An event this version does not know: nothing rather than an empty note.
+      if (text.isEmpty) return const SizedBox.shrink();
       return Padding(
         padding: const EdgeInsets.only(top: 10, bottom: 6),
-        child: SysNote(icon: m.system!.type == 'disappearing_changed' ? 'clock' : 'lock', text: systemText(m.system!, context.lang)),
+        child: SysNote(icon: m.system!.type == 'disappearing_changed' ? 'clock' : 'lock', text: text),
       );
     }
+    // A virtual assistant's introduction: a note in our language instead of its body.
+    if (m.isAssistantNotice && !m.deleted) return AssistantNoticeNote(m: m);
     final out = m.outgoing;
-    final c = BubbleColors(t, out);
+    final ai = m.isAssistantReply && !m.deleted;
+    final c = BubbleColors(t, out, assistant: ai);
     // View-once media is never shown inline (view_once_bubble.dart).
     final viewOnce = m.isViewOnce && !m.deleted;
     // Media erased by the retention period: one placeholder, no media and no actions.
@@ -387,7 +399,9 @@ class MessageRow extends ConsumerWidget {
               borderRadius: BorderRadius.circular(t.rBubble),
               boxShadow: highlighted
                   ? [BoxShadow(color: t.accent.withValues(alpha: .35), spreadRadius: 4)]
-                  : t.bubbleShadow,
+                  : ai
+                      ? [BoxShadow(color: t.aiSoft, spreadRadius: 1)]
+                      : t.bubbleShadow,
             ),
       child: DefaultTextStyle.merge(
         style: TextStyle(color: c.fg),
@@ -429,7 +443,7 @@ class MessageRow extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: out ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
-          children: [bubble, ?reason, ?retry],
+          children: [if (ai && first) const AssistantLabel(), bubble, ?reason, ?retry],
         ),
       );
       return GestureDetector(

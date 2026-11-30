@@ -345,9 +345,11 @@ impl Inner {
     async fn handle_sync(self: &Rc<Self>, sync: SyncMessage) -> Result<()> {
         match sync {
             SyncMessage::Sent { destination, message } => {
-                // Written from another of our devices: that accepts the conversation.
+                // Written from another of our devices: that accepts the conversation. Not an
+                // answer of our virtual assistant (engine/assistant), which never accepts a
+                // message request for the user.
                 let conv = self.ensure_direct_conversation(&destination, true).await?;
-                if self.mark_accepted(&conv)? {
+                if message.assistant.is_none() && self.mark_accepted(&conv)? {
                     self.download_held_attachments(&conv)?;
                 }
                 let me = self.me()?;
@@ -605,6 +607,9 @@ impl Inner {
             expires_in: dm.expire_timer,
             expires_at,
             system: None,
+            assistant: super::assistant::normalize_label(dm.assistant.as_deref()),
+            wants_human: dm.wants_human,
+            assistant_meta: None,
         })?;
         if !inserted {
             return Ok(());
@@ -620,6 +625,15 @@ impl Inner {
                 account_id: sender.to_string(),
                 content: Content::Receipt { kind: ReceiptKind::Delivered, ids: vec![id.clone()] },
             })?;
+        }
+        // Our virtual assistant (engine/assistant): a human message of ours from another device
+        // takes over; a new incoming message may be answered.
+        if outgoing {
+            if dm.assistant.is_none() {
+                self.assistant_on_human_outgoing(conv_id);
+            }
+        } else {
+            self.assistant_on_incoming(conv_id);
         }
         self.emit_message(&id, !outgoing);
         self.emit_conversation(conv_id);

@@ -9,7 +9,7 @@ description = "Dialog client core: Signal protocol, local storage, networking an
 libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.103.1" }
 libsignal-core = { git = "https://github.com/signalapp/libsignal", tag = "v0.103.1" }
 zkgroup = { git = "https://github.com/signalapp/libsignal", tag = "v0.103.1" }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "fs"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "fs", "net", "io-util"] }
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "http2"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
@@ -38,6 +38,8 @@ hex = "0.4"
 url = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 mime_guess = "2"
+# Device local time for the virtual assistant's working hours (engine/assistant).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [features]
 # Only for the e2e attack tests: lets a test client behave like a modified (malicious) client.

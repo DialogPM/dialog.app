@@ -241,7 +241,7 @@ class _ChatHeader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = context.tk;
-    final sub = conversationSubtitle(context, ref, conv);
+    final sub = conversationSubtitle(context, ref, conv, alias: true);
     final verified = ref.watch(storeProvider.select((s) => conv.peerAccountId == null ? false : (s.contacts[conv.peerAccountId]?.verified ?? false)));
     final official = ref.watch(storeProvider.select((s) => conversationOfficial(conv, s.contacts)));
     final blocked = ref.watch(storeProvider.select((s) => conv.peerAccountId != null ? (s.contacts[conv.peerAccountId]?.blocked ?? conv.blocked) : conv.blocked));
@@ -290,7 +290,7 @@ class _ChatHeader extends ConsumerWidget {
                     if (conv.bot != null)
                       Text('@${conv.bot!.username}', maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12, color: t.muted, mono: true))
                     else
-                      Text(sub.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: sub.accent ? t.accentText : t.muted)),
+                      Text(sub.text, key: const ValueKey('header-sub'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: sub.accent ? t.accentText : t.muted)),
                   ]),
                 ),
               ]),

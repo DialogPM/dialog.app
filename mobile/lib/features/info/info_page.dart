@@ -16,6 +16,7 @@ import '../../state/actions.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
+import '../../widgets/alias_label.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/official_badge.dart';
@@ -343,6 +344,9 @@ class _ContactInfo extends ConsumerWidget {
     final official = ref.watch(storeProvider.select((s) => conversationOfficial(conv, s.contacts)));
     // The alias of ours this person found us through (null: any other way).
     final viaAlias = conv.viaAlias ?? contact?.viaAlias;
+    final viaAliasName = conv.viaAlias != null ? conv.viaAliasName : contact?.viaAliasName;
+    // The alias of theirs we found them through, as "@alias" under the name.
+    final foundAlias = foundAliasText(conv, alias: conv.foundAlias ?? contact?.foundAlias, title: name);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _Hero(
         avatar: Avatar(name: conv.title, path: contact?.avatarPath ?? conv.avatarPath, seed: conv.id, size: 112),
@@ -358,6 +362,11 @@ class _ContactInfo extends ConsumerWidget {
         sub: sub.text,
         subAccent: sub.accent,
         extra: [
+          if (foundAlias != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(foundAlias, key: const ValueKey('found-alias'), textAlign: TextAlign.center, style: ts(13.5, weight: 600, color: t.muted)),
+            ),
           if (number.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -370,16 +379,7 @@ class _ContactInfo extends ConsumerWidget {
               ]),
             ),
           if (contact?.profileName != null && contact?.localName != null) Text('~${contact!.profileName}', style: ts(12.5, color: t.muted)),
-          if (viaAlias != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                context.t('mobile.alias.via', args: {'alias': viaAlias}),
-                key: const ValueKey('via-alias'),
-                textAlign: TextAlign.center,
-                style: ts(12.5, color: t.muted),
-              ),
-            ),
+          if (viaAlias != null) Padding(padding: const EdgeInsets.only(top: 6), child: ViaAliasLabel(alias: viaAlias, name: viaAliasName)),
           if (official != null)
             Padding(
               padding: const EdgeInsets.only(top: 12),

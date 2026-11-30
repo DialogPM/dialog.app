@@ -210,7 +210,30 @@
         "count": "{{count}} of {{limit}}",
         "remove": "Remove alias",
         "removeConfirm": "Remove the alias @{{alias}}? People who have it will no longer find you through it. The name stays reserved for you for 30 days.",
-        "via": "Found you through @{{alias}}"
+        "via": "Found you through @{{alias}}",
+        "name": "Display name (optional)",
+        "nameHint": "Whoever finds you through this alias sees this name. It is public, like the alias.",
+        "changeName": "Change name",
+        "viaNamed": "Found you through {{name}} (@{{alias}})",
+        "viaShort": "via @{{alias}}"
+      },
+      "assistant": {
+        "label": "Virtual assistant",
+        "noticePeer": "You are talking to {{name}}'s virtual assistant. Your messages are processed by an AI service. You can ask to talk to {{name}} at any time.",
+        "noticeOwn": "Your virtual assistant introduced itself.",
+        "status": "Virtual assistant · replies instantly",
+        "askHuman": "I want to talk to a person",
+        "typing": "The assistant is typing…",
+        "started": "The assistant took over the conversation",
+        "startedOffHours": "The assistant took over the conversation (outside working hours)",
+        "startedLate": "The assistant took over the conversation (you did not reply in time)",
+        "escalated": "The assistant asked for help · {{reason}}",
+        "escalatedNoReason": "The assistant asked for help",
+        "takenOver": "You took over the conversation",
+        "handedBack": "You handed the conversation back to the assistant",
+        "pillAi": "Assistant",
+        "pillEscalated": "Needs you",
+        "pillHuman": "You reply"
       }
     },
     "errors": {
@@ -437,7 +460,30 @@
         "count": "{{count}} din {{limit}}",
         "remove": "Șterge aliasul",
         "removeConfirm": "Ștergi aliasul @{{alias}}? Cine îl are nu te mai găsește prin el. Numele rămâne rezervat pentru tine 30 de zile.",
-        "via": "Te-a găsit prin @{{alias}}"
+        "via": "Te-a găsit prin @{{alias}}",
+        "name": "Nume afișat (opțional)",
+        "nameHint": "Cine te găsește prin acest alias vede acest nume. E public, ca aliasul.",
+        "changeName": "Schimbă numele",
+        "viaNamed": "Te-a găsit prin {{name}} (@{{alias}})",
+        "viaShort": "prin @{{alias}}"
+      },
+      "assistant": {
+        "label": "Asistent virtual",
+        "noticePeer": "Vorbești cu asistentul virtual al lui {{name}}. Mesajele tale sunt prelucrate de un serviciu AI. Poți cere oricând să vorbești cu {{name}}.",
+        "noticeOwn": "Asistentul tău virtual s-a prezentat.",
+        "status": "Asistent virtual · răspunde imediat",
+        "askHuman": "Vreau să vorbesc cu un om",
+        "typing": "Asistentul scrie…",
+        "started": "Asistentul a preluat conversația",
+        "startedOffHours": "Asistentul a preluat conversația (în afara programului)",
+        "startedLate": "Asistentul a preluat conversația (nu ai răspuns la timp)",
+        "escalated": "Asistentul a cerut ajutor · {{reason}}",
+        "escalatedNoReason": "Asistentul a cerut ajutor",
+        "takenOver": "Ai preluat conversația",
+        "handedBack": "Ai predat conversația asistentului",
+        "pillAi": "Asistent",
+        "pillEscalated": "Necesită tine",
+        "pillHuman": "Tu răspunzi"
       }
     },
     "errors": {
@@ -665,7 +711,30 @@
         "count": "{{count}} di {{limit}}",
         "remove": "Rimuovi l'alias",
         "removeConfirm": "Rimuovere l'alias @{{alias}}? Chi lo ha non ti troverà più tramite questo nome. Il nome resta riservato a te per 30 giorni.",
-        "via": "Ti ha trovato tramite @{{alias}}"
+        "via": "Ti ha trovato tramite @{{alias}}",
+        "name": "Nome visualizzato (facoltativo)",
+        "nameHint": "Chi ti trova tramite questo alias vede questo nome. È pubblico, come l'alias.",
+        "changeName": "Cambia nome",
+        "viaNamed": "Ti ha trovato tramite {{name}} (@{{alias}})",
+        "viaShort": "tramite @{{alias}}"
+      },
+      "assistant": {
+        "label": "Assistente virtuale",
+        "noticePeer": "Stai parlando con l'assistente virtuale di {{name}}. I tuoi messaggi sono elaborati da un servizio di IA. Puoi chiedere in qualsiasi momento di parlare con {{name}}.",
+        "noticeOwn": "Il tuo assistente virtuale si è presentato.",
+        "status": "Assistente virtuale · risponde subito",
+        "askHuman": "Voglio parlare con una persona",
+        "typing": "L'assistente sta scrivendo…",
+        "started": "L'assistente ha preso in carico la conversazione",
+        "startedOffHours": "L'assistente ha preso in carico la conversazione (fuori orario)",
+        "startedLate": "L'assistente ha preso in carico la conversazione (non hai risposto in tempo)",
+        "escalated": "L'assistente ha chiesto aiuto · {{reason}}",
+        "escalatedNoReason": "L'assistente ha chiesto aiuto",
+        "takenOver": "Hai preso in carico la conversazione",
+        "handedBack": "Hai restituito la conversazione all'assistente",
+        "pillAi": "Assistente",
+        "pillEscalated": "Serve il tuo intervento",
+        "pillHuman": "Rispondi tu"
       }
     },
     "errors": {
@@ -892,7 +961,30 @@
         "count": "{{count}} von {{limit}}",
         "remove": "Alias entfernen",
         "removeConfirm": "Alias @{{alias}} entfernen? Wer ihn hat, findet dich darüber nicht mehr. Der Name bleibt 30 Tage für dich reserviert.",
-        "via": "Hat dich über @{{alias}} gefunden"
+        "via": "Hat dich über @{{alias}} gefunden",
+        "name": "Anzeigename (optional)",
+        "nameHint": "Wer dich über diesen Alias findet, sieht diesen Namen. Er ist öffentlich, wie der Alias.",
+        "changeName": "Namen ändern",
+        "viaNamed": "Hat dich über {{name}} (@{{alias}}) gefunden",
+        "viaShort": "über @{{alias}}"
+      },
+      "assistant": {
+        "label": "Virtueller Assistent",
+        "noticePeer": "Du schreibst mit dem virtuellen Assistenten von {{name}}. Deine Nachrichten werden von einem KI-Dienst verarbeitet. Du kannst jederzeit verlangen, mit {{name}} zu sprechen.",
+        "noticeOwn": "Dein virtueller Assistent hat sich vorgestellt.",
+        "status": "Virtueller Assistent · antwortet sofort",
+        "askHuman": "Ich möchte mit einem Menschen sprechen",
+        "typing": "Der Assistent schreibt…",
+        "started": "Der Assistent hat das Gespräch übernommen",
+        "startedOffHours": "Der Assistent hat das Gespräch übernommen (außerhalb der Arbeitszeit)",
+        "startedLate": "Der Assistent hat das Gespräch übernommen (du hast nicht rechtzeitig geantwortet)",
+        "escalated": "Der Assistent hat um Hilfe gebeten · {{reason}}",
+        "escalatedNoReason": "Der Assistent hat um Hilfe gebeten",
+        "takenOver": "Du hast das Gespräch übernommen",
+        "handedBack": "Du hast das Gespräch an den Assistenten zurückgegeben",
+        "pillAi": "Assistent",
+        "pillEscalated": "Braucht dich",
+        "pillHuman": "Du antwortest"
       }
     },
     "errors": {
@@ -1119,7 +1211,30 @@
         "count": "{{count}} de {{limit}}",
         "remove": "Eliminar alias",
         "removeConfirm": "¿Eliminar el alias @{{alias}}? Quien lo tenga ya no te encontrará con él. El nombre queda reservado para ti durante 30 días.",
-        "via": "Te encontró a través de @{{alias}}"
+        "via": "Te encontró a través de @{{alias}}",
+        "name": "Nombre visible (opcional)",
+        "nameHint": "Quien te encuentre a través de este alias verá este nombre. Es público, como el alias.",
+        "changeName": "Cambiar nombre",
+        "viaNamed": "Te encontró a través de {{name}} (@{{alias}})",
+        "viaShort": "vía @{{alias}}"
+      },
+      "assistant": {
+        "label": "Asistente virtual",
+        "noticePeer": "Estás hablando con el asistente virtual de {{name}}. Tus mensajes los procesa un servicio de IA. Puedes pedir hablar con {{name}} en cualquier momento.",
+        "noticeOwn": "Tu asistente virtual se ha presentado.",
+        "status": "Asistente virtual · responde al instante",
+        "askHuman": "Quiero hablar con una persona",
+        "typing": "El asistente está escribiendo…",
+        "started": "El asistente se hizo cargo de la conversación",
+        "startedOffHours": "El asistente se hizo cargo de la conversación (fuera del horario)",
+        "startedLate": "El asistente se hizo cargo de la conversación (no respondiste a tiempo)",
+        "escalated": "El asistente pidió ayuda · {{reason}}",
+        "escalatedNoReason": "El asistente pidió ayuda",
+        "takenOver": "Te hiciste cargo de la conversación",
+        "handedBack": "Devolviste la conversación al asistente",
+        "pillAi": "Asistente",
+        "pillEscalated": "Te necesita",
+        "pillHuman": "Respondes tú"
       }
     },
     "errors": {
@@ -1346,7 +1461,30 @@
         "count": "{{count}} sur {{limit}}",
         "remove": "Supprimer l'alias",
         "removeConfirm": "Supprimer l'alias @{{alias}} ? Les personnes qui l'ont ne vous trouveront plus par ce nom. Le nom vous reste réservé pendant 30 jours.",
-        "via": "Vous a trouvé via @{{alias}}"
+        "via": "Vous a trouvé via @{{alias}}",
+        "name": "Nom affiché (facultatif)",
+        "nameHint": "Les personnes qui vous trouvent via cet alias voient ce nom. Il est public, comme l'alias.",
+        "changeName": "Modifier le nom",
+        "viaNamed": "Vous a trouvé via {{name}} (@{{alias}})",
+        "viaShort": "via @{{alias}}"
+      },
+      "assistant": {
+        "label": "Assistant virtuel",
+        "noticePeer": "Vous parlez à l'assistant virtuel de {{name}}. Vos messages sont traités par un service d'IA. Vous pouvez demander à tout moment à parler à {{name}}.",
+        "noticeOwn": "Votre assistant virtuel s'est présenté.",
+        "status": "Assistant virtuel · répond immédiatement",
+        "askHuman": "Je veux parler à une personne",
+        "typing": "L'assistant écrit…",
+        "started": "L'assistant a pris en charge la conversation",
+        "startedOffHours": "L'assistant a pris en charge la conversation (hors horaires)",
+        "startedLate": "L'assistant a pris en charge la conversation (vous n'avez pas répondu à temps)",
+        "escalated": "L'assistant a demandé de l'aide · {{reason}}",
+        "escalatedNoReason": "L'assistant a demandé de l'aide",
+        "takenOver": "Vous avez pris la main sur la conversation",
+        "handedBack": "Vous avez rendu la conversation à l'assistant",
+        "pillAi": "Assistant",
+        "pillEscalated": "Vous attend",
+        "pillHuman": "Vous répondez"
       }
     },
     "errors": {
@@ -1573,7 +1711,30 @@
         "count": "{{count}} de {{limit}}",
         "remove": "Remover alias",
         "removeConfirm": "Remover o alias @{{alias}}? Quem o tem não encontrará mais você por ele. O nome fica reservado para você por 30 dias.",
-        "via": "Encontrou você por @{{alias}}"
+        "via": "Encontrou você por @{{alias}}",
+        "name": "Nome de exibição (opcional)",
+        "nameHint": "Quem encontra você por este alias vê este nome. Ele é público, como o alias.",
+        "changeName": "Alterar nome",
+        "viaNamed": "Encontrou você por {{name}} (@{{alias}})",
+        "viaShort": "via @{{alias}}"
+      },
+      "assistant": {
+        "label": "Assistente virtual",
+        "noticePeer": "Você está a falar com o assistente virtual de {{name}}. As suas mensagens são processadas por um serviço de IA. Pode pedir a qualquer momento para falar com {{name}}.",
+        "noticeOwn": "O seu assistente virtual apresentou-se.",
+        "status": "Assistente virtual · responde de imediato",
+        "askHuman": "Quero falar com uma pessoa",
+        "typing": "O assistente está a escrever…",
+        "started": "O assistente assumiu a conversa",
+        "startedOffHours": "O assistente assumiu a conversa (fora do horário)",
+        "startedLate": "O assistente assumiu a conversa (não respondeu a tempo)",
+        "escalated": "O assistente pediu ajuda · {{reason}}",
+        "escalatedNoReason": "O assistente pediu ajuda",
+        "takenOver": "Assumiu a conversa",
+        "handedBack": "Devolveu a conversa ao assistente",
+        "pillAi": "Assistente",
+        "pillEscalated": "Precisa de si",
+        "pillHuman": "Responde você"
       }
     },
     "errors": {
@@ -1800,7 +1961,30 @@
         "count": "{{count}} van {{limit}}",
         "remove": "Alias verwijderen",
         "removeConfirm": "Alias @{{alias}} verwijderen? Wie hem heeft, vindt je er niet meer mee. De naam blijft 30 dagen voor jou gereserveerd.",
-        "via": "Heeft je gevonden via @{{alias}}"
+        "via": "Heeft je gevonden via @{{alias}}",
+        "name": "Weergavenaam (optioneel)",
+        "nameHint": "Wie je via deze alias vindt, ziet deze naam. Hij is openbaar, net als de alias.",
+        "changeName": "Naam wijzigen",
+        "viaNamed": "Heeft je gevonden via {{name}} (@{{alias}})",
+        "viaShort": "via @{{alias}}"
+      },
+      "assistant": {
+        "label": "Virtuele assistent",
+        "noticePeer": "Je praat met de virtuele assistent van {{name}}. Je berichten worden verwerkt door een AI-dienst. Je kunt altijd vragen om met {{name}} te praten.",
+        "noticeOwn": "Je virtuele assistent heeft zich voorgesteld.",
+        "status": "Virtuele assistent · antwoordt direct",
+        "askHuman": "Ik wil met een mens praten",
+        "typing": "De assistent typt…",
+        "started": "De assistent heeft het gesprek overgenomen",
+        "startedOffHours": "De assistent heeft het gesprek overgenomen (buiten werktijd)",
+        "startedLate": "De assistent heeft het gesprek overgenomen (je antwoordde niet op tijd)",
+        "escalated": "De assistent vroeg om hulp · {{reason}}",
+        "escalatedNoReason": "De assistent vroeg om hulp",
+        "takenOver": "Je hebt het gesprek overgenomen",
+        "handedBack": "Je hebt het gesprek teruggegeven aan de assistent",
+        "pillAi": "Assistent",
+        "pillEscalated": "Heeft je nodig",
+        "pillHuman": "Jij antwoordt"
       }
     },
     "errors": {
@@ -2027,7 +2211,30 @@
         "count": "{{count}} z {{limit}}",
         "remove": "Usuń alias",
         "removeConfirm": "Usunąć alias @{{alias}}? Osoby, które go mają, już cię przez niego nie znajdą. Nazwa pozostanie zarezerwowana dla ciebie przez 30 dni.",
-        "via": "Znaleziono cię przez @{{alias}}"
+        "via": "Znaleziono cię przez @{{alias}}",
+        "name": "Nazwa wyświetlana (opcjonalnie)",
+        "nameHint": "Kto znajdzie cię przez ten alias, zobaczy tę nazwę. Jest publiczna, tak jak alias.",
+        "changeName": "Zmień nazwę",
+        "viaNamed": "Znaleziono cię przez {{name}} (@{{alias}})",
+        "viaShort": "przez @{{alias}}"
+      },
+      "assistant": {
+        "label": "Wirtualny asystent",
+        "noticePeer": "Rozmawiasz z wirtualnym asystentem {{name}}. Twoje wiadomości są przetwarzane przez usługę AI. W każdej chwili możesz poprosić o rozmowę z {{name}}.",
+        "noticeOwn": "Twój wirtualny asystent się przedstawił.",
+        "status": "Wirtualny asystent · odpowiada od razu",
+        "askHuman": "Chcę porozmawiać z człowiekiem",
+        "typing": "Asystent pisze…",
+        "started": "Asystent przejął rozmowę",
+        "startedOffHours": "Asystent przejął rozmowę (poza godzinami pracy)",
+        "startedLate": "Asystent przejął rozmowę (nie odpowiedziałeś na czas)",
+        "escalated": "Asystent poprosił o pomoc · {{reason}}",
+        "escalatedNoReason": "Asystent poprosił o pomoc",
+        "takenOver": "Przejąłeś rozmowę",
+        "handedBack": "Oddałeś rozmowę asystentowi",
+        "pillAi": "Asystent",
+        "pillEscalated": "Potrzebuje ciebie",
+        "pillHuman": "Ty odpowiadasz"
       }
     },
     "errors": {
@@ -2256,7 +2463,30 @@
         "count": "{{count}} / {{limit}}",
         "remove": "Takma adı kaldır",
         "removeConfirm": "@{{alias}} takma adı kaldırılsın mı? Bu ada sahip olanlar sizi artık onunla bulamaz. Ad 30 gün boyunca sizin için ayrılmış kalır.",
-        "via": "Sizi @{{alias}} ile buldu"
+        "via": "Sizi @{{alias}} ile buldu",
+        "name": "Görünen ad (isteğe bağlı)",
+        "nameHint": "Sizi bu takma adla bulan herkes bu adı görür. Takma ad gibi herkese açıktır.",
+        "changeName": "Adı değiştir",
+        "viaNamed": "Sizi {{name}} (@{{alias}}) ile buldu",
+        "viaShort": "@{{alias}} ile"
+      },
+      "assistant": {
+        "label": "Sanal asistan",
+        "noticePeer": "{{name}} adlı kişinin sanal asistanıyla konuşuyorsun. Mesajların bir yapay zekâ hizmeti tarafından işlenir. İstediğin zaman {{name}} ile konuşmak isteyebilirsin.",
+        "noticeOwn": "Sanal asistanın kendini tanıttı.",
+        "status": "Sanal asistan · hemen yanıtlar",
+        "askHuman": "Bir insanla konuşmak istiyorum",
+        "typing": "Asistan yazıyor…",
+        "started": "Asistan sohbeti devraldı",
+        "startedOffHours": "Asistan sohbeti devraldı (çalışma saatleri dışında)",
+        "startedLate": "Asistan sohbeti devraldı (zamanında yanıt vermedin)",
+        "escalated": "Asistan yardım istedi · {{reason}}",
+        "escalatedNoReason": "Asistan yardım istedi",
+        "takenOver": "Sohbeti devraldın",
+        "handedBack": "Sohbeti asistana geri verdin",
+        "pillAi": "Asistan",
+        "pillEscalated": "Seni bekliyor",
+        "pillHuman": "Sen yanıtlıyorsun"
       }
     },
     "errors": {
@@ -2483,7 +2713,30 @@
         "count": "{{count}} из {{limit}}",
         "remove": "Удалить псевдоним",
         "removeConfirm": "Удалить псевдоним @{{alias}}? Те, у кого он есть, больше не найдут вас по нему. Имя останется зарезервированным за вами на 30 дней.",
-        "via": "Нашёл вас через @{{alias}}"
+        "via": "Нашёл вас через @{{alias}}",
+        "name": "Отображаемое имя (необязательно)",
+        "nameHint": "Тот, кто находит вас по этому псевдониму, видит это имя. Оно публично, как и псевдоним.",
+        "changeName": "Изменить имя",
+        "viaNamed": "Нашёл вас через {{name}} (@{{alias}})",
+        "viaShort": "через @{{alias}}"
+      },
+      "assistant": {
+        "label": "Виртуальный ассистент",
+        "noticePeer": "Вы общаетесь с виртуальным ассистентом {{name}}. Ваши сообщения обрабатывает сервис ИИ. В любой момент можно попросить поговорить с {{name}}.",
+        "noticeOwn": "Ваш виртуальный ассистент представился.",
+        "status": "Виртуальный ассистент · отвечает сразу",
+        "askHuman": "Хочу поговорить с человеком",
+        "typing": "Ассистент печатает…",
+        "started": "Ассистент взял разговор на себя",
+        "startedOffHours": "Ассистент взял разговор на себя (в нерабочее время)",
+        "startedLate": "Ассистент взял разговор на себя (вы не ответили вовремя)",
+        "escalated": "Ассистент попросил помощи · {{reason}}",
+        "escalatedNoReason": "Ассистент попросил помощи",
+        "takenOver": "Вы взяли разговор на себя",
+        "handedBack": "Вы вернули разговор ассистенту",
+        "pillAi": "Ассистент",
+        "pillEscalated": "Нужны вы",
+        "pillHuman": "Отвечаете вы"
       }
     },
     "errors": {
@@ -2712,7 +2965,30 @@
         "count": "{{count}} з {{limit}}",
         "remove": "Вилучити псевдонім",
         "removeConfirm": "Вилучити псевдонім @{{alias}}? Ті, хто його має, більше не знайдуть вас за ним. Ім'я залишиться зарезервованим за вами на 30 днів.",
-        "via": "Знайшов вас через @{{alias}}"
+        "via": "Знайшов вас через @{{alias}}",
+        "name": "Відображуване ім'я (необов'язково)",
+        "nameHint": "Той, хто знаходить вас за цим псевдонімом, бачить це ім'я. Воно публічне, як і псевдонім.",
+        "changeName": "Змінити ім'я",
+        "viaNamed": "Знайшов вас через {{name}} (@{{alias}})",
+        "viaShort": "через @{{alias}}"
+      },
+      "assistant": {
+        "label": "Віртуальний асистент",
+        "noticePeer": "Ви спілкуєтеся з віртуальним асистентом {{name}}. Ваші повідомлення обробляє сервіс ШІ. Будь-коли можна попросити поговорити з {{name}}.",
+        "noticeOwn": "Ваш віртуальний асистент представився.",
+        "status": "Віртуальний асистент · відповідає одразу",
+        "askHuman": "Хочу поговорити з людиною",
+        "typing": "Асистент друкує…",
+        "started": "Асистент узяв розмову на себе",
+        "startedOffHours": "Асистент узяв розмову на себе (у неробочий час)",
+        "startedLate": "Асистент узяв розмову на себе (ви не відповіли вчасно)",
+        "escalated": "Асистент попросив допомоги · {{reason}}",
+        "escalatedNoReason": "Асистент попросив допомоги",
+        "takenOver": "Ви взяли розмову на себе",
+        "handedBack": "Ви повернули розмову асистентові",
+        "pillAi": "Асистент",
+        "pillEscalated": "Потрібні ви",
+        "pillHuman": "Відповідаєте ви"
       }
     },
     "errors": {
@@ -2941,7 +3217,30 @@
         "count": "{{count}} من {{limit}}",
         "remove": "إزالة الاسم المستعار",
         "removeConfirm": "إزالة الاسم المستعار @{{alias}}؟ من يملكه لن يعثر عليك عبره بعد الآن. يبقى الاسم محجوزًا لك لمدة 30 يومًا.",
-        "via": "عثر عليك عبر @{{alias}}"
+        "via": "عثر عليك عبر @{{alias}}",
+        "name": "الاسم الظاهر (اختياري)",
+        "nameHint": "من يعثر عليك عبر هذا الاسم المستعار يرى هذا الاسم. وهو علني مثل الاسم المستعار.",
+        "changeName": "تغيير الاسم",
+        "viaNamed": "عثر عليك عبر {{name}} (@{{alias}})",
+        "viaShort": "عبر @{{alias}}"
+      },
+      "assistant": {
+        "label": "مساعد افتراضي",
+        "noticePeer": "أنت تتحدث مع المساعد الافتراضي لـ {{name}}. تتم معالجة رسائلك بواسطة خدمة ذكاء اصطناعي. يمكنك أن تطلب التحدث مع {{name}} في أي وقت.",
+        "noticeOwn": "قدّم مساعدك الافتراضي نفسه.",
+        "status": "مساعد افتراضي · يرد فورًا",
+        "askHuman": "أريد التحدث مع شخص",
+        "typing": "المساعد يكتب…",
+        "started": "تولّى المساعد المحادثة",
+        "startedOffHours": "تولّى المساعد المحادثة (خارج ساعات العمل)",
+        "startedLate": "تولّى المساعد المحادثة (لم ترد في الوقت المناسب)",
+        "escalated": "طلب المساعد المساعدة · {{reason}}",
+        "escalatedNoReason": "طلب المساعد المساعدة",
+        "takenOver": "توليت المحادثة",
+        "handedBack": "أعدت المحادثة إلى المساعد",
+        "pillAi": "المساعد",
+        "pillEscalated": "يحتاجك",
+        "pillHuman": "أنت ترد"
       }
     },
     "errors": {
@@ -3172,7 +3471,30 @@
         "count": "{{count}} از {{limit}}",
         "remove": "حذف نام مستعار",
         "removeConfirm": "نام مستعار @{{alias}} حذف شود؟ کسانی که آن را دارند دیگر از طریق آن شما را پیدا نمی‌کنند. این نام تا 30 روز برای شما محفوظ می‌ماند.",
-        "via": "از طریق @{{alias}} شما را پیدا کرده است"
+        "via": "از طریق @{{alias}} شما را پیدا کرده است",
+        "name": "نام نمایشی (اختیاری)",
+        "nameHint": "هر کسی که شما را از طریق این نام مستعار پیدا کند این نام را می‌بیند. مانند نام مستعار، عمومی است.",
+        "changeName": "تغییر نام",
+        "viaNamed": "از طریق {{name}} (@{{alias}}) شما را پیدا کرده است",
+        "viaShort": "از طریق @{{alias}}"
+      },
+      "assistant": {
+        "label": "دستیار مجازی",
+        "noticePeer": "شما با دستیار مجازی {{name}} گفتگو می‌کنید. پیام‌های شما توسط یک سرویس هوش مصنوعی پردازش می‌شود. هر زمان می‌توانید درخواست کنید با {{name}} صحبت کنید.",
+        "noticeOwn": "دستیار مجازی شما خودش را معرفی کرد.",
+        "status": "دستیار مجازی · فوراً پاسخ می‌دهد",
+        "askHuman": "می‌خواهم با یک انسان صحبت کنم",
+        "typing": "دستیار در حال نوشتن…",
+        "started": "دستیار گفتگو را به دست گرفت",
+        "startedOffHours": "دستیار گفتگو را به دست گرفت (خارج از ساعات کاری)",
+        "startedLate": "دستیار گفتگو را به دست گرفت (به‌موقع پاسخ ندادید)",
+        "escalated": "دستیار کمک خواست · {{reason}}",
+        "escalatedNoReason": "دستیار کمک خواست",
+        "takenOver": "گفتگو را به دست گرفتید",
+        "handedBack": "گفتگو را به دستیار برگرداندید",
+        "pillAi": "دستیار",
+        "pillEscalated": "به شما نیاز دارد",
+        "pillHuman": "شما پاسخ می‌دهید"
       }
     },
     "errors": {
@@ -3399,7 +3721,30 @@
         "count": "{{limit}} में से {{count}}",
         "remove": "उपनाम हटाएँ",
         "removeConfirm": "उपनाम @{{alias}} हटाएँ? जिनके पास यह है वे अब इससे आपको नहीं ढूँढ पाएँगे। यह नाम 30 दिनों तक आपके लिए सुरक्षित रहेगा।",
-        "via": "आपको @{{alias}} के ज़रिए ढूँढा"
+        "via": "आपको @{{alias}} के ज़रिए ढूँढा",
+        "name": "दिखने वाला नाम (वैकल्पिक)",
+        "nameHint": "जो भी आपको इस उपनाम से ढूँढता है, उसे यह नाम दिखता है। यह उपनाम की तरह सार्वजनिक है।",
+        "changeName": "नाम बदलें",
+        "viaNamed": "आपको {{name}} (@{{alias}}) के ज़रिए ढूँढा",
+        "viaShort": "@{{alias}} के ज़रिए"
+      },
+      "assistant": {
+        "label": "वर्चुअल असिस्टेंट",
+        "noticePeer": "आप {{name}} के वर्चुअल असिस्टेंट से बात कर रहे हैं। आपके संदेश एक AI सेवा द्वारा प्रोसेस किए जाते हैं। आप कभी भी {{name}} से बात करने के लिए कह सकते हैं।",
+        "noticeOwn": "आपके वर्चुअल असिस्टेंट ने अपना परिचय दिया।",
+        "status": "वर्चुअल असिस्टेंट · तुरंत जवाब देता है",
+        "askHuman": "मैं किसी इंसान से बात करना चाहता हूँ",
+        "typing": "असिस्टेंट लिख रहा है…",
+        "started": "असिस्टेंट ने बातचीत संभाल ली",
+        "startedOffHours": "असिस्टेंट ने बातचीत संभाल ली (काम के घंटों के बाहर)",
+        "startedLate": "असिस्टेंट ने बातचीत संभाल ली (आपने समय पर जवाब नहीं दिया)",
+        "escalated": "असिस्टेंट ने मदद माँगी · {{reason}}",
+        "escalatedNoReason": "असिस्टेंट ने मदद माँगी",
+        "takenOver": "आपने बातचीत संभाल ली",
+        "handedBack": "आपने बातचीत असिस्टेंट को वापस सौंप दी",
+        "pillAi": "असिस्टेंट",
+        "pillEscalated": "आपकी ज़रूरत है",
+        "pillHuman": "आप जवाब दे रहे हैं"
       }
     },
     "errors": {
@@ -3626,7 +3971,30 @@
         "count": "{{count}} dari {{limit}}",
         "remove": "Hapus alias",
         "removeConfirm": "Hapus alias @{{alias}}? Orang yang memilikinya tidak akan lagi menemukan Anda lewat nama itu. Nama ini tetap dicadangkan untuk Anda selama 30 hari.",
-        "via": "Menemukan Anda lewat @{{alias}}"
+        "via": "Menemukan Anda lewat @{{alias}}",
+        "name": "Nama tampilan (opsional)",
+        "nameHint": "Siapa pun yang menemukan Anda lewat alias ini akan melihat nama ini. Nama ini publik, seperti aliasnya.",
+        "changeName": "Ubah nama",
+        "viaNamed": "Menemukan Anda lewat {{name}} (@{{alias}})",
+        "viaShort": "lewat @{{alias}}"
+      },
+      "assistant": {
+        "label": "Asisten virtual",
+        "noticePeer": "Kamu sedang berbicara dengan asisten virtual {{name}}. Pesanmu diproses oleh layanan AI. Kamu bisa meminta berbicara dengan {{name}} kapan saja.",
+        "noticeOwn": "Asisten virtualmu sudah memperkenalkan diri.",
+        "status": "Asisten virtual · langsung membalas",
+        "askHuman": "Saya ingin bicara dengan manusia",
+        "typing": "Asisten sedang mengetik…",
+        "started": "Asisten mengambil alih percakapan",
+        "startedOffHours": "Asisten mengambil alih percakapan (di luar jam kerja)",
+        "startedLate": "Asisten mengambil alih percakapan (kamu tidak membalas tepat waktu)",
+        "escalated": "Asisten meminta bantuan · {{reason}}",
+        "escalatedNoReason": "Asisten meminta bantuan",
+        "takenOver": "Kamu mengambil alih percakapan",
+        "handedBack": "Kamu menyerahkan percakapan kembali ke asisten",
+        "pillAi": "Asisten",
+        "pillEscalated": "Butuh kamu",
+        "pillHuman": "Kamu membalas"
       }
     },
     "errors": {
@@ -3852,7 +4220,30 @@
         "count": "{{count}} trên {{limit}}",
         "remove": "Gỡ bí danh",
         "removeConfirm": "Gỡ bí danh @{{alias}}? Những ai có tên này sẽ không còn tìm thấy bạn qua nó. Tên vẫn được giữ riêng cho bạn trong 30 ngày.",
-        "via": "Đã tìm thấy bạn qua @{{alias}}"
+        "via": "Đã tìm thấy bạn qua @{{alias}}",
+        "name": "Tên hiển thị (không bắt buộc)",
+        "nameHint": "Ai tìm thấy bạn qua bí danh này sẽ thấy tên này. Tên này công khai, giống như bí danh.",
+        "changeName": "Đổi tên",
+        "viaNamed": "Đã tìm thấy bạn qua {{name}} (@{{alias}})",
+        "viaShort": "qua @{{alias}}"
+      },
+      "assistant": {
+        "label": "Trợ lý ảo",
+        "noticePeer": "Bạn đang trò chuyện với trợ lý ảo của {{name}}. Tin nhắn của bạn được xử lý bởi một dịch vụ AI. Bạn có thể yêu cầu nói chuyện với {{name}} bất cứ lúc nào.",
+        "noticeOwn": "Trợ lý ảo của bạn đã tự giới thiệu.",
+        "status": "Trợ lý ảo · trả lời ngay",
+        "askHuman": "Tôi muốn nói chuyện với người thật",
+        "typing": "Trợ lý đang soạn…",
+        "started": "Trợ lý đã tiếp nhận cuộc trò chuyện",
+        "startedOffHours": "Trợ lý đã tiếp nhận cuộc trò chuyện (ngoài giờ làm việc)",
+        "startedLate": "Trợ lý đã tiếp nhận cuộc trò chuyện (bạn chưa trả lời kịp)",
+        "escalated": "Trợ lý đã nhờ trợ giúp · {{reason}}",
+        "escalatedNoReason": "Trợ lý đã nhờ trợ giúp",
+        "takenOver": "Bạn đã tiếp nhận cuộc trò chuyện",
+        "handedBack": "Bạn đã giao lại cuộc trò chuyện cho trợ lý",
+        "pillAi": "Trợ lý",
+        "pillEscalated": "Cần bạn",
+        "pillHuman": "Bạn trả lời"
       }
     },
     "errors": {
@@ -4078,7 +4469,30 @@
         "count": "{{count}} / {{limit}}",
         "remove": "移除别名",
         "removeConfirm": "移除别名 @{{alias}}？拥有它的人将无法再通过它找到你。该名称会为你保留 30 天。",
-        "via": "通过 @{{alias}} 找到了你"
+        "via": "通过 @{{alias}} 找到了你",
+        "name": "显示名称（可选）",
+        "nameHint": "通过此别名找到你的人会看到这个名称。它和别名一样是公开的。",
+        "changeName": "更改名称",
+        "viaNamed": "通过 {{name}}（@{{alias}}）找到了你",
+        "viaShort": "通过 @{{alias}}"
+      },
+      "assistant": {
+        "label": "虚拟助手",
+        "noticePeer": "你正在与 {{name}} 的虚拟助手对话。你的消息由 AI 服务处理。你可以随时要求与 {{name}} 本人对话。",
+        "noticeOwn": "你的虚拟助手已作自我介绍。",
+        "status": "虚拟助手 · 即时回复",
+        "askHuman": "我想和真人对话",
+        "typing": "助手正在输入…",
+        "started": "助手接管了对话",
+        "startedOffHours": "助手接管了对话（非工作时间）",
+        "startedLate": "助手接管了对话（你未及时回复）",
+        "escalated": "助手请求帮助 · {{reason}}",
+        "escalatedNoReason": "助手请求帮助",
+        "takenOver": "你接管了对话",
+        "handedBack": "你已将对话交回助手",
+        "pillAi": "助手",
+        "pillEscalated": "需要你",
+        "pillHuman": "由你回复"
       }
     },
     "errors": {
@@ -4304,7 +4718,30 @@
         "count": "{{count}} / {{limit}}",
         "remove": "エイリアスを削除",
         "removeConfirm": "エイリアス @{{alias}} を削除しますか？この名前を知っている人は、この名前であなたを見つけられなくなります。名前は 30 日間あなた用に確保されます。",
-        "via": "@{{alias}} 経由であなたを見つけました"
+        "via": "@{{alias}} 経由であなたを見つけました",
+        "name": "表示名 (任意)",
+        "nameHint": "このエイリアスであなたを見つけた人にはこの名前が表示されます。エイリアスと同じく公開されます。",
+        "changeName": "名前を変更",
+        "viaNamed": "{{name}} (@{{alias}}) 経由であなたを見つけました",
+        "viaShort": "@{{alias}} 経由"
+      },
+      "assistant": {
+        "label": "バーチャルアシスタント",
+        "noticePeer": "{{name}} のバーチャルアシスタントと会話しています。メッセージは AI サービスで処理されます。いつでも {{name}} 本人との会話を希望できます。",
+        "noticeOwn": "あなたのバーチャルアシスタントが自己紹介しました。",
+        "status": "バーチャルアシスタント · すぐに返信",
+        "askHuman": "人と話したい",
+        "typing": "アシスタントが入力中…",
+        "started": "アシスタントが会話を引き継ぎました",
+        "startedOffHours": "アシスタントが会話を引き継ぎました（営業時間外）",
+        "startedLate": "アシスタントが会話を引き継ぎました（時間内に返信がありませんでした）",
+        "escalated": "アシスタントが助けを求めました · {{reason}}",
+        "escalatedNoReason": "アシスタントが助けを求めました",
+        "takenOver": "あなたが会話を引き継ぎました",
+        "handedBack": "会話をアシスタントに戻しました",
+        "pillAi": "アシスタント",
+        "pillEscalated": "対応が必要",
+        "pillHuman": "あなたが返信"
       }
     },
     "errors": {
@@ -4530,7 +4967,30 @@
         "count": "{{count}} / {{limit}}",
         "remove": "별칭 삭제",
         "removeConfirm": "별칭 @{{alias}}을(를) 삭제할까요? 이 이름을 가진 사람은 더 이상 이 이름으로 나를 찾을 수 없습니다. 이름은 30일 동안 내 전용으로 유지됩니다.",
-        "via": "@{{alias}}(으)로 나를 찾았습니다"
+        "via": "@{{alias}}(으)로 나를 찾았습니다",
+        "name": "표시 이름 (선택 사항)",
+        "nameHint": "이 별칭으로 나를 찾은 사람에게 이 이름이 표시됩니다. 별칭처럼 공개됩니다.",
+        "changeName": "이름 변경",
+        "viaNamed": "{{name}}(@{{alias}})(으)로 나를 찾았습니다",
+        "viaShort": "@{{alias}} 경유"
+      },
+      "assistant": {
+        "label": "가상 어시스턴트",
+        "noticePeer": "{{name}}의 가상 어시스턴트와 대화 중입니다. 메시지는 AI 서비스에서 처리됩니다. 언제든지 {{name}}와(과) 직접 대화하기를 요청할 수 있습니다.",
+        "noticeOwn": "가상 어시스턴트가 자신을 소개했습니다.",
+        "status": "가상 어시스턴트 · 즉시 답변",
+        "askHuman": "사람과 대화하고 싶어요",
+        "typing": "어시스턴트가 입력 중…",
+        "started": "어시스턴트가 대화를 맡았습니다",
+        "startedOffHours": "어시스턴트가 대화를 맡았습니다(업무 시간 외)",
+        "startedLate": "어시스턴트가 대화를 맡았습니다(제때 답장하지 않음)",
+        "escalated": "어시스턴트가 도움을 요청했습니다 · {{reason}}",
+        "escalatedNoReason": "어시스턴트가 도움을 요청했습니다",
+        "takenOver": "대화를 직접 맡았습니다",
+        "handedBack": "대화를 어시스턴트에게 돌려주었습니다",
+        "pillAi": "어시스턴트",
+        "pillEscalated": "확인 필요",
+        "pillHuman": "직접 답장 중"
       }
     },
     "errors": {

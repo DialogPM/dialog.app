@@ -20,6 +20,7 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/emoji_picker.dart';
 import '../../widgets/ui.dart';
+import 'assistant.dart';
 import 'location.dart';
 import 'message_bubble.dart';
 import 'send_media.dart';
@@ -364,6 +365,8 @@ class _ComposerState extends ConsumerState<Composer> {
               IconBtn('x', color: t.muted, tooltip: context.t('common.cancel'), onPressed: () => store.setComposing(id, replyTo: null, editing: null)),
             ]),
           ),
+        // The peer's virtual assistant answers: one tap asks for a person.
+        if (widget.conv.peerAssistant && !widget.conv.isGroup && editing == null && !_recording) AssistantHumanChip(conv: widget.conv),
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
           child: _recording

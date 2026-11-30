@@ -278,7 +278,7 @@ impl Inner {
                 return Err(CoreError::new(ErrorCode::Forbidden, "contact is blocked"));
             }
             // Found through one of their aliases and not answered yet: say which.
-            data.via_alias = self.found_via(&peer);
+            data.via_alias = self.announce_found_via(&peer);
             // A peer with no device right now (NoDevices) still gets it later (the job stays
             // queued), but our own other devices get their copy now, once: a message already
             // marked "no_devices" had its copy sent on the first attempt.

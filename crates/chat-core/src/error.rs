@@ -55,6 +55,14 @@ pub enum ErrorCode {
     RecordingNotAllowed,
     /// The account already has as many username aliases as it may (engine/aliases.rs).
     AliasLimit,
+    /// Virtual assistant (engine/assistant): the AI provider refused the API key (401/403).
+    AssistantKeyRejected,
+    /// The AI provider could not be reached or answered with an error.
+    AssistantUnreachable,
+    /// The provider or connector address is not usable (https only, http for loopback).
+    AssistantBadUrl,
+    /// The operation exists in the contract but not in this version yet.
+    NotSupported,
     Internal,
 }
 
@@ -92,6 +100,10 @@ impl ErrorCode {
             ErrorCode::ConferenceNotOpen => "conference_not_open",
             ErrorCode::RecordingNotAllowed => "recording_not_allowed",
             ErrorCode::AliasLimit => "alias_limit",
+            ErrorCode::AssistantKeyRejected => "assistant_key_rejected",
+            ErrorCode::AssistantUnreachable => "assistant_unreachable",
+            ErrorCode::AssistantBadUrl => "assistant_bad_url",
+            ErrorCode::NotSupported => "not_supported",
             ErrorCode::Internal => "internal",
         }
     }

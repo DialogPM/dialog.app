@@ -74,25 +74,32 @@ impl Inner {
     }
 
     pub fn contact_model(&self, account_id: &str) -> Result<Contact> {
-        type Row = (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, bool, bool, Option<String>, Option<String>);
+        type Row = (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, bool, bool, Option<String>, Option<String>, Option<String>, Option<String>);
         let row: Option<Row> = self
             .db
             .borrow()
             .conn
             .query_row(
-                "SELECT number, profile_name, about, avatar_path, local_name, phone, blocked, verified, official, via_alias FROM contacts WHERE account_id = ?1",
+                "SELECT number, profile_name, about, avatar_path, local_name, phone, blocked, verified, official, via_alias, found_alias, found_alias_name FROM contacts WHERE account_id = ?1",
                 [account_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)),
             )
             .optional()?;
-        let (number, profile_name, about, avatar_path, local_name, phone, blocked, verified, official, via_alias) =
-            row.unwrap_or((String::new(), None, None, None, None, None, false, false, None, None));
+        let (number, profile_name, about, avatar_path, local_name, phone, blocked, verified, official, via_alias, found_alias, found_alias_name) =
+            row.unwrap_or((String::new(), None, None, None, None, None, false, false, None, None, None, None));
         let profile_name = profile_name.filter(|n| !n.trim().is_empty());
         let local_name = local_name.filter(|n| !n.trim().is_empty());
+        let found_alias = found_alias.filter(|a| !a.is_empty());
+        let found_alias_name = found_alias_name.filter(|n| found_alias.is_some() && !n.trim().is_empty());
+        // The name we gave them; else the name of the alias we found them by (the name they
+        // chose to be found under); else their profile name; else that alias; else the number.
         let display_name = local_name
             .clone()
+            .or_else(|| found_alias_name.clone())
             .or_else(|| profile_name.clone())
+            .or_else(|| found_alias.as_ref().map(|a| format!("@{a}")))
             .unwrap_or_else(|| Self::number_label(&number));
+        let via_alias_name = via_alias.as_deref().and_then(|a| self.own_alias_name(a));
         Ok(Contact {
             account_id: account_id.to_string(),
             number,
@@ -106,6 +113,9 @@ impl Inner {
             verified,
             official,
             via_alias,
+            via_alias_name,
+            found_alias,
+            found_alias_name,
         })
     }
 
@@ -217,6 +227,10 @@ impl Inner {
         if !is_me {
             // What our first messages to them will say about how we got here (engine/aliases.rs).
             self.note_found_via(&entry.account_id, entry.via_alias.as_deref())?;
+            // And how they are named here from now on: by the alias and the name they gave it.
+            if let Some(alias) = entry.via_alias.as_deref() {
+                self.remember_found_alias(&entry.account_id, &entry.number, alias, entry.alias_name.as_deref())?;
+            }
         }
         let official = self.entry_badge(&entry);
         if is_me {
@@ -238,6 +252,7 @@ impl Inner {
             number: entry.number,
             username: entry.username,
             via_alias: entry.via_alias,
+            alias_name: entry.alias_name.as_deref().and_then(super::aliases::clean_alias_name),
         }))
     }
 

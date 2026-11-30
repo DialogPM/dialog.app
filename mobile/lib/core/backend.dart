@@ -752,7 +752,13 @@ class Backend {
   Future<AliasList> listAliases() async => AliasList.fromJson(await _obj('list_aliases'));
 
   /// Adds an alias. Errors: "invalid_input", "conflict" (taken), "alias_limit".
-  Future<AliasList> addAlias(String alias) async => AliasList.fromJson(await _obj('add_alias', {'alias': alias}));
+  /// [name]: the optional display name of the alias (public, at most 64 characters).
+  Future<AliasList> addAlias(String alias, {String? name}) async =>
+      AliasList.fromJson(await _obj('add_alias', {'alias': alias, if (name != null && name.isNotEmpty) 'name': name}));
+
+  /// Sets the display name of an alias of ours; null or empty removes it.
+  Future<AliasList> setAliasName(String alias, String? name) async =>
+      AliasList.fromJson(await _obj('set_alias_name', {'alias': alias, 'name': name == null || name.isEmpty ? null : name}));
 
   /// Removes an alias; the name stays reserved for this account for 30 days.
   Future<AliasList> removeAlias(String alias) async => AliasList.fromJson(await _obj('remove_alias', {'alias': alias}));
@@ -847,6 +853,8 @@ class Backend {
     List<String>? contactIds,
     List<Mention>? mentions,
     bool viewOnce = false,
+    // "I want to talk to a human" (a peer's virtual assistant answers this chat).
+    bool wantsHuman = false,
   }) async =>
       Message.fromJson(await _obj('send_message', {
         'conversation_id': conversationId,
@@ -857,6 +865,7 @@ class Backend {
         if (contactIds != null && contactIds.isNotEmpty) 'contact_ids': contactIds,
         if (mentions != null && mentions.isNotEmpty) 'mentions': mentions.map((m) => m.toJson()).toList(),
         if (viewOnce) 'view_once': true,
+        if (wantsHuman) 'wants_human': true,
       }));
   /// Opens incoming view-once media (once): marks it opened everywhere and returns the
   /// attachment with its local path. Call [viewOnceDone] when the viewer closes.

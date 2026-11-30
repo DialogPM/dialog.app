@@ -241,6 +241,7 @@ Future<Message?> sendMessage({
   Location? location,
   List<String>? contactIds,
   bool viewOnce = false,
+  bool wantsHuman = false,
 }) async {
   final comp = appData.composing[conversationId];
   final reply = replyTo ?? comp?.replyTo?.id;
@@ -253,6 +254,7 @@ Future<Message?> sendMessage({
         location: location,
         contactIds: contactIds,
         viewOnce: viewOnce,
+        wantsHuman: wantsHuman,
       ));
   if (m != null) store.upsertMessage(m);
   return m;

@@ -88,6 +88,13 @@ pub struct Contact {
     /// The alias of ours through which this person found us (engine/aliases.rs); None when
     /// they reached us some other way.
     pub via_alias: Option<String>,
+    /// The display name we gave that alias, if it has one.
+    pub via_alias_name: Option<String>,
+    /// The alias of theirs through which we found them, and the display name they gave it
+    /// (which `display_name` prefers over their profile name). None when we reached them some
+    /// other way.
+    pub found_alias: Option<String>,
+    pub found_alias_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,6 +114,8 @@ pub struct MessagePreview {
     /// The message's media was deleted by the 30-day retention (engine/retention.rs): the
     /// chat list shows a placeholder instead of "Photo" / "Voice message".
     pub media_expired: bool,
+    /// Written by a virtual assistant: "reply" | "notice" (as `Message.assistant`).
+    pub assistant: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,8 +152,18 @@ pub struct Conversation {
     pub official: Option<String>,
     /// Direct chats: the alias of ours through which the peer found us (engine/aliases.rs).
     pub via_alias: Option<String>,
+    /// The display name we gave that alias, if it has one.
+    pub via_alias_name: Option<String>,
+    /// Direct chats: the alias of the peer through which we found them (shown as "@alias"
+    /// under the name).
+    pub found_alias: Option<String>,
     /// Direct chats whose peer is a bot (engine/bots.rs): not end-to-end encrypted, text only.
     pub bot: Option<BotInfo>,
+    /// Our virtual assistant's state here (engine/assistant): "ai" | "escalated" | "human";
+    /// null when it never engaged in this chat or is turned off.
+    pub assistant_mode: Option<String>,
+    /// Direct chats: the latest incoming message was written by the peer's assistant.
+    pub peer_assistant: bool,
 }
 
 /// A command a bot offers after "/".
@@ -373,6 +392,22 @@ pub struct Message {
     /// A bot's message: the rows of buttons under it (engine/bots.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Vec<BotButton>>,
+    /// Written by a virtual assistant (engine/assistant): "reply" | "notice". Outgoing: ours;
+    /// incoming: the peer's. Null for messages a person wrote.
+    pub assistant: Option<String>,
+    /// The sender asked to talk to a person instead of the assistant.
+    pub wants_human: bool,
+    /// Our own assistant's replies only (never sent): what it used to answer.
+    pub assistant_meta: Option<AssistantMeta>,
+}
+
+/// What our assistant used for a reply (engine/assistant); local only.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AssistantMeta {
+    /// Names of the tools it called.
+    pub tools: Vec<String>,
+    /// Names of the knowledge sources it was given.
+    pub sources: Vec<String>,
 }
 
 /// A button under a bot's message: pressing it tells the bot (`data`, with `bot_press`) or
@@ -605,6 +640,10 @@ pub struct SendMessageRequest {
     /// View-once media: exactly one image or video, no text (engine/view_once.rs).
     #[serde(default)]
     pub view_once: bool,
+    /// "I want to talk to a human": tells the peer's virtual assistant to hand over
+    /// (engine/assistant). The assistant label itself can never be set from here.
+    #[serde(default)]
+    pub wants_human: bool,
 }
 
 /// `Option<Option<T>>` helper: distinguishes "absent" from "null".
@@ -678,6 +717,9 @@ pub struct FoundAccount {
     pub official: Option<String>,
     /// The name looked up is an alias of the account (`username` is then that alias).
     pub via_alias: Option<String>,
+    /// The display name the account gave that alias (`display_name` is then this name,
+    /// unless we named the contact ourselves).
+    pub alias_name: Option<String>,
 }
 
 /// A notice from the operator of the server, verified against the pinned operator keys

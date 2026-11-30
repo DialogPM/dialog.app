@@ -164,6 +164,7 @@ impl Inner {
                 system,
                 view_once: m.view_once != 0,
                 media_expired: !m.deleted && m.attachments.first().is_some_and(super::retention::is_expired),
+                assistant: m.assistant.clone(),
             }
         });
         let mut conv = Conversation {
@@ -191,7 +192,11 @@ impl Inner {
             peer_is_contact: row.peer_account_id.as_deref().is_some_and(|p| self.is_contact(p)),
             official: None,
             via_alias: None,
+            via_alias_name: None,
+            found_alias: None,
             bot: None,
+            assistant_mode: self.assistant_mode_label(&row.id),
+            peer_assistant: row.peer_account_id.is_some() && self.peer_assistant_answering(&row.id),
         };
         if let Some(peer) = &row.peer_account_id {
             let c = self.contact_model(peer)?;
@@ -200,6 +205,8 @@ impl Inner {
             conv.peer_number = Some(c.number);
             conv.blocked = c.blocked;
             conv.via_alias = c.via_alias;
+            conv.via_alias_name = c.via_alias_name;
+            conv.found_alias = c.found_alias;
             // Our own badge lives on the profile (engine/operator.rs).
             conv.official = if *peer == me { self.get_profile().ok().and_then(|p| p.official) } else { c.official };
             conv.bot = self.bot_info(peer)?;

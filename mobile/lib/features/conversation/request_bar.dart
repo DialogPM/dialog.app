@@ -11,6 +11,7 @@ import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/alias_label.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/official_badge.dart';
 import '../../widgets/ui.dart';
@@ -117,12 +118,7 @@ class _RequestBarState extends State<RequestBar> {
         // Which of our aliases the stranger used to find us: most useful right here.
         if (!group && conv.viaAlias != null) ...[
           const SizedBox(height: 6),
-          Text(
-            context.t('mobile.alias.via', args: {'alias': conv.viaAlias}),
-            key: const ValueKey('via-alias'),
-            textAlign: TextAlign.center,
-            style: ts(12.5, color: t.muted),
-          ),
+          ViaAliasLabel(alias: conv.viaAlias!, name: conv.viaAliasName),
         ],
         const SizedBox(height: 12),
         Row(children: [
