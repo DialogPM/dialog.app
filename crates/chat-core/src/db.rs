@@ -290,6 +290,10 @@ CREATE TABLE bot_buttons (
 -- 20: scheduled conferences (engine/conferences.rs): the conference of a group (a JSON
 -- ConferenceMeta from the group's encrypted metadata), or NULL for an ordinary group.
 ALTER TABLE groups ADD COLUMN conference_json TEXT;
+"#, r#"
+-- 21: the alias of ours through which this person found us (engine/aliases.rs), as their
+-- first messages said; NULL when they reached us some other way.
+ALTER TABLE contacts ADD COLUMN via_alias TEXT;
 "#];
 
 pub struct Db {

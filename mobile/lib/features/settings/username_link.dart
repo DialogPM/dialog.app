@@ -30,6 +30,13 @@ bool usernameDiscriminatorValid(String u) {
   return d.length >= 2 && d.length <= 9 && d.contains(RegExp('[1-9]')) && !(d.length > 2 && d.startsWith('0'));
 }
 
+final _shapeRe = RegExp(r'^[a-z][a-z0-9_.]{2,31}$');
+
+/// The client-side check of a username or an alias (the server has the last word): 3-32
+/// characters a-z 0-9 _ . starting with a letter, with a valid trailing number if there is one.
+bool usernameShapeValid(String u) => _shapeRe.hasMatch(u);
+bool usernameValid(String u) => usernameShapeValid(u) && usernameDiscriminatorValid(u);
+
 /// [name] with a fresh random 2-digit discriminator (replacing an existing one).
 String withRandomDiscriminator(String name) {
   final d = usernameDiscriminator(name);

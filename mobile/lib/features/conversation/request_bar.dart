@@ -114,6 +114,16 @@ class _RequestBarState extends State<RequestBar> {
         ),
         const SizedBox(height: 4),
         Text(context.t(group ? 'request.groupBody' : 'request.body'), textAlign: TextAlign.center, style: ts(13.5, color: t.muted, height: 1.45)),
+        // Which of our aliases the stranger used to find us: most useful right here.
+        if (!group && conv.viaAlias != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            context.t('mobile.alias.via', args: {'alias': conv.viaAlias}),
+            key: const ValueKey('via-alias'),
+            textAlign: TextAlign.center,
+            style: ts(12.5, color: t.muted),
+          ),
+        ],
         const SizedBox(height: 12),
         Row(children: [
           if (!group && conv.peerAccountId != null) ...[

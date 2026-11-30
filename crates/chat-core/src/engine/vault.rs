@@ -145,6 +145,10 @@ enum Record {
         /// identities this account already trusts instead of trusting the server.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         identity_key: Option<String>,
+        /// The alias of ours through which they found us (engine/aliases.rs); absent in
+        /// records from older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via_alias: Option<String>,
     },
     Group {
         group_id: String,
@@ -314,7 +318,7 @@ impl Inner {
             let r = db
                 .conn
                 .query_row(
-                    "SELECT number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at FROM contacts WHERE account_id = ?1",
+                    "SELECT number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias FROM contacts WHERE account_id = ?1",
                     [id],
                     |r| {
                         Ok(Record::Contact {
@@ -328,6 +332,7 @@ impl Inner {
                             profile_key: r.get::<_, Option<Vec<u8>>>(6)?.map(b64),
                             updated_at: r.get(7)?,
                             identity_key: None,
+                            via_alias: r.get(8)?,
                         })
                     },
                 )
@@ -337,8 +342,8 @@ impl Inner {
                 .query_row("SELECT identity_key FROM identities WHERE account_id = ?1", [id], |r| r.get(0))
                 .optional()?;
             return Ok(r.map(|rec| match rec {
-                Record::Contact { identity_key: _, account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at } => {
-                    Record::Contact { identity_key: identity.map(b64), account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at }
+                Record::Contact { identity_key: _, account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias } => {
+                    Record::Contact { identity_key: identity.map(b64), account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias }
                 }
                 other => other,
             }));
@@ -823,7 +828,7 @@ impl Inner {
                     self.set_rotated_profile_key(&k, false)?;
                 }
             }
-            Record::Contact { account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, identity_key } => {
+            Record::Contact { account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, identity_key, via_alias } => {
                 if let Some(key) = identity_key.as_deref().and_then(|k| unb64(k).ok()) {
                     self.pin_identity(&account_id, &key)?;
                 }
@@ -838,13 +843,14 @@ impl Inner {
                 }
                 let pk = profile_key.and_then(|k| unb64(&k).ok());
                 self.db.borrow().conn.execute(
-                    "INSERT INTO contacts (account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "INSERT INTO contacts (account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                      ON CONFLICT(account_id) DO UPDATE SET number = CASE WHEN excluded.number = '' THEN contacts.number ELSE excluded.number END,
                         local_name = excluded.local_name, phone = excluded.phone, blocked = excluded.blocked,
                         verified = excluded.verified, is_contact = excluded.is_contact,
-                        profile_key = COALESCE(excluded.profile_key, contacts.profile_key), updated_at = excluded.updated_at",
-                    params![account_id, number, local_name, phone, blocked, verified, is_contact, pk, updated_at],
+                        profile_key = COALESCE(excluded.profile_key, contacts.profile_key), updated_at = excluded.updated_at,
+                        via_alias = COALESCE(excluded.via_alias, contacts.via_alias)",
+                    params![account_id, number, local_name, phone, blocked, verified, is_contact, pk, updated_at, via_alias.as_deref().and_then(super::aliases::normalize_alias)],
                 )?;
                 if let Ok(c) = self.contact_model(&account_id) {
                     self.emit("contact_updated", &c);

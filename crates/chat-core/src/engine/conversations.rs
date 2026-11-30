@@ -190,6 +190,7 @@ impl Inner {
             accepted: self.conversation_accepted(row),
             peer_is_contact: row.peer_account_id.as_deref().is_some_and(|p| self.is_contact(p)),
             official: None,
+            via_alias: None,
             bot: None,
         };
         if let Some(peer) = &row.peer_account_id {
@@ -198,6 +199,7 @@ impl Inner {
             conv.avatar_path = c.avatar_path;
             conv.peer_number = Some(c.number);
             conv.blocked = c.blocked;
+            conv.via_alias = c.via_alias;
             // Our own badge lives on the profile (engine/operator.rs).
             conv.official = if *peer == me { self.get_profile().ok().and_then(|p| p.official) } else { c.official };
             conv.bot = self.bot_info(peer)?;

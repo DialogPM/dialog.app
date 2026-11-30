@@ -195,7 +195,23 @@
         "sysCancelled": "{{actor}} cancelled the conference",
         "sysCancelledYou": "You cancelled the conference"
       },
-      "videoFailed": "This video can't be played here. You can share it to another app."
+      "videoFailed": "This video can't be played here. You can share it to another app.",
+      "alias": {
+        "title": "Aliases",
+        "rowHint": "Extra names that lead to this account",
+        "hint": "Extra names that lead to the same account. Put a different one in each app or place and you will see which one someone found you through.",
+        "notSeparate": "Aliases are not separate identities: they lead to the same account, with the same number and the same key.",
+        "add": "Add an alias",
+        "added": "Alias added",
+        "removed": "Alias removed",
+        "empty": "No aliases yet",
+        "taken": "This alias is already in use",
+        "limit": "You have reached the limit of {{n}} aliases",
+        "count": "{{count}} of {{limit}}",
+        "remove": "Remove alias",
+        "removeConfirm": "Remove the alias @{{alias}}? People who have it will no longer find you through it. The name stays reserved for you for 30 days.",
+        "via": "Found you through @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "This is already in use.",
@@ -406,7 +422,23 @@
         "sysCancelled": "{{actor}} a anulat conferința",
         "sysCancelledYou": "Ai anulat conferința"
       },
-      "videoFailed": "Acest video nu poate fi redat aici. Îl poți trimite către altă aplicație."
+      "videoFailed": "Acest video nu poate fi redat aici. Îl poți trimite către altă aplicație.",
+      "alias": {
+        "title": "Aliasuri",
+        "rowHint": "Nume suplimentare care duc la acest cont",
+        "hint": "Nume suplimentare care duc la același cont. Pune câte unul în fiecare aplicație sau loc și vei vedea prin care te-a găsit cineva.",
+        "notSeparate": "Aliasurile nu sunt identități separate: duc la același cont, cu același număr și aceeași cheie.",
+        "add": "Adaugă un alias",
+        "added": "Alias adăugat",
+        "removed": "Alias șters",
+        "empty": "Niciun alias încă",
+        "taken": "Alias deja folosit",
+        "limit": "Ai atins limita de {{n}} aliasuri",
+        "count": "{{count}} din {{limit}}",
+        "remove": "Șterge aliasul",
+        "removeConfirm": "Ștergi aliasul @{{alias}}? Cine îl are nu te mai găsește prin el. Numele rămâne rezervat pentru tine 30 de zile.",
+        "via": "Te-a găsit prin @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Este deja folosit.",
@@ -618,7 +650,23 @@
         "sysCancelled": "{{actor}} ha annullato la conferenza",
         "sysCancelledYou": "Hai annullato la conferenza"
       },
-      "videoFailed": "Questo video non può essere riprodotto qui. Puoi condividerlo con un'altra app."
+      "videoFailed": "Questo video non può essere riprodotto qui. Puoi condividerlo con un'altra app.",
+      "alias": {
+        "title": "Alias",
+        "rowHint": "Nomi aggiuntivi che portano a questo account",
+        "hint": "Nomi aggiuntivi che portano allo stesso account. Mettine uno diverso in ogni app o luogo e vedrai tramite quale ti hanno trovato.",
+        "notSeparate": "Gli alias non sono identità separate: portano allo stesso account, con lo stesso numero e la stessa chiave.",
+        "add": "Aggiungi un alias",
+        "added": "Alias aggiunto",
+        "removed": "Alias rimosso",
+        "empty": "Ancora nessun alias",
+        "taken": "Questo alias è già in uso",
+        "limit": "Hai raggiunto il limite di {{n}} alias",
+        "count": "{{count}} di {{limit}}",
+        "remove": "Rimuovi l'alias",
+        "removeConfirm": "Rimuovere l'alias @{{alias}}? Chi lo ha non ti troverà più tramite questo nome. Il nome resta riservato a te per 30 giorni.",
+        "via": "Ti ha trovato tramite @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "È già in uso.",
@@ -829,7 +877,23 @@
         "sysCancelled": "{{actor}} hat die Konferenz abgesagt",
         "sysCancelledYou": "Du hast die Konferenz abgesagt"
       },
-      "videoFailed": "Dieses Video kann hier nicht abgespielt werden. Du kannst es mit einer anderen App teilen."
+      "videoFailed": "Dieses Video kann hier nicht abgespielt werden. Du kannst es mit einer anderen App teilen.",
+      "alias": {
+        "title": "Aliasse",
+        "rowHint": "Zusätzliche Namen, die zu diesem Konto führen",
+        "hint": "Zusätzliche Namen, die zum selben Konto führen. Verwende in jeder App oder an jedem Ort einen anderen und du siehst, über welchen dich jemand gefunden hat.",
+        "notSeparate": "Aliasse sind keine getrennten Identitäten: Sie führen zum selben Konto, mit derselben Nummer und demselben Schlüssel.",
+        "add": "Alias hinzufügen",
+        "added": "Alias hinzugefügt",
+        "removed": "Alias entfernt",
+        "empty": "Noch keine Aliasse",
+        "taken": "Dieser Alias ist bereits vergeben",
+        "limit": "Du hast das Limit von {{n}} Aliassen erreicht",
+        "count": "{{count}} von {{limit}}",
+        "remove": "Alias entfernen",
+        "removeConfirm": "Alias @{{alias}} entfernen? Wer ihn hat, findet dich darüber nicht mehr. Der Name bleibt 30 Tage für dich reserviert.",
+        "via": "Hat dich über @{{alias}} gefunden"
+      }
     },
     "errors": {
       "conflict": "Das wird bereits verwendet.",
@@ -1040,7 +1104,23 @@
         "sysCancelled": "{{actor}} canceló la conferencia",
         "sysCancelledYou": "Cancelaste la conferencia"
       },
-      "videoFailed": "Este vídeo no se puede reproducir aquí. Puedes compartirlo con otra aplicación."
+      "videoFailed": "Este vídeo no se puede reproducir aquí. Puedes compartirlo con otra aplicación.",
+      "alias": {
+        "title": "Alias",
+        "rowHint": "Nombres adicionales que llevan a esta cuenta",
+        "hint": "Nombres adicionales que llevan a la misma cuenta. Pon uno distinto en cada aplicación o lugar y verás a través de cuál te han encontrado.",
+        "notSeparate": "Los alias no son identidades separadas: llevan a la misma cuenta, con el mismo número y la misma clave.",
+        "add": "Añadir un alias",
+        "added": "Alias añadido",
+        "removed": "Alias eliminado",
+        "empty": "Aún no hay alias",
+        "taken": "Este alias ya está en uso",
+        "limit": "Has alcanzado el límite de {{n}} alias",
+        "count": "{{count}} de {{limit}}",
+        "remove": "Eliminar alias",
+        "removeConfirm": "¿Eliminar el alias @{{alias}}? Quien lo tenga ya no te encontrará con él. El nombre queda reservado para ti durante 30 días.",
+        "via": "Te encontró a través de @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Esto ya está en uso.",
@@ -1251,7 +1331,23 @@
         "sysCancelled": "{{actor}} a annulé la conférence",
         "sysCancelledYou": "Vous avez annulé la conférence"
       },
-      "videoFailed": "Cette vidéo ne peut pas être lue ici. Vous pouvez la partager vers une autre application."
+      "videoFailed": "Cette vidéo ne peut pas être lue ici. Vous pouvez la partager vers une autre application.",
+      "alias": {
+        "title": "Alias",
+        "rowHint": "Des noms supplémentaires qui mènent à ce compte",
+        "hint": "Des noms supplémentaires qui mènent au même compte. Mettez-en un différent dans chaque application ou endroit et vous verrez par lequel on vous a trouvé.",
+        "notSeparate": "Les alias ne sont pas des identités séparées : ils mènent au même compte, avec le même numéro et la même clé.",
+        "add": "Ajouter un alias",
+        "added": "Alias ajouté",
+        "removed": "Alias supprimé",
+        "empty": "Aucun alias pour l'instant",
+        "taken": "Cet alias est déjà utilisé",
+        "limit": "Vous avez atteint la limite de {{n}} alias",
+        "count": "{{count}} sur {{limit}}",
+        "remove": "Supprimer l'alias",
+        "removeConfirm": "Supprimer l'alias @{{alias}} ? Les personnes qui l'ont ne vous trouveront plus par ce nom. Le nom vous reste réservé pendant 30 jours.",
+        "via": "Vous a trouvé via @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Cet élément est déjà utilisé.",
@@ -1462,7 +1558,23 @@
         "sysCancelled": "{{actor}} cancelou a conferência",
         "sysCancelledYou": "Você cancelou a conferência"
       },
-      "videoFailed": "Este vídeo não pode ser reproduzido aqui. Você pode compartilhá-lo com outro aplicativo."
+      "videoFailed": "Este vídeo não pode ser reproduzido aqui. Você pode compartilhá-lo com outro aplicativo.",
+      "alias": {
+        "title": "Aliases",
+        "rowHint": "Nomes adicionais que levam a esta conta",
+        "hint": "Nomes adicionais que levam à mesma conta. Coloque um diferente em cada aplicativo ou lugar e você verá por qual deles alguém encontrou você.",
+        "notSeparate": "Os aliases não são identidades separadas: levam à mesma conta, com o mesmo número e a mesma chave.",
+        "add": "Adicionar um alias",
+        "added": "Alias adicionado",
+        "removed": "Alias removido",
+        "empty": "Nenhum alias ainda",
+        "taken": "Este alias já está em uso",
+        "limit": "Você atingiu o limite de {{n}} aliases",
+        "count": "{{count}} de {{limit}}",
+        "remove": "Remover alias",
+        "removeConfirm": "Remover o alias @{{alias}}? Quem o tem não encontrará mais você por ele. O nome fica reservado para você por 30 dias.",
+        "via": "Encontrou você por @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Isso já está em uso.",
@@ -1673,7 +1785,23 @@
         "sysCancelled": "{{actor}} heeft de conferentie geannuleerd",
         "sysCancelledYou": "Je hebt de conferentie geannuleerd"
       },
-      "videoFailed": "Deze video kan hier niet worden afgespeeld. Je kunt hem delen met een andere app."
+      "videoFailed": "Deze video kan hier niet worden afgespeeld. Je kunt hem delen met een andere app.",
+      "alias": {
+        "title": "Aliassen",
+        "rowHint": "Extra namen die naar dit account leiden",
+        "hint": "Extra namen die naar hetzelfde account leiden. Gebruik in elke app of op elke plek een andere en je ziet via welke iemand je heeft gevonden.",
+        "notSeparate": "Aliassen zijn geen aparte identiteiten: ze leiden naar hetzelfde account, met hetzelfde nummer en dezelfde sleutel.",
+        "add": "Alias toevoegen",
+        "added": "Alias toegevoegd",
+        "removed": "Alias verwijderd",
+        "empty": "Nog geen aliassen",
+        "taken": "Deze alias is al in gebruik",
+        "limit": "Je hebt de limiet van {{n}} aliassen bereikt",
+        "count": "{{count}} van {{limit}}",
+        "remove": "Alias verwijderen",
+        "removeConfirm": "Alias @{{alias}} verwijderen? Wie hem heeft, vindt je er niet meer mee. De naam blijft 30 dagen voor jou gereserveerd.",
+        "via": "Heeft je gevonden via @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Dit is al in gebruik.",
@@ -1884,7 +2012,23 @@
         "sysCancelled": "{{actor}} odwołuje konferencję",
         "sysCancelledYou": "Odwołujesz konferencję"
       },
-      "videoFailed": "Tego filmu nie można tu odtworzyć. Możesz udostępnić go innej aplikacji."
+      "videoFailed": "Tego filmu nie można tu odtworzyć. Możesz udostępnić go innej aplikacji.",
+      "alias": {
+        "title": "Aliasy",
+        "rowHint": "Dodatkowe nazwy prowadzące do tego konta",
+        "hint": "Dodatkowe nazwy prowadzące do tego samego konta. Podaj inną w każdej aplikacji lub miejscu, a zobaczysz, przez którą ktoś cię znalazł.",
+        "notSeparate": "Aliasy nie są osobnymi tożsamościami: prowadzą do tego samego konta, z tym samym numerem i tym samym kluczem.",
+        "add": "Dodaj alias",
+        "added": "Dodano alias",
+        "removed": "Usunięto alias",
+        "empty": "Nie masz jeszcze aliasów",
+        "taken": "Ten alias jest już zajęty",
+        "limit": "Osiągnięto limit aliasów: {{n}}",
+        "count": "{{count}} z {{limit}}",
+        "remove": "Usuń alias",
+        "removeConfirm": "Usunąć alias @{{alias}}? Osoby, które go mają, już cię przez niego nie znajdą. Nazwa pozostanie zarezerwowana dla ciebie przez 30 dni.",
+        "via": "Znaleziono cię przez @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "To jest już używane.",
@@ -2097,7 +2241,23 @@
         "sysCancelled": "{{actor}}, konferansı iptal etti",
         "sysCancelledYou": "Konferansı iptal ettiniz"
       },
-      "videoFailed": "Bu video burada oynatılamıyor. Başka bir uygulamayla paylaşabilirsiniz."
+      "videoFailed": "Bu video burada oynatılamıyor. Başka bir uygulamayla paylaşabilirsiniz.",
+      "alias": {
+        "title": "Takma adlar",
+        "rowHint": "Bu hesaba götüren ek adlar",
+        "hint": "Aynı hesaba götüren ek adlar. Her uygulamaya veya yere farklı birini koyun; birinin sizi hangisiyle bulduğunu görürsünüz.",
+        "notSeparate": "Takma adlar ayrı kimlikler değildir: aynı numara ve aynı anahtarla aynı hesaba götürür.",
+        "add": "Takma ad ekle",
+        "added": "Takma ad eklendi",
+        "removed": "Takma ad kaldırıldı",
+        "empty": "Henüz takma ad yok",
+        "taken": "Bu takma ad zaten kullanılıyor",
+        "limit": "{{n}} takma ad sınırına ulaştınız",
+        "count": "{{count}} / {{limit}}",
+        "remove": "Takma adı kaldır",
+        "removeConfirm": "@{{alias}} takma adı kaldırılsın mı? Bu ada sahip olanlar sizi artık onunla bulamaz. Ad 30 gün boyunca sizin için ayrılmış kalır.",
+        "via": "Sizi @{{alias}} ile buldu"
+      }
     },
     "errors": {
       "conflict": "Bu zaten kullanılıyor.",
@@ -2308,7 +2468,23 @@
         "sysCancelled": "{{actor}} отменил(а) конференцию",
         "sysCancelledYou": "Вы отменили конференцию"
       },
-      "videoFailed": "Это видео нельзя воспроизвести здесь. Вы можете отправить его в другое приложение."
+      "videoFailed": "Это видео нельзя воспроизвести здесь. Вы можете отправить его в другое приложение.",
+      "alias": {
+        "title": "Псевдонимы",
+        "rowHint": "Дополнительные имена, ведущие к этому аккаунту",
+        "hint": "Дополнительные имена, ведущие к тому же аккаунту. Укажите в каждом приложении или месте своё, и вы увидите, через какое вас нашли.",
+        "notSeparate": "Псевдонимы — не отдельные личности: они ведут к тому же аккаунту, с тем же номером и тем же ключом.",
+        "add": "Добавить псевдоним",
+        "added": "Псевдоним добавлен",
+        "removed": "Псевдоним удалён",
+        "empty": "Псевдонимов пока нет",
+        "taken": "Этот псевдоним уже занят",
+        "limit": "Достигнут лимит псевдонимов: {{n}}",
+        "count": "{{count}} из {{limit}}",
+        "remove": "Удалить псевдоним",
+        "removeConfirm": "Удалить псевдоним @{{alias}}? Те, у кого он есть, больше не найдут вас по нему. Имя останется зарезервированным за вами на 30 дней.",
+        "via": "Нашёл вас через @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Это уже используется.",
@@ -2521,7 +2697,23 @@
         "sysCancelled": "{{actor}} скасовує конференцію",
         "sysCancelledYou": "Ви скасували конференцію"
       },
-      "videoFailed": "Це відео не можна відтворити тут. Ви можете поділитися ним з іншим застосунком."
+      "videoFailed": "Це відео не можна відтворити тут. Ви можете поділитися ним з іншим застосунком.",
+      "alias": {
+        "title": "Псевдоніми",
+        "rowHint": "Додаткові імена, що ведуть до цього облікового запису",
+        "hint": "Додаткові імена, що ведуть до того самого облікового запису. Вкажіть у кожному застосунку чи місці інше, і ви побачите, через яке вас знайшли.",
+        "notSeparate": "Псевдоніми — не окремі особи: вони ведуть до того самого облікового запису, з тим самим номером і тим самим ключем.",
+        "add": "Додати псевдонім",
+        "added": "Псевдонім додано",
+        "removed": "Псевдонім вилучено",
+        "empty": "Псевдонімів ще немає",
+        "taken": "Цей псевдонім уже зайнятий",
+        "limit": "Досягнуто ліміту псевдонімів: {{n}}",
+        "count": "{{count}} з {{limit}}",
+        "remove": "Вилучити псевдонім",
+        "removeConfirm": "Вилучити псевдонім @{{alias}}? Ті, хто його має, більше не знайдуть вас за ним. Ім'я залишиться зарезервованим за вами на 30 днів.",
+        "via": "Знайшов вас через @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Це вже використовується.",
@@ -2734,7 +2926,23 @@
         "sysCancelled": "ألغى {{actor}} المؤتمر",
         "sysCancelledYou": "ألغيتَ المؤتمر"
       },
-      "videoFailed": "لا يمكن تشغيل هذا الفيديو هنا. يمكنك مشاركته مع تطبيق آخر."
+      "videoFailed": "لا يمكن تشغيل هذا الفيديو هنا. يمكنك مشاركته مع تطبيق آخر.",
+      "alias": {
+        "title": "الأسماء المستعارة",
+        "rowHint": "أسماء إضافية تؤدي إلى هذا الحساب",
+        "hint": "أسماء إضافية تؤدي إلى الحساب نفسه. ضع اسمًا مختلفًا في كل تطبيق أو مكان وسترى عبر أيّها عثر عليك أحدهم.",
+        "notSeparate": "الأسماء المستعارة ليست هويات منفصلة: فهي تؤدي إلى الحساب نفسه، بالرقم نفسه والمفتاح نفسه.",
+        "add": "إضافة اسم مستعار",
+        "added": "تمت إضافة الاسم المستعار",
+        "removed": "تمت إزالة الاسم المستعار",
+        "empty": "لا توجد أسماء مستعارة بعد",
+        "taken": "هذا الاسم المستعار مستخدم بالفعل",
+        "limit": "بلغت الحد الأقصى للأسماء المستعارة: {{n}}",
+        "count": "{{count}} من {{limit}}",
+        "remove": "إزالة الاسم المستعار",
+        "removeConfirm": "إزالة الاسم المستعار @{{alias}}؟ من يملكه لن يعثر عليك عبره بعد الآن. يبقى الاسم محجوزًا لك لمدة 30 يومًا.",
+        "via": "عثر عليك عبر @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "هذا مستخدم بالفعل.",
@@ -2949,7 +3157,23 @@
         "sysCancelled": "{{actor}} کنفرانس را لغو کرد",
         "sysCancelledYou": "شما کنفرانس را لغو کردید"
       },
-      "videoFailed": "این ویدیو اینجا قابل پخش نیست. می‌توانید آن را با برنامهٔ دیگری هم‌رسانی کنید."
+      "videoFailed": "این ویدیو اینجا قابل پخش نیست. می‌توانید آن را با برنامهٔ دیگری هم‌رسانی کنید.",
+      "alias": {
+        "title": "نام‌های مستعار",
+        "rowHint": "نام‌های اضافی که به این حساب می‌رسند",
+        "hint": "نام‌های اضافی که به همان حساب می‌رسند. در هر برنامه یا جا یک نام متفاوت بگذارید تا ببینید هر کس از طریق کدام‌یک شما را پیدا کرده است.",
+        "notSeparate": "نام‌های مستعار هویت‌های جداگانه نیستند: به همان حساب، با همان شماره و همان کلید می‌رسند.",
+        "add": "افزودن نام مستعار",
+        "added": "نام مستعار افزوده شد",
+        "removed": "نام مستعار حذف شد",
+        "empty": "هنوز نام مستعاری ندارید",
+        "taken": "این نام مستعار قبلاً استفاده شده است",
+        "limit": "به سقف {{n}} نام مستعار رسیده‌اید",
+        "count": "{{count}} از {{limit}}",
+        "remove": "حذف نام مستعار",
+        "removeConfirm": "نام مستعار @{{alias}} حذف شود؟ کسانی که آن را دارند دیگر از طریق آن شما را پیدا نمی‌کنند. این نام تا 30 روز برای شما محفوظ می‌ماند.",
+        "via": "از طریق @{{alias}} شما را پیدا کرده است"
+      }
     },
     "errors": {
       "conflict": "این مورد از قبل در حال استفاده است.",
@@ -3160,7 +3384,23 @@
         "sysCancelled": "{{actor}} ने कॉन्फ़्रेंस रद्द की",
         "sysCancelledYou": "आपने कॉन्फ़्रेंस रद्द की"
       },
-      "videoFailed": "यह वीडियो यहाँ नहीं चलाया जा सकता। आप इसे किसी दूसरे ऐप में साझा कर सकते हैं।"
+      "videoFailed": "यह वीडियो यहाँ नहीं चलाया जा सकता। आप इसे किसी दूसरे ऐप में साझा कर सकते हैं।",
+      "alias": {
+        "title": "उपनाम",
+        "rowHint": "इस खाते तक ले जाने वाले अतिरिक्त नाम",
+        "hint": "अतिरिक्त नाम जो उसी खाते तक ले जाते हैं। हर ऐप या जगह पर अलग नाम रखें और आप देख पाएँगे कि किसी ने आपको किस नाम से ढूँढा।",
+        "notSeparate": "उपनाम अलग पहचान नहीं हैं: वे उसी खाते तक ले जाते हैं, उसी नंबर और उसी कुंजी के साथ।",
+        "add": "उपनाम जोड़ें",
+        "added": "उपनाम जोड़ा गया",
+        "removed": "उपनाम हटाया गया",
+        "empty": "अभी कोई उपनाम नहीं",
+        "taken": "यह उपनाम पहले से उपयोग में है",
+        "limit": "आप {{n}} उपनामों की सीमा तक पहुँच गए हैं",
+        "count": "{{limit}} में से {{count}}",
+        "remove": "उपनाम हटाएँ",
+        "removeConfirm": "उपनाम @{{alias}} हटाएँ? जिनके पास यह है वे अब इससे आपको नहीं ढूँढ पाएँगे। यह नाम 30 दिनों तक आपके लिए सुरक्षित रहेगा।",
+        "via": "आपको @{{alias}} के ज़रिए ढूँढा"
+      }
     },
     "errors": {
       "conflict": "यह पहले से उपयोग में है।",
@@ -3371,7 +3611,23 @@
         "sysCancelled": "{{actor}} membatalkan konferensi",
         "sysCancelledYou": "Anda membatalkan konferensi"
       },
-      "videoFailed": "Video ini tidak dapat diputar di sini. Anda dapat membagikannya ke aplikasi lain."
+      "videoFailed": "Video ini tidak dapat diputar di sini. Anda dapat membagikannya ke aplikasi lain.",
+      "alias": {
+        "title": "Alias",
+        "rowHint": "Nama tambahan yang mengarah ke akun ini",
+        "hint": "Nama tambahan yang mengarah ke akun yang sama. Pasang nama berbeda di tiap aplikasi atau tempat, dan Anda akan melihat lewat nama mana seseorang menemukan Anda.",
+        "notSeparate": "Alias bukan identitas terpisah: semuanya mengarah ke akun yang sama, dengan nomor dan kunci yang sama.",
+        "add": "Tambah alias",
+        "added": "Alias ditambahkan",
+        "removed": "Alias dihapus",
+        "empty": "Belum ada alias",
+        "taken": "Alias ini sudah dipakai",
+        "limit": "Anda sudah mencapai batas {{n}} alias",
+        "count": "{{count}} dari {{limit}}",
+        "remove": "Hapus alias",
+        "removeConfirm": "Hapus alias @{{alias}}? Orang yang memilikinya tidak akan lagi menemukan Anda lewat nama itu. Nama ini tetap dicadangkan untuk Anda selama 30 hari.",
+        "via": "Menemukan Anda lewat @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Ini sudah digunakan.",
@@ -3581,7 +3837,23 @@
         "sysCancelled": "{{actor}} đã hủy hội nghị",
         "sysCancelledYou": "Bạn đã hủy hội nghị"
       },
-      "videoFailed": "Không thể phát video này tại đây. Bạn có thể chia sẻ sang ứng dụng khác."
+      "videoFailed": "Không thể phát video này tại đây. Bạn có thể chia sẻ sang ứng dụng khác.",
+      "alias": {
+        "title": "Bí danh",
+        "rowHint": "Các tên bổ sung dẫn đến tài khoản này",
+        "hint": "Các tên bổ sung dẫn đến cùng một tài khoản. Hãy đặt mỗi tên ở một ứng dụng hoặc nơi khác nhau, bạn sẽ thấy người khác tìm ra bạn qua tên nào.",
+        "notSeparate": "Bí danh không phải là danh tính riêng biệt: chúng dẫn đến cùng một tài khoản, cùng số và cùng khóa.",
+        "add": "Thêm bí danh",
+        "added": "Đã thêm bí danh",
+        "removed": "Đã gỡ bí danh",
+        "empty": "Chưa có bí danh nào",
+        "taken": "Bí danh này đã có người dùng",
+        "limit": "Bạn đã đạt giới hạn {{n}} bí danh",
+        "count": "{{count}} trên {{limit}}",
+        "remove": "Gỡ bí danh",
+        "removeConfirm": "Gỡ bí danh @{{alias}}? Những ai có tên này sẽ không còn tìm thấy bạn qua nó. Tên vẫn được giữ riêng cho bạn trong 30 ngày.",
+        "via": "Đã tìm thấy bạn qua @{{alias}}"
+      }
     },
     "errors": {
       "conflict": "Mục này đã được sử dụng.",
@@ -3791,7 +4063,23 @@
         "sysCancelled": "{{actor}} 取消了会议",
         "sysCancelledYou": "你取消了会议"
       },
-      "videoFailed": "此视频无法在这里播放。你可以将它分享到其他应用。"
+      "videoFailed": "此视频无法在这里播放。你可以将它分享到其他应用。",
+      "alias": {
+        "title": "别名",
+        "rowHint": "通向此账号的额外名称",
+        "hint": "通向同一账号的额外名称。在每个应用或场合放一个不同的别名，就能看出别人是通过哪一个找到你的。",
+        "notSeparate": "别名不是独立的身份：它们通向同一个账号，账号号码和密钥都相同。",
+        "add": "添加别名",
+        "added": "别名已添加",
+        "removed": "别名已移除",
+        "empty": "还没有别名",
+        "taken": "此别名已被占用",
+        "limit": "已达到 {{n}} 个别名的上限",
+        "count": "{{count}} / {{limit}}",
+        "remove": "移除别名",
+        "removeConfirm": "移除别名 @{{alias}}？拥有它的人将无法再通过它找到你。该名称会为你保留 30 天。",
+        "via": "通过 @{{alias}} 找到了你"
+      }
     },
     "errors": {
       "conflict": "已被占用。",
@@ -4001,7 +4289,23 @@
         "sysCancelled": "{{actor}} が会議をキャンセルしました",
         "sysCancelledYou": "会議をキャンセルしました"
       },
-      "videoFailed": "この動画はここでは再生できません。他のアプリに共有できます。"
+      "videoFailed": "この動画はここでは再生できません。他のアプリに共有できます。",
+      "alias": {
+        "title": "エイリアス",
+        "rowHint": "このアカウントにつながる追加の名前",
+        "hint": "同じアカウントにつながる追加の名前です。アプリや場所ごとに別の名前を載せておくと、相手がどの名前であなたを見つけたかがわかります。",
+        "notSeparate": "エイリアスは別々の ID ではありません。同じ番号と同じ鍵を持つ、同じアカウントにつながります。",
+        "add": "エイリアスを追加",
+        "added": "エイリアスを追加しました",
+        "removed": "エイリアスを削除しました",
+        "empty": "エイリアスはまだありません",
+        "taken": "このエイリアスはすでに使用されています",
+        "limit": "エイリアスの上限（{{n}} 個）に達しました",
+        "count": "{{count}} / {{limit}}",
+        "remove": "エイリアスを削除",
+        "removeConfirm": "エイリアス @{{alias}} を削除しますか？この名前を知っている人は、この名前であなたを見つけられなくなります。名前は 30 日間あなた用に確保されます。",
+        "via": "@{{alias}} 経由であなたを見つけました"
+      }
     },
     "errors": {
       "conflict": "すでに使用されています。",
@@ -4211,7 +4515,23 @@
         "sysCancelled": "{{actor}} 님이 회의를 취소했습니다",
         "sysCancelledYou": "회의를 취소했습니다"
       },
-      "videoFailed": "이 동영상은 여기에서 재생할 수 없습니다. 다른 앱으로 공유할 수 있습니다."
+      "videoFailed": "이 동영상은 여기에서 재생할 수 없습니다. 다른 앱으로 공유할 수 있습니다.",
+      "alias": {
+        "title": "별칭",
+        "rowHint": "이 계정으로 연결되는 추가 이름",
+        "hint": "같은 계정으로 연결되는 추가 이름입니다. 앱이나 장소마다 다른 이름을 올려 두면 상대가 어떤 이름으로 나를 찾았는지 알 수 있습니다.",
+        "notSeparate": "별칭은 별개의 신원이 아닙니다. 같은 번호와 같은 키를 가진 같은 계정으로 연결됩니다.",
+        "add": "별칭 추가",
+        "added": "별칭을 추가했습니다",
+        "removed": "별칭을 삭제했습니다",
+        "empty": "아직 별칭이 없습니다",
+        "taken": "이미 사용 중인 별칭입니다",
+        "limit": "별칭 한도({{n}}개)에 도달했습니다",
+        "count": "{{count}} / {{limit}}",
+        "remove": "별칭 삭제",
+        "removeConfirm": "별칭 @{{alias}}을(를) 삭제할까요? 이 이름을 가진 사람은 더 이상 이 이름으로 나를 찾을 수 없습니다. 이름은 30일 동안 내 전용으로 유지됩니다.",
+        "via": "@{{alias}}(으)로 나를 찾았습니다"
+      }
     },
     "errors": {
       "conflict": "이미 사용 중입니다.",

@@ -85,6 +85,9 @@ pub struct Contact {
     /// The label of the account's official badge, verified against the pinned operator keys
     /// (engine/operator.rs); None: not an official account.
     pub official: Option<String>,
+    /// The alias of ours through which this person found us (engine/aliases.rs); None when
+    /// they reached us some other way.
+    pub via_alias: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +141,8 @@ pub struct Conversation {
     /// Direct chats: the peer's verified official badge label (engine/operator.rs). None for
     /// groups.
     pub official: Option<String>,
+    /// Direct chats: the alias of ours through which the peer found us (engine/aliases.rs).
+    pub via_alias: Option<String>,
     /// Direct chats whose peer is a bot (engine/bots.rs): not end-to-end encrypted, text only.
     pub bot: Option<BotInfo>,
 }
@@ -671,6 +676,8 @@ pub struct FoundAccount {
     pub is_me: bool,
     /// The verified official badge label of the account (engine/operator.rs).
     pub official: Option<String>,
+    /// The name looked up is an alias of the account (`username` is then that alias).
+    pub via_alias: Option<String>,
 }
 
 /// A notice from the operator of the server, verified against the pinned operator keys

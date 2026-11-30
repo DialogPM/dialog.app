@@ -341,6 +341,8 @@ class _ContactInfo extends ConsumerWidget {
     final name = contact?.displayName ?? conv.title;
     final muted = conv.isMuted();
     final official = ref.watch(storeProvider.select((s) => conversationOfficial(conv, s.contacts)));
+    // The alias of ours this person found us through (null: any other way).
+    final viaAlias = conv.viaAlias ?? contact?.viaAlias;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _Hero(
         avatar: Avatar(name: conv.title, path: contact?.avatarPath ?? conv.avatarPath, seed: conv.id, size: 112),
@@ -368,6 +370,16 @@ class _ContactInfo extends ConsumerWidget {
               ]),
             ),
           if (contact?.profileName != null && contact?.localName != null) Text('~${contact!.profileName}', style: ts(12.5, color: t.muted)),
+          if (viaAlias != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                context.t('mobile.alias.via', args: {'alias': viaAlias}),
+                key: const ValueKey('via-alias'),
+                textAlign: TextAlign.center,
+                style: ts(12.5, color: t.muted),
+              ),
+            ),
           if (official != null)
             Padding(
               padding: const EdgeInsets.only(top: 12),

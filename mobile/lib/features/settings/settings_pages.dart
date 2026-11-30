@@ -41,6 +41,7 @@ import '../../widgets/ui.dart';
 import '../chats/contact_picker.dart';
 import '../chats/new_group_page.dart';
 import '../devices/link_device.dart';
+import 'aliases_page.dart';
 import 'username_link.dart';
 import 'voice_mask_card.dart';
 
@@ -350,6 +351,13 @@ class _AccountSection extends ConsumerWidget {
           ),
         if (username != null)
           ListRow(icon: 'qr', title: context.t('settings.username.linkTitle'), sub: context.t('settings.username.linkShow'), onTap: () => showUsernameLink(context)),
+        // Extra names that lead to this account (aliases_page.dart).
+        ListRow(
+          icon: 'user',
+          title: context.t('mobile.alias.title'),
+          sub: context.t('mobile.alias.rowHint'),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AliasesPage())),
+        ),
         ListRow(icon: 'key', title: context.t('settings.account.changePassword'), sub: context.t('settings.account.changePasswordHint'), onTap: () => _changePassword(context)),
         ListRow(icon: 'eye', title: context.t('settings.account.recovery'), sub: context.t('settings.account.recoveryHint'), onTap: () => _revealMnemonic(context)),
         ListRow(icon: 'qr', title: context.t('qr.myCode'), sub: context.t('settings.account.qrHint'), onTap: () => openQr()),

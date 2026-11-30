@@ -748,6 +748,18 @@ class Backend {
     return v is Map ? UsernameLink.fromJson(Json.from(v)) : null;
   }
 
+  /// Our aliases (extra @names that lead to this account) and the server's limit.
+  Future<AliasList> listAliases() async => AliasList.fromJson(await _obj('list_aliases'));
+
+  /// Adds an alias. Errors: "invalid_input", "conflict" (taken), "alias_limit".
+  Future<AliasList> addAlias(String alias) async => AliasList.fromJson(await _obj('add_alias', {'alias': alias}));
+
+  /// Removes an alias; the name stays reserved for this account for 30 days.
+  Future<AliasList> removeAlias(String alias) async => AliasList.fromJson(await _obj('remove_alias', {'alias': alias}));
+
+  /// The shareable link / QR payload that leads to this account through [alias].
+  Future<UsernameLink> getAliasLink(String alias) async => UsernameLink.fromJson(await _obj('get_alias_link', {'alias': alias}));
+
   /// The account a username link leads to (without adding it).
   Future<FoundAccount> resolveUsernameLink(String link) async =>
       FoundAccount.fromJson(await _obj('resolve_username_link', {'link': link}));

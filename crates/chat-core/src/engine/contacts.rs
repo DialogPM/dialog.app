@@ -74,19 +74,19 @@ impl Inner {
     }
 
     pub fn contact_model(&self, account_id: &str) -> Result<Contact> {
-        type Row = (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, bool, bool, Option<String>);
+        type Row = (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, bool, bool, Option<String>, Option<String>);
         let row: Option<Row> = self
             .db
             .borrow()
             .conn
             .query_row(
-                "SELECT number, profile_name, about, avatar_path, local_name, phone, blocked, verified, official FROM contacts WHERE account_id = ?1",
+                "SELECT number, profile_name, about, avatar_path, local_name, phone, blocked, verified, official, via_alias FROM contacts WHERE account_id = ?1",
                 [account_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
             )
             .optional()?;
-        let (number, profile_name, about, avatar_path, local_name, phone, blocked, verified, official) =
-            row.unwrap_or((String::new(), None, None, None, None, None, false, false, None));
+        let (number, profile_name, about, avatar_path, local_name, phone, blocked, verified, official, via_alias) =
+            row.unwrap_or((String::new(), None, None, None, None, None, false, false, None, None));
         let profile_name = profile_name.filter(|n| !n.trim().is_empty());
         let local_name = local_name.filter(|n| !n.trim().is_empty());
         let display_name = local_name
@@ -105,6 +105,7 @@ impl Inner {
             blocked,
             verified,
             official,
+            via_alias,
         })
     }
 
@@ -213,6 +214,10 @@ impl Inner {
             Err(e) => return Err(e),
         };
         let is_me = entry.account_id == s.account.account_id;
+        if !is_me {
+            // What our first messages to them will say about how we got here (engine/aliases.rs).
+            self.note_found_via(&entry.account_id, entry.via_alias.as_deref())?;
+        }
         let official = self.entry_badge(&entry);
         if is_me {
             self.set_own_badge(official.clone())?;
@@ -232,6 +237,7 @@ impl Inner {
             account_id: entry.account_id,
             number: entry.number,
             username: entry.username,
+            via_alias: entry.via_alias,
         }))
     }
 

@@ -13,6 +13,9 @@ List<T> _list<T>(Object? v, T Function(Json) f) =>
 List<String> _strings(Object? v) => v is List ? v.map((e) => e.toString()).toList() : <String>[];
 Json? _map(Object? v) => v is Map ? Json.from(v) : null;
 
+/// An alias name (`via_alias`): only a non-empty string counts; an older core leaves it out.
+String? _alias(Object? v) => v is String && v.trim().isNotEmpty ? v.trim() : null;
+
 /// The operator's badge label (`official`): only a non-empty string counts. The core sends it
 /// only after checking the operator's signature; an older core leaves the field out.
 String? _official(Object? v) {
@@ -168,6 +171,10 @@ class Contact {
   /// the core), null otherwise. Not the same as [verified] (safety number compared by the user).
   final String? official;
 
+  /// The alias of ours through which this person found us (without "@"); null when they
+  /// reached us any other way.
+  final String? viaAlias;
+
   const Contact({
     required this.accountId,
     required this.number,
@@ -180,6 +187,7 @@ class Contact {
     required this.blocked,
     required this.verified,
     this.official,
+    this.viaAlias,
   });
 
   factory Contact.fromJson(Json j) => Contact(
@@ -194,6 +202,7 @@ class Contact {
         blocked: _bool(j['blocked']),
         verified: _bool(j['verified']),
         official: _official(j['official']),
+        viaAlias: _alias(j['via_alias']),
       );
 }
 
@@ -293,6 +302,10 @@ class Conversation {
   /// Direct chats whose peer is a bot (not end-to-end encrypted, text only); null otherwise.
   final BotInfo? bot;
 
+  /// Direct chats: the alias of ours through which the peer found us (without "@"); null when
+  /// they reached us any other way, and for groups.
+  final String? viaAlias;
+
   const Conversation({
     required this.id,
     required this.kind,
@@ -318,6 +331,7 @@ class Conversation {
     this.peerIsContact = false,
     this.official,
     this.bot,
+    this.viaAlias,
   });
 
   bool get isGroup => kind == 'group';
@@ -361,6 +375,7 @@ class Conversation {
         // A group never carries a badge, whatever the payload says.
         official: _str(j['kind']) == 'group' ? null : _official(j['official']),
         bot: _map(j['bot']) == null ? null : BotInfo.fromJson(_map(j['bot'])!),
+        viaAlias: _str(j['kind']) == 'group' ? null : _alias(j['via_alias']),
       );
 }
 
@@ -1279,6 +1294,9 @@ class FoundAccount {
   /// Official badge label (checked by the core), null otherwise.
   final String? official;
 
+  /// The looked-up name was an alias of the account ([username] is then that alias).
+  final String? viaAlias;
+
   const FoundAccount({
     required this.accountId,
     required this.number,
@@ -1287,6 +1305,7 @@ class FoundAccount {
     this.avatarPath,
     required this.isMe,
     this.official,
+    this.viaAlias,
   });
 
   factory FoundAccount.fromJson(Json j) => FoundAccount(
@@ -1297,6 +1316,37 @@ class FoundAccount {
         avatarPath: _str(j['avatar_path']),
         isMe: _bool(j['is_me']),
         official: _official(j['official']),
+        viaAlias: _alias(j['via_alias']),
+      );
+}
+
+/// One of our aliases: an extra @name that leads to this same account.
+class AliasEntry {
+  /// Lower case, without "@".
+  final String alias;
+  final int createdAt;
+
+  const AliasEntry({required this.alias, this.createdAt = 0});
+
+  factory AliasEntry.fromJson(Json j) => AliasEntry(alias: _str(j['alias']) ?? '', createdAt: _int(j['created_at']));
+}
+
+/// Our aliases and how many the server allows ([limit] null = any number).
+class AliasList {
+  final List<AliasEntry> aliases;
+  final int? limit;
+
+  const AliasList({this.aliases = const [], this.limit});
+
+  /// No more aliases can be added.
+  bool get full => limit != null && aliases.length >= limit!;
+
+  factory AliasList.fromJson(Json j) => AliasList(
+        aliases: [
+          for (final a in (j['aliases'] is List ? j['aliases'] as List : const []))
+            if (a is Map && (_str(a['alias']) ?? '').isNotEmpty) AliasEntry.fromJson(Json.from(a)),
+        ],
+        limit: _intOrNull(j['limit']),
       );
 }
 

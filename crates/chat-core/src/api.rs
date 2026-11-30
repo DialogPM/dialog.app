@@ -276,6 +276,9 @@ pub struct DirectoryEntryDto {
     pub identity_key: String,
     #[serde(default)]
     pub username: Option<String>,
+    /// The name looked up is an alias of the account (engine/aliases.rs): this one.
+    #[serde(default)]
+    pub via_alias: Option<String>,
     /// The badge of an official account (engine/operator.rs), as the server claims it.
     #[serde(default)]
     pub badge: Option<crate::engine::operator::BadgeDto>,

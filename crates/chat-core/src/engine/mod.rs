@@ -46,6 +46,7 @@ mod send;
 mod vault;
 mod view_once;
 mod profile_key;
+pub mod aliases;
 pub mod username_link;
 
 use std::cell::{Cell, RefCell};
@@ -246,6 +247,8 @@ pub struct Inner {
     /// Added to the time given to libsignal for its sessions. Zero, except in tests of what
     /// happens to a session after weeks (see `insecure_advance_session_clock`).
     pub(crate) session_clock_ahead: Cell<std::time::Duration>,
+    /// When the own aliases were last asked of the server because of a claim (engine/aliases.rs).
+    pub(crate) aliases_refreshed_at: Cell<i64>,
     /// A push said messages are waiting: reconnect now, or check that the socket still lives.
     pub net_wake: Rc<Notify>,
     /// Mobile app in the background (engine/net.rs): the socket closes at this deadline and opens
@@ -320,6 +323,7 @@ impl Inner {
             link_floor: RefCell::new(None),
             vault_healed: RefCell::new(HashMap::new()),
             session_clock_ahead: Cell::new(std::time::Duration::ZERO),
+            aliases_refreshed_at: Cell::new(0),
             net_wake: Rc::new(Notify::new()),
             bg_deadline: Cell::new(None),
             away_since: Cell::new(None),

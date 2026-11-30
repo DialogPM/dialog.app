@@ -106,6 +106,10 @@ pub struct DataMessage {
     /// Sender's profile key (base64), so recipients can decrypt the sender's profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_key: Option<String>,
+    /// The alias of the recipient through which the sender found them (engine/aliases.rs);
+    /// only while the recipient has not answered yet, and only in direct chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_alias: Option<String>,
     /// Sender's latest verified key transparency tree head (gossip, engine/keytrans.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kt: Option<crate::keytrans::TreeHead>,

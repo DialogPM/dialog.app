@@ -448,6 +448,9 @@ impl Inner {
         outgoing: bool,
     ) -> Result<()> {
         let conv_id = self.ensure_direct_conversation(peer, outgoing).await?;
+        if !outgoing && sender != self.me()? {
+            self.on_direct_message_from(sender, dm.via_alias.as_deref()).await;
+        }
         self.apply_data(&conv_id, sender, device, dm, outgoing)
     }
 

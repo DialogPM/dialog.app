@@ -41,10 +41,10 @@ const PADDED_LEN: usize = 32;
 const LINK_PREFIX: &str = "chatapp://u";
 
 #[derive(Serialize, Deserialize, Clone)]
-struct StoredLink {
-    handle: String,
-    key: String,
-    username: String,
+pub(super) struct StoredLink {
+    pub(super) handle: String,
+    pub(super) key: String,
+    pub(super) username: String,
 }
 
 /// The account's username link (None when no username is set).
@@ -68,7 +68,7 @@ fn b64url() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
 }
 
-fn encrypt_username(key: &[u8; 32], username: &str) -> Result<Vec<u8>> {
+pub(super) fn encrypt_username(key: &[u8; 32], username: &str) -> Result<Vec<u8>> {
     if username.len() > PADDED_LEN {
         return Err(CoreError::invalid("username too long"));
     }
@@ -87,7 +87,7 @@ fn decrypt_username(key: &[u8; 32], blob: &[u8]) -> Result<String> {
     Ok(name.to_string())
 }
 
-fn format_link(server_url: &str, key: &[u8; 32], handle: &str) -> Result<String> {
+pub(super) fn format_link(server_url: &str, key: &[u8; 32], handle: &str) -> Result<String> {
     let uuid = uuid::Uuid::parse_str(handle).map_err(|_| CoreError::internal("bad link handle"))?;
     let mut raw = Vec::with_capacity(48);
     raw.extend_from_slice(key);

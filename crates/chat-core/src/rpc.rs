@@ -12,6 +12,7 @@ use crate::engine::{ConnState, Core, DndState, Inner};
 use crate::engine::invites::{InvitePreview, JoinRequest, JoinResult, SetInviteRequest};
 use crate::engine::security::{LoginRequestInfo, NewDeviceAlert};
 use crate::engine::keytrans::{KtContactStatus, KtOverview};
+use crate::engine::aliases::AliasList;
 use crate::engine::username_link::UsernameLink;
 use crate::error::{CoreError, Result};
 use crate::model::*;
@@ -196,6 +197,10 @@ pub struct VerifiedReq {
 #[derive(Deserialize)]
 pub struct PathReq {
     path: String,
+}
+#[derive(Deserialize)]
+pub struct AliasReq {
+    alias: String,
 }
 #[derive(Deserialize)]
 pub struct LinkReq {
@@ -484,6 +489,10 @@ rpc_table! {
     get_username_link() -> Option<UsernameLink> => |i| i.get_username_link().await;
     reset_username_link() -> Option<UsernameLink> => |i| i.reset_username_link().await;
     resolve_username_link(req: LinkReq) -> FoundAccount => |i| i.resolve_username_link(&req.link).await;
+    list_aliases() -> AliasList => |i| i.list_aliases().await;
+    add_alias(req: AliasReq) -> AliasList => |i| i.add_alias(&req.alias).await;
+    remove_alias(req: AliasReq) -> AliasList => |i| i.remove_alias(&req.alias).await;
+    get_alias_link(req: AliasReq) -> UsernameLink => |i| i.alias_link(&req.alias).await;
     get_safety_number(req: AccountIdReq) -> SafetyNumber => |i| i.safety_number(&req.account_id).await;
     set_verified(req: VerifiedReq) -> Contact => |i| i.set_verified(&req.account_id, req.verified);
     watch_presence(req: AccountIdsReq) -> () => |i| { i.watch_presence(req.account_ids); Ok(()) };
