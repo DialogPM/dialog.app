@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../bots/bot_widgets.dart';
+import '../prompts/prompt_card.dart';
 import '../../app/globals.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
@@ -359,7 +360,12 @@ class MessageRow extends ConsumerWidget {
           child: ContactCards(contacts: m.contacts, fg: c.fg, meta: c.meta, link: c.link),
         ));
       }
-      if (m.text?.isNotEmpty ?? false) {
+      if (m.prompt != null) {
+        children.add(ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 230),
+          child: PromptCard(message: m, fg: c.fg, meta: c.meta, enabled: !selecting),
+        ));
+      } else if (m.text?.isNotEmpty ?? false) {
         children.add(Padding(
           padding: innerPad.add(EdgeInsets.only(top: media ? 7 : 0)),
           child: _RichText(

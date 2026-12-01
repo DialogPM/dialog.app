@@ -27,6 +27,7 @@ import '../../widgets/ui.dart';
 import '../chats/chat_actions.dart';
 import '../chats/chat_list.dart';
 import '../info/info_page.dart';
+import '../sessions/sessions.dart';
 import 'composer.dart';
 import 'message_dialogs.dart';
 import 'message_list.dart';
@@ -179,7 +180,14 @@ class _ChatHeader extends ConsumerWidget {
 
   List<SheetAction> _actions(BuildContext context, bool blocked) {
     final muted = conv.isMuted();
+    // With sessions on, the header follows the design (title + new session): the call buttons
+    // move into this menu.
+    final calls = conv.sessionsEnabled && !conv.isGroup && conv.peerAccountId != null && !blocked && conv.bot == null;
     return [
+      if (calls) ...[
+        SheetAction(label: context.t('call.startVideo'), icon: 'video', onTap: () => unawaited(startCall(conv.id, video: true))),
+        SheetAction(label: context.t('call.start'), icon: 'phone', onTap: () => unawaited(startCall(conv.id))),
+      ],
       SheetAction(label: context.t('chat.searchIn'), icon: 'search', onTap: onSearch),
       SheetAction(label: context.t(conv.isGroup ? 'group.info' : 'contact.info'), icon: 'info', onTap: () => openInfo(conv.id)),
       SheetAction(
@@ -194,6 +202,7 @@ class _ChatHeader extends ConsumerWidget {
         onTap: () => store.set((d) => d.copyWith(selection: Selection(conv.id, const []))),
       ),
       SheetAction(label: context.t(muted ? 'chat.unmute' : 'chat.muteAction'), icon: muted ? 'bell' : 'mute', onTap: () => toggleMute(context, conv)),
+      sessionsToggleAction(context, conv),
       SheetAction(
         label: context.t('disappearing.title'),
         icon: 'clock',
@@ -245,6 +254,13 @@ class _ChatHeader extends ConsumerWidget {
     final verified = ref.watch(storeProvider.select((s) => conv.peerAccountId == null ? false : (s.contacts[conv.peerAccountId]?.verified ?? false)));
     final official = ref.watch(storeProvider.select((s) => conversationOfficial(conv, s.contacts)));
     final blocked = ref.watch(storeProvider.select((s) => conv.peerAccountId != null ? (s.contacts[conv.peerAccountId]?.blocked ?? conv.blocked) : conv.blocked));
+    if (conv.sessionsEnabled && conv.canHaveSessions) {
+      return SessionChatHeader(
+        conv: conv,
+        onInfo: () => openInfo(conv.id),
+        onMore: () => showActionSheet(context, actions: _actions(context, blocked)),
+      );
+    }
     return Container(
       height: 66,
       padding: const EdgeInsets.only(left: 6, right: 12),

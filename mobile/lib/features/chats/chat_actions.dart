@@ -335,6 +335,15 @@ Future<void> exportChat(BuildContext context, Conversation conv) async {
 }
 
 /// Actions of the chat list long-press sheet.
+/// "Turn on sessions" / "Turn off sessions" (features/sessions): only for direct chats with an
+/// ordinary account (hidden for groups and Bot API bots).
+SheetAction sessionsToggleAction(BuildContext context, Conversation conv) => SheetAction(
+      label: context.t(conv.sessionsEnabled ? 'sessions.disable' : 'sessions.enable'),
+      icon: 'panel',
+      hidden: !conv.canHaveSessions,
+      onTap: () => setSessionsEnabled(conv.id, !conv.sessionsEnabled),
+    );
+
 List<SheetAction> listActions(BuildContext context, Conversation conv) {
   final muted = conv.isMuted();
   return [
@@ -354,6 +363,7 @@ List<SheetAction> listActions(BuildContext context, Conversation conv) {
       icon: muted ? 'bell' : 'mute',
       onTap: () => toggleMute(context, conv),
     ),
+    sessionsToggleAction(context, conv),
     SheetAction(
       label: context.t('chat.markRead'),
       icon: 'check',

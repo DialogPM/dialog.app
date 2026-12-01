@@ -966,6 +966,9 @@ impl Inner {
                         assistant: super::assistant::normalize_label(m.assistant.as_deref()),
                         wants_human: false,
                         assistant_meta: None,
+                        // Sessions are not in the vault: a restored message belongs to none
+                        // (with sessions on, to the legacy session).
+                        session_id: None,
                     })?;
                     let db = self.db.borrow();
                     db.conn.execute(

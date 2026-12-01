@@ -158,9 +158,9 @@ impl Inner {
                     self.apply_receipts(&env.source_account, kind, &ids, env.timestamp)?;
                 }
             }
-            Content::Typing { typing, group_id } => {
+            Content::Typing { typing, group_id, status } => {
                 if !from_me {
-                    self.handle_typing(&env.source_account, typing, group_id)?;
+                    self.handle_typing(&env.source_account, typing, group_id, status)?;
                 }
             }
             Content::Sync(sync) => {
@@ -198,7 +198,11 @@ impl Inner {
                     });
                 }
             }
-            Content::ConversationWiped { before, peer } => {
+            Content::ConversationWiped { session: Some(_), .. } => {
+                // The sender started a new session: meant for apps from before sessions, which
+                // clear the chat. Here the conversation goes on as it is.
+            }
+            Content::ConversationWiped { before, peer, session: None } => {
                 if !from_me {
                     self.apply_conversation_wiped(&env.source_account, before)?;
                 } else if let Some(peer) = peer.filter(|p| crate::util::is_id(p)) {
@@ -319,7 +323,7 @@ impl Inner {
         Ok(())
     }
 
-    fn handle_typing(&self, sender: &str, typing: bool, group_id: Option<String>) -> Result<()> {
+    fn handle_typing(&self, sender: &str, typing: bool, group_id: Option<String>, status: Option<String>) -> Result<()> {
         if group_id.as_deref().is_some_and(|g| !self.is_attested_member(g, sender)) {
             return Ok(());
         }
@@ -336,6 +340,8 @@ impl Inner {
                     account_id: sender.to_string(),
                     sender_name,
                     typing,
+                    // An agent's status: direct chats only, while typing.
+                    status: status.filter(|_| typing && group_id.is_none()).map(|s| super::agent_control::clean_status(&s)),
                 },
             );
         }
@@ -377,6 +383,7 @@ impl Inner {
                 for c in touched {
                     self.recount_unread(&c)?;
                     self.emit_conversation(&c);
+                    self.on_sessions_counts_changed(&c);
                 }
                 Ok(())
             }
@@ -391,6 +398,7 @@ impl Inner {
             }
             SyncMessage::ViewOnceOpened { sender, id } => self.apply_view_once_opened_sync(&sender, &id),
             SyncMessage::ProfileKey { key } => self.apply_profile_key_sync(&key).await,
+            SyncMessage::Sessions { peer, state } => self.apply_sessions_sync(&peer, state),
         }
     }
 
@@ -484,7 +492,7 @@ impl Inner {
         }
         if let Some(edit) = &dm.edit {
             if let Some((author, sent_at)) = self.message_author(&edit.target_id, conv_id)? {
-                if author == sender && dm.sent_at.saturating_sub(sent_at) <= EDIT_WINDOW_MS {
+                if author == sender && dm.sent_at.saturating_sub(sent_at) <= EDIT_WINDOW_MS && self.prompt_of(&edit.target_id).is_none() {
                     let mentions = super::messages::sanitize_mentions(Some(&edit.body), &edit.mentions);
                     let mentions_json = (!mentions.is_empty()).then(|| serde_json::to_string(&mentions)).transpose()?;
                     // Keeps the previous text; past MAX_EDITS edits the message stays as is.
@@ -509,6 +517,25 @@ impl Inner {
                 }
             }
             return Ok(());
+        }
+        // Structured requests (engine/prompts.rs): an answer or a withdrawal changes the
+        // request's message and is not a message itself.
+        if let Some(answer) = &dm.prompt_answer {
+            return self.apply_prompt_answer(conv_id, sender, answer, dm.sent_at);
+        }
+        if let Some(target) = &dm.prompt_cancel {
+            return self.apply_prompt_cancel(conv_id, sender, target, dm.sent_at);
+        }
+        // Sessions (engine/sessions.rs): a title proposed for a session; not a message.
+        if let Some(t) = &dm.session_title {
+            return self.apply_session_title(conv_id, t, outgoing);
+        }
+        // Controlling an agent (engine/agent_control.rs): not messages either.
+        if let Some(stop) = &dm.stop {
+            return self.apply_stop(conv_id, sender, stop, outgoing);
+        }
+        if let Some(commands) = &dm.commands {
+            return self.apply_agent_commands(conv_id, commands, outgoing);
         }
         if dm.timer_update {
             if self.conversation_row(conv_id)?.group_id.is_some() {
@@ -573,6 +600,10 @@ impl Inner {
             .map(|(i, _)| format!("{}-{i}", dm.id))
             .collect();
         let id = dm.id.clone();
+        if self.message_row(&id)?.is_some() {
+            return Ok(()); // already here (the insert below would ignore it)
+        }
+        let session_id = self.session_for_received(conv_id, dm.session.as_ref(), outgoing, &id)?;
         let inserted = self.insert_message(NewMessage {
             id: dm.id.clone(),
             conversation_id: conv_id.to_string(),
@@ -610,9 +641,13 @@ impl Inner {
             assistant: super::assistant::normalize_label(dm.assistant.as_deref()),
             wants_human: dm.wants_human,
             assistant_meta: None,
+            session_id,
         })?;
         if !inserted {
             return Ok(());
+        }
+        if let Some(prompt) = &dm.prompt {
+            self.store_prompt(&id, prompt)?;
         }
         if dm.view_once {
             self.mark_view_once(&id)?;
@@ -750,7 +785,7 @@ fn sanitize_contacts(contacts: &[SharedContact]) -> Vec<SharedContact> {
 /// and edits up to `MAX_TEXT` characters, at most `MAX_ATTACHMENTS` attachments, a reaction
 /// is one emoji, a location has valid coordinates and short labels. Returns false when the
 /// message must be dropped.
-fn limit_incoming(dm: &mut DataMessage) -> bool {
+pub(super) fn limit_incoming(dm: &mut DataMessage) -> bool {
     use super::messages::{MAX_ATTACHMENTS, MAX_TEXT};
     use crate::sanitize::{clean_display_text, is_single_emoji, truncate_chars};
     if let Some(body) = dm.body.as_mut() {
@@ -765,6 +800,24 @@ fn limit_incoming(dm: &mut DataMessage) -> bool {
     if dm.reaction.as_ref().and_then(|r| r.emoji.as_deref()).is_some_and(|e| !is_single_emoji(e)) {
         return false;
     }
+    // Structured requests (engine/prompts.rs): direct chats only, alone in their message; a
+    // request that does not hold is dropped and its text stays an ordinary message.
+    let plain = dm.group_id.is_none() && dm.attachments.is_empty() && !dm.view_once && dm.location.is_none() && dm.contacts.is_empty();
+    dm.prompt = dm.prompt.as_ref().filter(|_| plain).and_then(super::prompts::sanitize);
+    if let Some(p) = &dm.prompt {
+        if dm.body.as_deref().is_none_or(|b| b.trim().is_empty()) {
+            dm.body = Some(super::prompts::fallback_body(p));
+        }
+    }
+    if dm.prompt_answer.as_ref().is_some_and(|a| !crate::util::is_id(&a.target_id) || a.options.len() > super::prompts::MAX_OPTIONS)
+        || dm.prompt_cancel.as_deref().is_some_and(|t| !crate::util::is_id(t))
+    {
+        return false;
+    }
+    if !super::sessions::limit_session_fields(dm) {
+        return false;
+    }
+    super::agent_control::limit_control_fields(dm);
     dm.attachments.truncate(MAX_ATTACHMENTS);
     dm.expire_timer = dm.expire_timer.clamp(0, 10 * 365 * 24 * 3600);
     if let Some(loc) = dm.location.as_mut() {

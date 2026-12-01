@@ -52,10 +52,10 @@ impl Inner {
             if *peer == self.me()? {
                 return self.delete_conversation(conv_id);
             }
-            self.enqueue(&Job::Account { account_id: peer.clone(), content: Content::ConversationWiped { before, peer: None } })?;
+            self.enqueue(&Job::Account { account_id: peer.clone(), content: Content::ConversationWiped { before, peer: None, session: None } })?;
             // And on our own other devices, whichever device deleted it.
             let me = self.me()?;
-            self.enqueue(&Job::Account { account_id: me, content: Content::ConversationWiped { before, peer: Some(peer.clone()) } })?;
+            self.enqueue(&Job::Account { account_id: me, content: Content::ConversationWiped { before, peer: Some(peer.clone()), session: None } })?;
         } else {
             return Err(CoreError::invalid("conversation has no target"));
         }

@@ -162,6 +162,7 @@ async fn message_labels_are_stored() {
             assistant: None,
             wants_human: false,
             assistant_meta: None,
+            session_id: None,
         };
         let meta = crate::model::AssistantMeta { tools: vec!["ask_for_help".into()], sources: vec!["Prices".into()] };
         i.insert_message(crate::engine::messages::NewMessage { assistant: Some("reply".into()), assistant_meta: Some(meta.clone()), ..base("m1", true) })?;

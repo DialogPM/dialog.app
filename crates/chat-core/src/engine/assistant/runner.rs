@@ -413,6 +413,10 @@ impl Inner {
         self.check_can_send(&conv)?;
         let id = new_id();
         let now = now_ms();
+        let session_id = self.session_for_send(&conv.id, None)?;
+        if let Some(s) = &session_id {
+            self.announce_session_start(&conv.id, s, now)?;
+        }
         self.insert_message(NewMessage {
             id: id.clone(),
             conversation_id: conv.id.clone(),
@@ -435,6 +439,7 @@ impl Inner {
             assistant: Some(label.to_string()),
             wants_human: false,
             assistant_meta: meta,
+            session_id,
         })?;
         self.enqueue(&Job::Message { message_id: id.clone() })?;
         self.emit_message(&id, false);

@@ -155,6 +155,23 @@ class _ComposerState extends ConsumerState<Composer> {
     if (!editing) unawaited(backend.setDraft(id, null).catchError((_) {}));
   }
 
+  /// The agent's "/" commands matching what is typed: "/" at the very start, up to the first
+  /// space (direct chats whose peer announced commands; a Bot API bot has its own footer).
+  List<BotCommand> _commandMatches() {
+    final conv = widget.conv;
+    if (conv.isGroup || conv.bot != null || conv.commands.isEmpty || _editingId != null) return const [];
+    final m = RegExp(r'^/([a-z0-9_]*)$', caseSensitive: false).firstMatch(_text.text);
+    if (m == null) return const [];
+    final q = m.group(1)!.toLowerCase();
+    return conv.commands.where((c) => c.command.startsWith(q)).toList();
+  }
+
+  /// Choosing a command sends it as text ("/stop").
+  void _sendCommand(BotCommand c) {
+    _text.text = '/${c.command}';
+    _send();
+  }
+
   /// Members that can be mentioned (groups only).
   List<(MentionPick, String?)> _candidates() {
     final group = appData.groups[id];
@@ -265,6 +282,10 @@ class _ComposerState extends ConsumerState<Composer> {
   Widget build(BuildContext context) {
     final t = context.tk;
     final comp = ref.watch(storeProvider.select((s) => s.composing[id]));
+    final sessionEmpty = ref.watch(storeProvider.select((s) {
+      final cm = s.convMessages[id];
+      return widget.conv.sessionsEnabled && cm != null && cm.loaded && cm.sessionId != null && cm.ids.isEmpty && !cm.hasMore;
+    }));
     final editing = comp?.editing;
     final replyTo = comp?.replyTo;
     // Entering / leaving edit mode swaps the input text.
@@ -295,6 +316,7 @@ class _ComposerState extends ConsumerState<Composer> {
     final lang = context.lang;
     final (query, suggestions) = _suggestions();
     final active = suggestions.isEmpty ? 0 : _active.clamp(0, suggestions.length - 1);
+    final commands = _commandMatches();
 
     return Container(
       decoration: BoxDecoration(color: t.pane, border: Border(top: BorderSide(color: t.line))),
@@ -325,6 +347,28 @@ class _ComposerState extends ConsumerState<Composer> {
                     ),
                 ],
               ),
+            ),
+          ),
+        if (commands.isNotEmpty)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: ListView(
+              key: const ValueKey('agent-commands'),
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              children: [
+                for (final c in commands)
+                  Tap(
+                    key: ValueKey('agent-command-${c.command}'),
+                    onTap: () => _sendCommand(c),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+                      Text('/${c.command}', style: ts(13.5, weight: 600, color: t.accentText, mono: true)),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(c.description, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(13, color: t.muted))),
+                    ]),
+                  ),
+              ],
             ),
           ),
         if (editing != null || replyTo != null)
@@ -416,7 +460,10 @@ class _ComposerState extends ConsumerState<Composer> {
                               isDense: true,
                               border: InputBorder.none,
                               // Disappearing messages on: say so where the user types.
-                              hintText: widget.conv.disappearingSeconds > 0
+                              // An empty session: its first message becomes its title.
+                              hintText: sessionEmpty
+                                  ? context.t('sessions.firstPlaceholder')
+                                  : widget.conv.disappearingSeconds > 0
                                   ? context.t('composer.placeholderTimed', args: {'duration': disappearingLabel(widget.conv.disappearingSeconds, context.lang)})
                                   : context.t('composer.placeholder'),
                               hintStyle: ts(15, color: t.ink.withValues(alpha: .5), height: 22 / 15),

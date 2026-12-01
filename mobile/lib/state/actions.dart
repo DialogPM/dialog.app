@@ -190,10 +190,14 @@ Future<Conversation?> openDirectConversation(String accountId) async {
 }
 
 Future<void> loadMessages(String conversationId) async {
+  // With sessions on, only the current session's messages are listed.
+  final session = appData.conversations[conversationId]?.openSession;
   store.setConvLoading(conversationId, true);
   try {
-    final page = await backend.getMessages(conversationId, limit: _page);
-    store.addMessagePage(conversationId, page, page.length >= _page, reset: true);
+    final page = await backend.getMessages(conversationId, limit: _page, sessionId: session?.id);
+    // Another session was opened meanwhile: its own load fills the list.
+    if (appData.conversations[conversationId]?.openSession?.id != session?.id) return;
+    store.addMessagePage(conversationId, page, page.length >= _page, reset: true, session: session);
   } catch (e) {
     store.setConvLoading(conversationId, false);
     notifyError(e);
@@ -208,7 +212,9 @@ Future<int> loadOlder(String conversationId) async {
   final oldest = cm.ids.isEmpty ? null : s.messages[cm.ids.first]?.receivedAt;
   store.setConvLoading(conversationId, true);
   try {
-    final page = await backend.getMessages(conversationId, before: oldest, limit: _page);
+    final page = await backend.getMessages(conversationId, before: oldest, limit: _page, sessionId: cm.sessionId);
+    // The list switched to another session meanwhile: this page is not part of it.
+    if (appData.convMessages[conversationId]?.sessionId != cm.sessionId) return 0;
     store.addMessagePage(conversationId, page, page.length >= _page);
     return page.length;
   } catch (e) {
@@ -216,6 +222,78 @@ Future<int> loadOlder(String conversationId) async {
     notifyError(e);
     return 0;
   }
+}
+
+/// Stores a conversation from the core. When the session it shows changed (sessions turned on
+/// or off, another session opened, here or on another device), its message list is loaded again:
+/// at once when it is on screen, otherwise when it is opened next.
+void applyConversation(Conversation c) {
+  store.upsertConversation(c);
+  final cm = appData.convMessages[c.id];
+  if (cm == null || cm.sessionId == c.openSession?.id) return;
+  if (appData.activeId == c.id) {
+    unawaited(loadMessages(c.id));
+  } else {
+    store.dropConvMessages(c.id);
+  }
+}
+
+/// [m] belongs to what its conversation shows (always true with sessions off).
+bool messageOnScreen(Message m) {
+  final session = appData.conversations[m.conversationId]?.openSession;
+  return session == null || m.sessionId == session.id || (session.legacy && m.sessionId == null);
+}
+
+// ---------------------------------------------------------------------------
+// sessions (features/sessions)
+// ---------------------------------------------------------------------------
+
+Future<Conversation?> setSessionsEnabled(String conversationId, bool enabled) async {
+  final c = await attempt(() => backend.sessionsSetEnabled(conversationId, enabled));
+  if (c != null) applyConversation(c);
+  return c;
+}
+
+/// Starts a new (empty) session; the screen empties.
+Future<Conversation?> newSession(String conversationId) async {
+  final c = await attempt(() => backend.sessionNew(conversationId));
+  if (c != null) applyConversation(c);
+  return c;
+}
+
+/// Shows another session; opening it marks it read, as opening a chat does.
+Future<Conversation?> openSession(String conversationId, String sessionId) async {
+  final c = await attempt(() => backend.sessionOpen(conversationId, sessionId));
+  if (c == null) return null;
+  applyConversation(c);
+  if (c.unreadCount > 0 && appData.activeId == conversationId) unawaited(backend.markRead(conversationId).catchError((_) {}));
+  return c;
+}
+
+/// Renames a session; the header follows when it is the current one.
+Future<Session?> renameSession(String conversationId, String sessionId, String title) async {
+  final s = await attempt(() => backend.sessionRename(sessionId, title));
+  if (s != null) _refreshCurrentSession(conversationId, s);
+  return s;
+}
+
+Future<Session?> pinSession(String conversationId, String sessionId, bool pinned) async {
+  final s = await attempt(() => backend.sessionPin(sessionId, pinned));
+  if (s != null) _refreshCurrentSession(conversationId, s);
+  return s;
+}
+
+/// Deletes a session; when it was the one on screen, the chat shows the new current session.
+Future<Conversation?> deleteSession(String sessionId) async {
+  final c = await attempt(() => backend.sessionDelete(sessionId));
+  if (c != null) applyConversation(c);
+  return c;
+}
+
+void _refreshCurrentSession(String conversationId, Session s) {
+  final c = appData.conversations[conversationId];
+  if (c == null || c.session?.id != s.id) return;
+  unawaited(backend.getConversation(conversationId).then(applyConversation).catchError((_) {}));
 }
 
 Future<void> sendText(String conversationId, String text, {List<Mention> mentions = const []}) async {
@@ -290,7 +368,7 @@ Future<void> retryMessage(Message m) async {
 
 Future<Conversation?> patchConversation(String conversationId, ConversationSettingsPatch patch) async {
   final c = await attempt(() => backend.setConversationSettings(conversationId, patch));
-  if (c != null) store.upsertConversation(c);
+  if (c != null) applyConversation(c);
   return c;
 }
 

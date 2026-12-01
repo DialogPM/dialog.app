@@ -185,6 +185,7 @@ impl Inner {
             assistant: None,
             wants_human: false,
             assistant_meta: None,
+            session_id: self.session_for_local(conv_id),
         })?;
         if inserted {
             self.emit_message(&id, false);

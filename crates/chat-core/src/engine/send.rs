@@ -764,6 +764,12 @@ impl Inner {
 
     /// Sends typing indicators (best effort, never queued).
     pub async fn send_typing(&self, conversation_id: &str, typing: bool) -> Result<()> {
+        self.send_typing_status(conversation_id, typing, None).await
+    }
+
+    /// [`Self::send_typing`] with what we are doing (agents, engine/agent_control.rs); the
+    /// status goes to direct conversations only.
+    pub async fn send_typing_status(&self, conversation_id: &str, typing: bool, status: Option<&str>) -> Result<()> {
         if !self.privacy()?.typing_indicators {
             return Ok(());
         }
@@ -772,13 +778,14 @@ impl Inner {
             return Ok(()); // message request / pending group invite
         }
         if let Some(g) = conv.group_id {
-            let content = Content::Typing { typing, group_id: Some(g.clone()) };
+            let content = Content::Typing { typing, group_id: Some(g.clone()), status: None };
             self.send_to_group(&g, &content, true).await
         } else if let Some(peer) = conv.peer_account_id {
             if self.is_blocked(&peer) || peer == self.me()? {
                 return Ok(());
             }
-            self.send_to_account(&peer, &Content::Typing { typing, group_id: None }, true).await
+            let status = status.filter(|_| typing).map(super::agent_control::clean_status);
+            self.send_to_account(&peer, &Content::Typing { typing, group_id: None, status }, true).await
         } else {
             Ok(())
         }
@@ -835,7 +842,7 @@ mod no_push_tests {
         for kind in ["offer", "hangup", "group_join", "group_offer", "group_hangup"] {
             assert!(!call_signal_without_push(&call(kind, kind.starts_with("group_"))), "{kind}");
         }
-        assert!(!call_signal_without_push(&Content::Typing { typing: true, group_id: None }));
+        assert!(!call_signal_without_push(&Content::Typing { typing: true, group_id: None, status: None }));
         // The flag is absent from the request unless set (older servers ignore it anyway).
         let req = |no_push| SendReq { timestamp: 1, online: false, messages: Vec::new(), call_id: None, no_push };
         assert!(!serde_json::to_string(&req(false)).unwrap().contains("no_push"));

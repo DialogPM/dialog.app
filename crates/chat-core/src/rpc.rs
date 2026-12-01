@@ -255,6 +255,45 @@ pub struct GetMessagesReq {
     conversation_id: String,
     before: Option<i64>,
     limit: Option<i64>,
+    /// Only this session's messages (engine/sessions.rs).
+    #[serde(default)]
+    session_id: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct SessionsEnabledReq {
+    conversation_id: String,
+    enabled: bool,
+}
+#[derive(Deserialize)]
+pub struct SessionsListReq {
+    conversation_id: String,
+    #[serde(default)]
+    query: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct SessionOpenReq {
+    conversation_id: String,
+    session_id: String,
+}
+#[derive(Deserialize)]
+pub struct SessionRenameReq {
+    session_id: String,
+    title: String,
+}
+#[derive(Deserialize)]
+pub struct SessionIdReq {
+    session_id: String,
+}
+#[derive(Deserialize)]
+pub struct SessionPinReq {
+    session_id: String,
+    pinned: bool,
+}
+#[derive(Deserialize)]
+pub struct SessionProposeTitleReq {
+    conversation_id: String,
+    session_id: String,
+    title: String,
 }
 #[derive(Deserialize)]
 pub struct EditReq {
@@ -267,6 +306,14 @@ pub struct EditReq {
 pub struct DeleteMsgReq {
     message_id: String,
     for_everyone: bool,
+}
+#[derive(Deserialize)]
+pub struct PromptAnswerReq {
+    message_id: String,
+    #[serde(default)]
+    options: Vec<String>,
+    #[serde(default)]
+    text: Option<String>,
 }
 #[derive(Deserialize)]
 pub struct ReactReq {
@@ -282,6 +329,15 @@ pub struct ForwardReq {
 pub struct TypingReq {
     conversation_id: String,
     typing: bool,
+    /// What we are doing (agents, engine/agent_control.rs).
+    #[serde(default)]
+    status: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct AgentCommandsReq {
+    conversation_id: String,
+    #[serde(default)]
+    commands: Vec<BotCommand>,
 }
 #[derive(Deserialize)]
 pub struct MessageIdReq {
@@ -529,8 +585,21 @@ rpc_table! {
     };
     get_temporary_mode() -> bool => |i| Ok(i.temporary_mode());
     set_temporary_mode(req: EnabledReq) -> () => |i| i.set_temporary_mode(req.enabled);
-    get_messages(req: GetMessagesReq) -> Vec<Message> => |i| i.get_messages(&req.conversation_id, req.before, req.limit);
+    get_messages(req: GetMessagesReq) -> Vec<Message> => |i| i.get_messages_in(&req.conversation_id, req.before, req.limit, req.session_id.as_deref().filter(|s| !s.is_empty()));
+    // Sessions in direct conversations (engine/sessions.rs).
+    sessions_set_enabled(req: SessionsEnabledReq) -> Conversation => |i| i.sessions_set_enabled(&req.conversation_id, req.enabled);
+    sessions_list(req: SessionsListReq) -> Vec<Session> => |i| i.sessions_list(&req.conversation_id, req.query.as_deref());
+    session_new(req: ConvReq) -> Conversation => |i| i.session_new(&req.conversation_id);
+    session_open(req: SessionOpenReq) -> Conversation => |i| i.session_open(&req.conversation_id, &req.session_id);
+    session_rename(req: SessionRenameReq) -> Session => |i| i.session_rename(&req.session_id, &req.title);
+    session_pin(req: SessionPinReq) -> Session => |i| i.session_pin(&req.session_id, req.pinned);
+    session_delete(req: SessionIdReq) -> Conversation => |i| i.session_delete(&req.session_id);
+    session_propose_title(req: SessionProposeTitleReq) -> () => |i| i.session_propose_title(&req.conversation_id, &req.session_id, &req.title);
     send_message(req: SendMessageRequest) -> Message => |i| i.send_message(req).await;
+    // Structured requests (engine/prompts.rs).
+    prompt_send(req: PromptSendRequest) -> Message => |i| i.prompt_send(req).await;
+    prompt_answer(req: PromptAnswerReq) -> Message => |i| i.prompt_answer(&req.message_id, &req.options, req.text.as_deref());
+    prompt_cancel(req: MessageIdReq) -> Message => |i| i.prompt_cancel(&req.message_id);
     edit_message(req: EditReq) -> Message => |i| i.edit_message(&req.message_id, &req.text, &req.mentions);
     delete_message(req: DeleteMsgReq) -> () => |i| i.delete_message(&req.message_id, req.for_everyone);
     react(req: ReactReq) -> Message => |i| i.react(&req.message_id, req.emoji);
@@ -549,7 +618,10 @@ rpc_table! {
     starred_messages() -> Vec<Message> => |i| i.starred_messages();
     forward_messages(req: ForwardReq) -> () => |i| i.forward_messages(&req.message_ids, &req.conversation_ids);
     mark_read(req: ConvReq) -> () => |i| i.mark_read(&req.conversation_id);
-    send_typing(req: TypingReq) -> () => |i| i.send_typing(&req.conversation_id, req.typing).await;
+    send_typing(req: TypingReq) -> () => |i| i.send_typing_status(&req.conversation_id, req.typing, req.status.as_deref()).await;
+    // Controlling an agent (engine/agent_control.rs).
+    agent_stop(req: ConvReq) -> () => |i| i.agent_stop(&req.conversation_id);
+    agent_set_commands(req: AgentCommandsReq) -> () => |i| i.agent_set_commands(&req.conversation_id, req.commands);
     call_signal(req: crate::engine::CallSignalRequest) -> () => |i| i.call_signal(req).await;
     record_call(req: crate::engine::RecordCallRequest) -> () => |i| i.record_call(req);
     get_ice_servers() -> Value => |i| i.get_ice_servers().await;

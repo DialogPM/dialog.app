@@ -145,7 +145,12 @@ impl Inner {
         let last_message = last.map(|m| {
             let system = if m.kind == "system" { self.message_model(&m).ok().and_then(|mm| mm.system) } else { None };
             // A compact preview; the UI renders system events from `system`.
-            let text = if m.kind == "system" { system.as_ref().and_then(|s| s.actor_name.clone()) } else { m.body.clone() };
+            let prompt = self.prompt_view(&m);
+            let text = match &prompt {
+                Some(p) => Some(p.text.clone()),
+                None if m.kind == "system" => system.as_ref().and_then(|s| s.actor_name.clone()),
+                None => m.body.clone(),
+            };
             MessagePreview {
                 id: m.id.clone(),
                 kind: m.kind.clone(),
@@ -165,6 +170,7 @@ impl Inner {
                 view_once: m.view_once != 0,
                 media_expired: !m.deleted && m.attachments.first().is_some_and(super::retention::is_expired),
                 assistant: m.assistant.clone(),
+                prompt: prompt.map(|p| p.state),
             }
         });
         let mut conv = Conversation {
@@ -197,7 +203,14 @@ impl Inner {
             bot: None,
             assistant_mode: self.assistant_mode_label(&row.id),
             peer_assistant: row.peer_account_id.is_some() && self.peer_assistant_answering(&row.id),
+            sessions_enabled: false,
+            session: None,
+            commands: Vec::new(),
         };
+        if row.peer_account_id.is_some() {
+            (conv.sessions_enabled, conv.session) = self.conversation_sessions(&row.id);
+            conv.commands = self.agent_commands(&row.id);
+        }
         if let Some(peer) = &row.peer_account_id {
             let c = self.contact_model(peer)?;
             conv.title = if *peer == me { format!("{} (You)", c.display_name) } else { c.display_name };

@@ -245,6 +245,10 @@ class MessagePreview {
   /// The media was erased by the retention period (engine/retention.rs): placeholder text.
   final bool mediaExpired;
 
+  /// A structured request: its state ("open" | "answered" | "cancelled" | "expired");
+  /// [text] is then the question alone.
+  final String? prompt;
+
   const MessagePreview({
     required this.id,
     required this.kind,
@@ -257,6 +261,7 @@ class MessagePreview {
     this.system,
     this.viewOnce = false,
     this.mediaExpired = false,
+    this.prompt,
   });
 
   factory MessagePreview.fromJson(Json j) => MessagePreview(
@@ -271,6 +276,7 @@ class MessagePreview {
         system: _map(j['system']) == null ? null : SystemEvent.fromJson(_map(j['system'])!),
         viewOnce: _bool(j['view_once']),
         mediaExpired: _bool(j['media_expired']),
+        prompt: _str(j['prompt']),
       );
 }
 
@@ -335,6 +341,16 @@ class Conversation {
   /// otherwise and for groups. [title] is already the right name.
   final String? foundAlias;
 
+  /// Sessions are on here (features/sessions): the chat shows one session at a time.
+  final bool sessionsEnabled;
+
+  /// The current session while [sessionsEnabled], null otherwise.
+  final Session? session;
+
+  /// Direct chats: the "/" commands the peer (an AI agent) announced; empty when none. A Bot
+  /// API bot keeps its own in [bot].
+  final List<BotCommand> commands;
+
   const Conversation({
     required this.id,
     required this.kind,
@@ -365,12 +381,26 @@ class Conversation {
     this.foundAlias,
     this.assistantMode,
     this.peerAssistant = false,
+    this.sessionsEnabled = false,
+    this.session,
+    this.commands = const [],
   });
 
   bool get isGroup => kind == 'group';
 
+  /// Sessions can be turned on: direct chats with an ordinary account (people and AI agents),
+  /// never groups or Bot API bots.
+  bool get canHaveSessions => !isGroup && bot == null;
+
+  /// The session whose messages the chat shows, null when it shows the whole conversation.
+  Session? get openSession => sessionsEnabled ? session : null;
+
   /// Shown as a message request / group invite (accept, block or delete).
   bool get isRequest => !accepted && !left && !blocked;
+
+  /// A direct chat with nothing to show in the chat list: no message, no draft, not pinned
+  /// (opened and never written to, emptied by its timer, or deleted by the other side).
+  bool get isEmptyChat => !isGroup && lastMessage == null && (draft == null || draft!.isEmpty) && !pinned && !sessionsEnabled;
 
   bool isMuted([int? now]) {
     final m = mutedUntil;
@@ -413,6 +443,67 @@ class Conversation {
         foundAlias: _str(j['kind']) == 'group' ? null : _alias(j['found_alias']),
         assistantMode: switch (_str(j['assistant_mode'])) { final m? when const ['ai', 'escalated', 'human'].contains(m) => m, _ => null },
         peerAssistant: _str(j['kind']) != 'group' && _bool(j['peer_assistant']),
+        sessionsEnabled: _bool(j['sessions_enabled']),
+        session: _bool(j['sessions_enabled']) && _map(j['session']) != null ? Session.fromJson(_map(j['session'])!) : null,
+        commands: _str(j['kind']) == 'group' ? const [] : _botCommands(j['commands']),
+      );
+}
+
+/// One session of a direct conversation (features/sessions): a fresh start inside the same
+/// chat, with its own title and messages.
+class Session {
+  final String id;
+  final String conversationId;
+
+  /// "" = not titled yet: the UI shows "New session", or "Earlier conversation" when [legacy].
+  final String title;
+
+  /// "auto" | "agent" | "user"
+  final String titleSource;
+  final bool pinned;
+
+  /// The session holding the messages from before sessions were turned on.
+  final bool legacy;
+  final int createdAt;
+
+  /// Time of its latest message (ms).
+  final int updatedAt;
+  final int messageCount;
+  final int unreadCount;
+
+  /// First line of the latest message; with a search query, the text around the match (null
+  /// when the title matched).
+  final String? snippet;
+  final bool current;
+
+  const Session({
+    required this.id,
+    required this.conversationId,
+    this.title = '',
+    this.titleSource = 'auto',
+    this.pinned = false,
+    this.legacy = false,
+    this.createdAt = 0,
+    this.updatedAt = 0,
+    this.messageCount = 0,
+    this.unreadCount = 0,
+    this.snippet,
+    this.current = false,
+  });
+
+  factory Session.fromJson(Json j) => Session(
+        id: _str(j['id']) ?? '',
+        conversationId: _str(j['conversation_id']) ?? '',
+        title: _str(j['title'])?.trim() ?? '',
+        titleSource: switch (_str(j['title_source'])) { final s? when s == 'agent' || s == 'user' => s, _ => 'auto' },
+        pinned: _bool(j['pinned']),
+        legacy: _bool(j['legacy']),
+        createdAt: _int(j['created_at']),
+        updatedAt: _int(j['updated_at']),
+        messageCount: _int(j['message_count']),
+        unreadCount: _int(j['unread_count']),
+        snippet: switch (_str(j['snippet'])?.trim()) { final s? when s.isNotEmpty => s, _ => null },
+        current: _bool(j['current']),
       );
 }
 
@@ -612,6 +703,14 @@ class Message {
   /// The sender pressed "I want to talk to a human".
   final bool wantsHuman;
 
+  /// A structured request (features/prompts): the message is shown as a card with the
+  /// question and its options; [text] holds the same as plain text. Null for everything else.
+  final Prompt? prompt;
+
+  /// The session it belongs to (features/sessions); null: none (with sessions on, such
+  /// messages belong to the "Earlier conversation" session).
+  final String? sessionId;
+
   bool get isAssistantReply => assistant == 'reply';
   bool get isAssistantNotice => assistant == 'notice';
 
@@ -647,6 +746,8 @@ class Message {
     this.buttons = const [],
     this.assistant,
     this.wantsHuman = false,
+    this.prompt,
+    this.sessionId,
   });
 
   factory Message.fromJson(Json j) => Message(
@@ -679,7 +780,69 @@ class Message {
         buttons: _botButtons(j['buttons']),
         assistant: switch (_str(j['assistant'])) { final a? when a == 'reply' || a == 'notice' => a, _ => null },
         wantsHuman: _bool(j['wants_human']),
+        prompt: Prompt.fromJson(_map(j['prompt'])),
+        sessionId: switch (_str(j['session_id'])) { final s? when s.isNotEmpty => s, _ => null },
       );
+}
+
+class PromptOption {
+  final String id;
+
+  /// Empty for an unlabeled "approve" / "deny": the app shows its own words.
+  final String label;
+
+  const PromptOption({required this.id, required this.label});
+}
+
+class PromptAnswer {
+  /// Ids of the chosen options.
+  final List<String> options;
+  final String? text;
+  final int at;
+
+  const PromptAnswer({required this.options, this.text, required this.at});
+}
+
+/// A question with options, sent by a program (the agent SDK) and answered in the app.
+class Prompt {
+  /// "confirm" | "single" | "multi" | "text"
+  final String kind;
+
+  /// The question.
+  final String text;
+  final List<PromptOption> options;
+
+  /// The answer may carry free text next to (or instead of) the options.
+  final bool allowText;
+  final int? expiresAt;
+
+  /// "open" | "answered" | "cancelled" | "expired"
+  final String state;
+  final PromptAnswer? answer;
+
+  const Prompt({required this.kind, required this.text, this.options = const [], this.allowText = false, this.expiresAt, required this.state, this.answer});
+
+  /// The state at [now] (ms): an open request past its deadline is expired, whatever was stored.
+  String stateAt(int now) => state == 'open' && expiresAt != null && expiresAt! <= now ? 'expired' : state;
+
+  /// Null for anything that is not a request this app can show (then the message stays text).
+  static Prompt? fromJson(Json? j) {
+    if (j == null) return null;
+    final kind = _str(j['kind']);
+    final state = _str(j['state']);
+    final text = _str(j['text']) ?? '';
+    if (!const ['confirm', 'single', 'multi', 'text'].contains(kind) || !const ['open', 'answered', 'cancelled', 'expired'].contains(state) || text.isEmpty) return null;
+    final a = _map(j['answer']);
+    return Prompt(
+      kind: kind!,
+      text: text,
+      options: _list(j['options'], (o) => PromptOption(id: _str(o['id']) ?? '', label: _str(o['label']) ?? '')).where((o) => o.id.isNotEmpty).toList(),
+      allowText: _bool(j['allow_text']),
+      expiresAt: _intOrNull(j['expires_at']),
+      state: state!,
+      answer: a == null ? null : PromptAnswer(options: _strings(a['options']), text: _str(a['text']), at: _int(a['at'])),
+    );
+  }
 }
 
 class Mention {
@@ -1593,13 +1756,18 @@ class TypingEvent {
   final String senderName;
   final bool typing;
 
-  const TypingEvent({required this.conversationId, required this.accountId, required this.senderName, required this.typing});
+  /// What an AI agent is doing while it works ("Running npm test"); "" = working without
+  /// details; null for ordinary typing (people, older apps).
+  final String? status;
+
+  const TypingEvent({required this.conversationId, required this.accountId, required this.senderName, required this.typing, this.status});
 
   factory TypingEvent.fromJson(Json j) => TypingEvent(
         conversationId: _str(j['conversation_id']) ?? '',
         accountId: _str(j['account_id']) ?? '',
         senderName: _str(j['sender_name']) ?? '',
         typing: _bool(j['typing']),
+        status: j['status'] is String ? (j['status'] as String).trim() : null,
       );
 }
 

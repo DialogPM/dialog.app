@@ -310,6 +310,67 @@ ALTER TABLE messages ADD COLUMN assistant TEXT;
 ALTER TABLE messages ADD COLUMN wants_human INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE messages ADD COLUMN assistant_meta TEXT;
 ALTER TABLE conversations ADD COLUMN assistant_json TEXT;
+"#, r#"
+-- 24: structured requests (engine/prompts.rs): the request of a message (a JSON Prompt), its
+-- state ("open" | "answered" | "cancelled"; "expired" is worked out from the request's
+-- deadline) and the answer given (a JSON PromptAnswerView).
+CREATE TABLE prompts (
+    message_id  TEXT PRIMARY KEY,
+    json        TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'open',
+    answer_json TEXT,
+    closed_at   INTEGER
+);
+CREATE TRIGGER prompts_message_gone AFTER DELETE ON messages
+BEGIN
+    DELETE FROM prompts WHERE message_id = OLD.id;
+END;
+"#, r#"
+-- 25: sessions in direct conversations (engine/sessions.rs). `messages.session_id`: the
+-- session a message belongs to (NULL: none; with sessions on, such messages belong to the
+-- legacy session). `chat_sessions`: our own sessions of a conversation. `peer_sessions`:
+-- sessions the peer keeps in our conversation (we only see their ids and titles).
+ALTER TABLE messages ADD COLUMN session_id TEXT;
+CREATE INDEX messages_session ON messages (conversation_id, session_id, received_at);
+ALTER TABLE conversations ADD COLUMN sessions_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN session_current TEXT;
+-- When sessions were last turned off here (ms); NULL: never.
+ALTER TABLE conversations ADD COLUMN sessions_off_at INTEGER;
+-- Last change of `sessions_enabled` / `session_current` (ms), for syncing our devices.
+ALTER TABLE conversations ADD COLUMN sessions_changed_at INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE chat_sessions (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    title           TEXT NOT NULL DEFAULT '',
+    title_source    TEXT NOT NULL DEFAULT 'auto',
+    pinned          INTEGER NOT NULL DEFAULT 0,
+    legacy          INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    changed_at      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX chat_sessions_conversation ON chat_sessions (conversation_id);
+CREATE TABLE peer_sessions (
+    conversation_id  TEXT NOT NULL,
+    session_id       TEXT NOT NULL,
+    title            TEXT NOT NULL DEFAULT '',
+    first_message_id TEXT,
+    PRIMARY KEY (conversation_id, session_id)
+);
+CREATE TRIGGER sessions_conversation_gone AFTER DELETE ON conversations
+BEGIN
+    DELETE FROM chat_sessions WHERE conversation_id = OLD.id;
+    DELETE FROM peer_sessions WHERE conversation_id = OLD.id;
+END;
+"#, r#"
+-- 26: the "/" commands an agent (the peer of a direct conversation) offers there, as a JSON
+-- list of {command, description} (engine/agent_control.rs); NULL: none.
+ALTER TABLE conversations ADD COLUMN agent_commands_json TEXT;
+"#, r#"
+-- 27: deleted sessions (engine/sessions.rs `session_delete`). A deleted session keeps its row
+-- as a tombstone (`deleted` = 1) so that no older state from another device brings it back;
+-- the legacy session is never deleted, its messages are (`cleared_at`: up to when, ms).
+ALTER TABLE chat_sessions ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chat_sessions ADD COLUMN cleared_at INTEGER NOT NULL DEFAULT 0;
 "#];
 
 pub struct Db {

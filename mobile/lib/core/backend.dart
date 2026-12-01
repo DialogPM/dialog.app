@@ -156,6 +156,7 @@ abstract final class Events {
   static const defaultDisappearingChanged = 'default_disappearing_changed';
   static const notice = 'notice';
   static const noticesChanged = 'notices_changed';
+  static const sessionsChanged = 'sessions_changed';
 }
 
 /// Signaling message of a call (see crates/chat-core/src/engine/calls.rs).
@@ -373,6 +374,9 @@ class Backend {
   Stream<Notice> get onNotice => _on(Events.notice, (e) => Notice.fromJson(e.json));
   /// The number of unread notices changed (read here or on another device, deleted).
   Stream<int> get onNoticesChanged => _on(Events.noticesChanged, (e) => e.json['unread'] is num ? (e.json['unread'] as num).toInt() : 0);
+  /// The sessions of a conversation changed (list, a title, a pin, the current one; payload:
+  /// its id): the sessions list reloads.
+  Stream<String> get onSessionsChanged => _on(Events.sessionsChanged, (e) => '${e.json['conversation_id']}');
   Stream<LoggedOutEvent> get onLoggedOut => _on(Events.loggedOut, (e) => LoggedOutEvent.fromJson(e.json));
 
   Future<void> dispose() async {
@@ -824,6 +828,10 @@ class Backend {
   Future<Conversation> botStart(String botId) async => Conversation.fromJson(await _obj('bot_start', {'bot_id': botId}));
   Future<Conversation> botStop(String botId) async => Conversation.fromJson(await _obj('bot_stop', {'bot_id': botId}));
   Future<void> botPress(String messageId, String data) => call('bot_press', {'message_id': messageId, 'data': data});
+
+  /// Answers a structured request we received (features/prompts). Final.
+  Future<Message> promptAnswer(String messageId, List<String> options, String? text) async =>
+      Message.fromJson(await _obj('prompt_answer', {'message_id': messageId, 'options': options, 'text': text}));
   Future<List<OwnedBot>> botsList() async => (await _list('bots_list')).map(OwnedBot.fromJson).toList();
 
   /// The new bot with its token (shown once).
@@ -840,8 +848,9 @@ class Backend {
 
   // --- messages ---------------------------------------------------------------
   /// Newest first when [before] is omitted; returns up to [limit] messages older than [before].
-  Future<List<Message>> getMessages(String conversationId, {int? before, int? limit}) async =>
-      (await _list('get_messages', {'conversation_id': conversationId, 'before': ?before, 'limit': ?limit}))
+  /// [sessionId]: only that session's messages (features/sessions).
+  Future<List<Message>> getMessages(String conversationId, {int? before, int? limit, String? sessionId}) async =>
+      (await _list('get_messages', {'conversation_id': conversationId, 'before': ?before, 'limit': ?limit, 'session_id': ?sessionId}))
           .map(Message.fromJson)
           .toList();
   Future<Message> sendMessage({
@@ -938,6 +947,46 @@ class Backend {
       (await _list('list_media', {'conversation_id': conversationId, 'kind': kind, 'limit': ?limit}))
           .map(Message.fromJson)
           .toList();
+
+  // --- sessions in direct conversations (features/sessions) ----------------------
+  /// Turns sessions on or off for a direct conversation. The first time, the messages so far
+  /// become the "Earlier conversation" session; nothing is ever deleted.
+  Future<Conversation> sessionsSetEnabled(String conversationId, bool enabled) async =>
+      Conversation.fromJson(await _obj('sessions_set_enabled', {'conversation_id': conversationId, 'enabled': enabled}));
+
+  /// Sessions with messages plus the current one, pinned first, then the most recent. [query]
+  /// keeps those whose title or a message contains it.
+  Future<List<Session>> sessionsList(String conversationId, {String? query}) async {
+    final q = query?.trim();
+    return (await _list('sessions_list', {'conversation_id': conversationId, if (q != null && q.isNotEmpty) 'query': q}))
+        .map(Session.fromJson)
+        .toList();
+  }
+
+  /// A new empty session becomes the current one (nothing changes when it already is empty).
+  Future<Conversation> sessionNew(String conversationId) async =>
+      Conversation.fromJson(await _obj('session_new', {'conversation_id': conversationId}));
+
+  /// Makes [sessionId] the current session.
+  Future<Conversation> sessionOpen(String conversationId, String sessionId) async =>
+      Conversation.fromJson(await _obj('session_open', {'conversation_id': conversationId, 'session_id': sessionId}));
+
+  /// [title]: 1-80 characters after trimming; a title typed by the user is never replaced by the agent's.
+  Future<Session> sessionRename(String sessionId, String title) async =>
+      Session.fromJson(await _obj('session_rename', {'session_id': sessionId, 'title': title}));
+
+  Future<Session> sessionPin(String sessionId, bool pinned) async =>
+      Session.fromJson(await _obj('session_pin', {'session_id': sessionId, 'pinned': pinned}));
+
+  /// Deletes a session and its messages on our devices (the other side keeps its copy). The
+  /// conversation comes back with its current session, a new one when the deleted was current.
+  Future<Conversation> sessionDelete(String sessionId) async =>
+      Conversation.fromJson(await _obj('session_delete', {'session_id': sessionId}));
+
+  // --- AI agents ------------------------------------------------------------------
+  /// Asks the agent at the other end of a direct conversation to stop what it is doing (with
+  /// the current session when sessions are on). Not stored, not shown.
+  Future<void> agentStop(String conversationId) => call('agent_stop', {'conversation_id': conversationId});
 
   // --- groups -----------------------------------------------------------------
   /// The group for a call with exactly these people (found, or created with [name]).

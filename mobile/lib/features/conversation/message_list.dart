@@ -16,6 +16,8 @@ import '../../theme/app_theme.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
+import '../sessions/sessions.dart' show SessionEmptyState;
+import 'agent_status.dart';
 import 'message_bubble.dart';
 
 const _groupGapMs = 10 * 60000;
@@ -183,11 +185,13 @@ class _MessageListState extends ConsumerState<MessageList> {
       WidgetsBinding.instance.addPostFrameCallback((_) => _jumpTo(pending));
     }
 
+    // With sessions on, an empty session shows the design's empty state instead of the list.
+    final sessionEmpty = cm != null && cm.loaded && cm.sessionId != null && cm.ids.isEmpty && !cm.hasMore;
     Widget body;
     if (cm == null || !cm.loaded) {
       body = const Center(child: Spinner());
     } else {
-      final rows = _buildRows(cm.ids, messages, !cm.hasMore);
+      final rows = sessionEmpty ? const <_Row>[] : _buildRows(cm.ids, messages, !cm.hasMore);
       final selecting = selection?.conversationId == id;
       final selectedIds = selecting ? selection!.ids : const <String>[];
       final lang = context.lang;
@@ -250,6 +254,7 @@ class _MessageListState extends ConsumerState<MessageList> {
         ),
       ),
       Positioned.fill(child: body),
+      if (sessionEmpty) const Positioned.fill(child: IgnorePointer(child: SessionEmptyState())),
       if (!_atBottom)
         Positioned(
           right: 16,
@@ -322,6 +327,18 @@ class _TypingFooter extends ConsumerWidget {
     final typing = ref.watch(storeProvider.select((s) => s.typing[conversationId]));
     final isGroup = ref.watch(storeProvider.select((s) => s.conversations[conversationId]?.isGroup ?? false));
     final peerAssistant = ref.watch(storeProvider.select((s) => s.conversations[conversationId]?.peerAssistant ?? false));
+    final agentChat = ref.watch(storeProvider.select((s) {
+      final c = s.conversations[conversationId];
+      return c != null && !c.isGroup && c.bot == null;
+    }));
+    // An AI agent at work: its status (and Stop) where its next message will come.
+    final status = agentChat ? agentStatusOf(typing) : null;
+    if (status != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 12),
+        child: AgentStatusRow(key: ValueKey('agent-$conversationId'), conversationId: conversationId, status: status),
+      );
+    }
     final names = typing?.values.map((x) => x.name).toList() ?? const <String>[];
     if (names.isEmpty) return const SizedBox(height: 22);
     if (peerAssistant && !isGroup) {

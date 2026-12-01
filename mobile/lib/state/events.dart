@@ -17,6 +17,7 @@ import 'default_timer.dart';
 import 'media_retention.dart';
 import 'calls.dart';
 import 'conferences.dart';
+import '../features/prompts/prompt_card.dart' show promptPreview;
 import 'dnd.dart';
 import 'group_calls.dart';
 import 'notices.dart';
@@ -29,7 +30,7 @@ bool appInForeground = true;
 
 void startEventBridge() {
   _subs.addAll([
-    backend.onConversationUpdated.listen(store.upsertConversation),
+    backend.onConversationUpdated.listen(applyConversation),
     backend.onConversationRemoved.listen(store.removeConversation),
     backend.onMessage.listen((ev) {
       store.upsertMessage(ev.message);
@@ -40,7 +41,9 @@ void startEventBridge() {
       // Muted chats still notify when we are @mentioned (like WhatsApp). Do not disturb silences
       // everything (the message still arrives and counts as unread).
       final muted = dndActive() || (conv != null && conv.isMuted() && !ev.message.mentionsMe);
-      final active = s.activeId == ev.conversationId;
+      // With sessions on, a message of another session than the one on screen is not seen:
+      // it stays unread in its session and is announced like any other.
+      final active = s.activeId == ev.conversationId && messageOnScreen(ev.message);
       if (active && appInForeground) {
         unawaited(backend.markRead(ev.conversationId).catchError((_) {}));
         if (!muted && p.soundInChat) {
@@ -63,7 +66,9 @@ void startEventBridge() {
               ? tr('message.deleted')
               : m.kind == 'system' && m.system != null
                   ? systemText(m.system!, lang)
-                  : previewText(m.kind, m.text, lang);
+                  : m.prompt != null
+                      ? promptPreview(m.prompt!.text)
+                      : previewText(m.kind, m.text, lang);
       final title = !p.notifPreview
           ? kBrandName
           : conv?.isGroup == true
@@ -77,15 +82,7 @@ void startEventBridge() {
       ));
     }),
     backend.onMessageDeleted.listen((p) => store.removeMessage(p.conversationId, p.messageId)),
-    backend.onTyping.listen((p) {
-      final key = '${p.conversationId}/${p.accountId}';
-      _typingTimers.remove(key)?.cancel();
-      store.setTyping(p.conversationId, p.accountId, p.senderName, p.typing);
-      if (p.typing) {
-        // Safety net in case the "stopped typing" event never arrives.
-        _typingTimers[key] = Timer(const Duration(seconds: 8), () => store.setTyping(p.conversationId, p.accountId, '', false));
-      }
-    }),
+    backend.onTyping.listen(handleTyping),
     backend.onPresence.listen(store.setPresence),
     backend.onConnection.listen((c) => store.set((d) => d.copyWith(connection: c))),
     backend.onContactUpdated.listen(store.upsertContact),
@@ -98,6 +95,13 @@ void startEventBridge() {
     backend.onDevicesChanged.listen((_) => store.set((d) => d.copyWith(devicesVersion: d.devicesVersion + 1))),
     backend.onPinsChanged.listen((_) => store.set((d) => d.copyWith(pinsVersion: d.pinsVersion + 1))),
     backend.onGroupUpdated.listen(store.upsertGroup),
+    // A session was renamed (also by the agent or the automatic title), pinned, added or
+    // opened elsewhere: the header shows the current session's title, so it is fetched again.
+    // The sessions sheet listens for the same event itself.
+    backend.onSessionsChanged.listen((id) {
+      if (appData.conversations[id]?.sessionsEnabled != true) return;
+      unawaited(backend.getConversation(id).then(applyConversation).catchError((_) {}));
+    }),
     backend.onHistorySync.listen((p) {
       store.set((d) => d.copyWith(historySync: p));
       if (p.done) {
@@ -121,6 +125,18 @@ void startEventBridge() {
       signedOut(p.reason);
     }),
   ]);
+}
+
+/// Typing (and an AI agent's working status) of someone in a conversation. It lapses after 8 s
+/// without news: a working agent repeats it about every 5 s.
+void handleTyping(TypingEvent p) {
+  final key = '${p.conversationId}/${p.accountId}';
+  _typingTimers.remove(key)?.cancel();
+  store.setTyping(p.conversationId, p.accountId, p.senderName, p.typing, status: p.status);
+  if (p.typing) {
+    // Safety net in case the "stopped typing" event never arrives.
+    _typingTimers[key] = Timer(const Duration(seconds: 8), () => store.setTyping(p.conversationId, p.accountId, '', false));
+  }
 }
 
 /// A notice from the server operator: listed at once; read at once when its page is on screen,

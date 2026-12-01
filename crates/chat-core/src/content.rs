@@ -14,7 +14,14 @@ pub enum Content {
     /// Delivery / read receipts for message ids.
     Receipt { kind: ReceiptKind, ids: Vec<String> },
     /// Typing indicator (sent as ephemeral, never stored by the server).
-    Typing { typing: bool, group_id: Option<String> },
+    Typing {
+        typing: bool,
+        group_id: Option<String>,
+        /// What the sender (an agent) is doing, e.g. "Running npm test" (engine/agent_control.rs).
+        /// Direct chats only; older apps ignore it and show ordinary typing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
     /// Messages from our own other devices.
     Sync(SyncMessage),
     /// Sender key distribution for a group (sent pairwise).
@@ -34,6 +41,12 @@ pub enum Content {
         before: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer: Option<String>,
+        /// Set when the sender started a new session (engine/sessions.rs) instead of deleting
+        /// anything: apps that know sessions keep everything; apps from before sessions do not
+        /// know the field and clear the chat up to `before`, so they show the new session
+        /// alone. Only ever sent to the peer, never to our own devices.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     /// The sender deleted the messages they sent to a group up to `before`.
     GroupMessagesWiped { group_id: String, before: i64 },
@@ -118,6 +131,35 @@ pub struct DataMessage {
     /// The sender pressed "I want to talk to a human" (the recipient's assistant hands over).
     #[serde(default, skip_serializing_if = "is_false")]
     pub wants_human: bool,
+    /// A structured request (engine/prompts.rs): a question with options that the recipient
+    /// answers with buttons. `body` carries the same as readable text for older apps.
+    /// Direct chats only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Prompt>,
+    /// The answer to a request of the recipient's (a modification, like a reaction). `body`
+    /// carries the chosen labels as text for older apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_answer: Option<PromptAnswer>,
+    /// The sender withdraws their own request with this message id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cancel: Option<String>,
+    /// Sessions (engine/sessions.rs): the session of the sender's conversation this message
+    /// belongs to (sender with sessions on: id and title), or the peer's session it answers
+    /// (an echo: id only). Direct chats only; older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionRef>,
+    /// The sender proposes a title for one of the recipient's sessions (a modification, no
+    /// body): applied only where the recipient did not type a title themself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<SessionTitle>,
+    /// The sender asks the recipient (an agent) to stop what it is doing (a modification, no
+    /// body; engine/agent_control.rs). Never synced to our own devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<StopRequest>,
+    /// The "/" commands the sender (an agent) offers in this direct conversation; an empty
+    /// list clears them (a modification, no body; engine/agent_control.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<AgentCommand>>,
     /// Sender's latest verified key transparency tree head (gossip, engine/keytrans.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kt: Option<crate::keytrans::TreeHead>,
@@ -126,6 +168,112 @@ pub struct DataMessage {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// A structured request: see engine/prompts.rs for the rules.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Prompt {
+    /// The question.
+    pub text: String,
+    /// "confirm" (approve / deny) | "single" | "multi" | "text" (free text only).
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<PromptOption>,
+    /// The answer may carry free text next to (or instead of) the options.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_text: bool,
+    /// When the request stops accepting an answer (ms since the epoch); None: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PromptOption {
+    /// What the answer names (chosen by the sender, unique in the request).
+    pub id: String,
+    /// What the button says. Empty only for the two options of a "confirm" request
+    /// ("approve", "deny"): the app then shows its own words for them.
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PromptAnswer {
+    /// Message id of the request.
+    pub target_id: String,
+    /// Ids of the chosen options.
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// A request to stop (engine/agent_control.rs): the sender's current session, if any.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct StopRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// A "/" command of an agent: the same shape and rules as a bot's.
+pub use crate::model::BotCommand as AgentCommand;
+
+/// The session a message belongs to (engine/sessions.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SessionRef {
+    /// UUID chosen by the owner of the session.
+    pub id: String,
+    /// Set by the owner of the session (absent while untitled, and on echoes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// A title proposed for a session of the recipient's.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SessionTitle {
+    pub id: String,
+    pub title: String,
+}
+
+/// The sessions of one direct conversation as a device of ours has them, sent whole to our
+/// other devices after every change (engine/sessions.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SessionsState {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// When `enabled` / `current` last changed (ms, the changing device's clock).
+    pub at: i64,
+    #[serde(default)]
+    pub sessions: Vec<SyncedSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SyncedSession {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    /// "auto" | "agent" | "user"
+    #[serde(default)]
+    pub title_source: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub legacy: bool,
+    pub created_at: i64,
+    /// When its title or pin last changed (ms).
+    #[serde(default)]
+    pub changed_at: i64,
+    /// Deleted (a tombstone): never comes back, whatever an older state says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    /// The legacy session only: its messages sent up to this time were deleted (ms; 0: never).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cleared_at: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +336,10 @@ pub enum SyncMessage {
     /// A device of ours found the vault incomplete or rolled back (engine/vault.rs): upload
     /// the records again.
     VaultResend,
+    /// The sessions of our direct conversation with `peer` changed on another device
+    /// (engine/sessions.rs). Apps from before sessions cannot decode this variant: they drop
+    /// the whole payload as undecodable (engine/receive.rs), which is all they should do.
+    Sessions { peer: String, state: SessionsState },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

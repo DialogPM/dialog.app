@@ -45,6 +45,8 @@ pub struct NewMessage {
     pub wants_human: bool,
     /// Our assistant's replies only (local, never sent).
     pub assistant_meta: Option<AssistantMeta>,
+    /// The session the message belongs to (engine/sessions.rs).
+    pub session_id: Option<String>,
 }
 
 /// A raw row of the messages table.
@@ -78,6 +80,8 @@ pub struct MessageRow {
     pub assistant: Option<String>,
     pub wants_human: bool,
     pub assistant_meta: Option<AssistantMeta>,
+    /// The session the message belongs to (engine/sessions.rs).
+    pub session_id: Option<String>,
 }
 
 impl MessageRow {
@@ -90,7 +94,7 @@ impl MessageRow {
 
 pub const MESSAGE_COLUMNS: &str = "id, conversation_id, sender_account_id, outgoing, kind, body, attachments_json, \
     location_json, reply_to_id, forwarded, status, sent_at, received_at, edited_at, deleted, expires_in, expires_at, system_json, contacts_json, mentions_json, view_once, status_reason, \
-    assistant, wants_human, assistant_meta";
+    assistant, wants_human, assistant_meta, session_id";
 
 pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
     let atts: String = r.get(6)?;
@@ -125,6 +129,7 @@ pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
         assistant: r.get(22)?,
         wants_human: r.get(23)?,
         assistant_meta: assistant_meta.and_then(|m| serde_json::from_str(&m).ok()),
+        session_id: r.get(25)?,
     })
 }
 
@@ -184,8 +189,8 @@ impl Inner {
             let n = db.conn.execute(
                 "INSERT OR IGNORE INTO messages (id, conversation_id, sender_account_id, sender_device, outgoing, kind, body,
                     attachments_json, location_json, reply_to_id, forwarded, status, sent_at, received_at, expires_in,
-                    expires_at, system_json, read_local, contacts_json, mentions_json, assistant, wants_human, assistant_meta)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                    expires_at, system_json, read_local, contacts_json, mentions_json, assistant, wants_human, assistant_meta, session_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                 params![
                     m.id,
                     m.conversation_id,
@@ -210,22 +215,26 @@ impl Inner {
                     m.assistant,
                     m.wants_human,
                     m.assistant_meta.as_ref().map(serde_json::to_string).transpose()?,
+                    m.session_id,
                 ],
             )?;
             n > 0
         };
         if inserted {
-            let db = self.db.borrow();
-            db.conn.execute(
-                "UPDATE conversations SET updated_at = MAX(updated_at, ?2), hidden = 0 WHERE id = ?1",
-                params![m.conversation_id, m.sent_at.min(m.received_at + 60_000)],
-            )?;
-            if !m.outgoing && m.system.is_none() {
+            {
+                let db = self.db.borrow();
                 db.conn.execute(
-                    "UPDATE conversations SET unread_count = unread_count + 1, archived = CASE WHEN muted_until IS NULL THEN 0 ELSE archived END WHERE id = ?1",
-                    [&m.conversation_id],
+                    "UPDATE conversations SET updated_at = MAX(updated_at, ?2), hidden = 0 WHERE id = ?1",
+                    params![m.conversation_id, m.sent_at.min(m.received_at + 60_000)],
                 )?;
+                if !m.outgoing && m.system.is_none() {
+                    db.conn.execute(
+                        "UPDATE conversations SET unread_count = unread_count + 1, archived = CASE WHEN muted_until IS NULL THEN 0 ELSE archived END WHERE id = ?1",
+                        [&m.conversation_id],
+                    )?;
+                }
             }
+            self.on_session_message(&m.conversation_id, m.session_id.as_deref());
         }
         Ok(inserted)
     }
@@ -337,6 +346,8 @@ impl Inner {
             assistant: row.assistant.clone(),
             wants_human: row.wants_human,
             assistant_meta: if row.outgoing { row.assistant_meta.clone() } else { None },
+            prompt: self.prompt_view(row),
+            session_id: row.session_id.clone(),
         })
     }
 
@@ -347,14 +358,20 @@ impl Inner {
     pub fn emit_message(&self, id: &str, is_new_incoming: bool) {
         match self.message_row(id) {
             Ok(Some(row)) => match self.message_model(&row) {
-                Ok(message) => self.emit(
-                    "message",
-                    &serde_json::json!({
+                Ok(message) => {
+                    let mut payload = serde_json::json!({
                         "conversation_id": row.conversation_id,
                         "message": message,
                         "is_new_incoming": is_new_incoming,
-                    }),
-                ),
+                    });
+                    // A session of the peer's (engine/sessions.rs): its title and whether this
+                    // is the first message seen in it (for agents, crates/dialog-agent).
+                    if let Some((title, first)) = self.peer_session_info(&row) {
+                        payload["session_title"] = serde_json::json!(Some(title).filter(|t| !t.is_empty()));
+                        payload["session_new"] = serde_json::json!(first);
+                    }
+                    self.emit("message", &payload)
+                }
                 Err(e) => log::warn!("message model {id}: {e}"),
             },
             Ok(None) => {}
@@ -603,6 +620,7 @@ impl Inner {
             assistant: None,
             wants_human: false,
             assistant_meta: None,
+            session_id: self.session_for_local(conv_id),
         })?;
         if inserted {
             self.emit_message(&id, false);
@@ -619,14 +637,35 @@ impl Inner {
     /// whose clock is a minute off would see their messages interleaved with ours out of
     /// order. `before` is a `received_at` cursor (the UI passes the oldest shown message's).
     pub fn get_messages(&self, conv_id: &str, before: Option<i64>, limit: Option<i64>) -> Result<Vec<Message>> {
+        self.get_messages_in(conv_id, before, limit, None)
+    }
+
+    /// [`Self::get_messages`] of one session only (engine/sessions.rs): for the legacy
+    /// session, its own messages and those that belong to none of our sessions.
+    pub fn get_messages_in(&self, conv_id: &str, before: Option<i64>, limit: Option<i64>, session_id: Option<&str>) -> Result<Vec<Message>> {
         let limit = limit.unwrap_or(50).clamp(1, 500);
+        let filter = match session_id {
+            None => super::sessions::SessionFilter::All,
+            Some(s) => self.session_filter(conv_id, s)?,
+        };
         let rows: Vec<MessageRow> = {
             let db = self.db.borrow();
+            let (cond, sid) = match &filter {
+                super::sessions::SessionFilter::All => ("", None),
+                super::sessions::SessionFilter::Only(s) => (" AND session_id = ?4", Some(s.as_str())),
+                super::sessions::SessionFilter::Legacy(s) => (
+                    " AND (session_id IS NULL OR session_id = ?4 OR session_id NOT IN (SELECT id FROM chat_sessions WHERE conversation_id = ?1 AND deleted = 0))",
+                    Some(s.as_str()),
+                ),
+            };
             let mut st = db.conn.prepare(&format!(
-                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 AND received_at < ?2 ORDER BY received_at DESC, rowid DESC LIMIT ?3"
+                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 AND received_at < ?2{cond} ORDER BY received_at DESC, rowid DESC LIMIT ?3"
             ))?;
-            let rows = st.query_map(params![conv_id, before.unwrap_or(i64::MAX), limit], message_from_row)?;
-            rows.collect::<rusqlite::Result<_>>()?
+            let rows = match sid {
+                Some(sid) => st.query_map(params![conv_id, before.unwrap_or(i64::MAX), limit, sid], message_from_row)?.collect::<rusqlite::Result<_>>()?,
+                None => st.query_map(params![conv_id, before.unwrap_or(i64::MAX), limit], message_from_row)?.collect::<rusqlite::Result<_>>()?,
+            };
+            rows
         };
         rows.iter().map(|r| self.message_model(r)).collect()
     }
@@ -679,8 +718,15 @@ impl Inner {
                 return Err(CoreError::invalid("quoted message not found"));
             }
         }
+        let session_id = self.session_for_send(&conv.id, req.session_id.as_deref())?;
+        if let (Some(s), Some(t)) = (&session_id, &text) {
+            self.auto_title_session(&conv.id, s, t)?;
+        }
         let now = now_ms();
         let me = self.me()?;
+        if let Some(s) = &session_id {
+            self.announce_session_start(&conv.id, s, now)?;
+        }
         self.insert_message(NewMessage {
             id: id.clone(),
             conversation_id: conv.id.clone(),
@@ -703,6 +749,7 @@ impl Inner {
             assistant: None,
             wants_human: req.wants_human,
             assistant_meta: None,
+            session_id,
         })?;
         // The user wrote here themself: our assistant steps back (engine/assistant).
         self.assistant_on_human_outgoing(&conv.id);
@@ -737,6 +784,8 @@ impl Inner {
                 view_once: row.view_once != 0,
                 assistant: row.assistant.clone(),
                 wants_human: row.wants_human,
+                prompt: self.prompt_of(&row.id),
+                session: self.session_ref_of(&row),
                 sent_at: row.sent_at,
                 ..Default::default()
             },
@@ -769,6 +818,9 @@ impl Inner {
         let text = if mentions.is_empty() { text.trim() } else { text };
         if !row.outgoing || row.deleted || row.kind == "system" || row.view_once != 0 {
             return Err(CoreError::invalid("only your own messages can be edited"));
+        }
+        if self.prompt_of(id).is_some() {
+            return Err(CoreError::invalid("a request cannot be edited: cancel it and send another"));
         }
         if text.is_empty() || text.chars().count() > MAX_TEXT {
             return Err(CoreError::invalid("invalid text"));
@@ -861,8 +913,15 @@ impl Inner {
         for conv_id in conv_ids {
             let conv = self.conversation_row(conv_id)?;
             self.check_can_send(&conv)?;
+            let session_id = self.session_for_send(&conv.id, None)?;
             for r in &rows {
+                if let (Some(s), Some(t)) = (&session_id, &r.body) {
+                    self.auto_title_session(&conv.id, s, t)?;
+                }
                 let now = now_ms();
+                if let Some(s) = &session_id {
+                    self.announce_session_start(&conv.id, s, now)?;
+                }
                 let id = new_id();
                 let attachments = r
                     .attachments
@@ -893,6 +952,7 @@ impl Inner {
                     assistant: None,
                     wants_human: false,
                     assistant_meta: None,
+                    session_id: session_id.clone(),
                 })?;
                 self.enqueue(&Job::Message { message_id: id.clone() })?;
                 self.emit_message(&id, false);
@@ -906,6 +966,11 @@ impl Inner {
     }
 
     pub fn mark_read(&self, conv_id: &str) -> Result<()> {
+        // With sessions on (engine/sessions.rs), only the current session is read: the
+        // others keep their unread messages until they are opened.
+        if let Some(filter) = self.current_session_filter(conv_id)? {
+            return self.mark_session_read(conv_id, &filter);
+        }
         let unread: Vec<(String, String)> = {
             let db = self.db.borrow();
             let mut st = db.conn.prepare(
@@ -920,6 +985,11 @@ impl Inner {
             db.conn.execute("UPDATE conversations SET unread_count = 0 WHERE id = ?1", [conv_id])?;
         }
         self.start_expiry_timers("conversation_id = ?1", conv_id)?;
+        self.after_mark_read(conv_id, unread)
+    }
+
+    /// Read receipts and the sync to our other devices for messages just marked read.
+    pub(super) fn after_mark_read(&self, conv_id: &str, unread: Vec<(String, String)>) -> Result<()> {
         self.emit_conversation(conv_id);
         if unread.is_empty() {
             return Ok(());

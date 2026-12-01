@@ -27,6 +27,7 @@ import 'starred_page.dart';
 import '../conversation/assistant.dart' show AssistantModePill;
 import '../conversation/view_once_bubble.dart' show viewOnceLabel;
 import '../groups/invite_pages.dart';
+import '../prompts/prompt_card.dart' show promptPreview;
 
 List<Conversation> sortConversations(Iterable<Conversation> list) => list.toList()
   ..sort((a, b) {
@@ -76,7 +77,8 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
     final filter = ref.watch(storeProvider.select((s) => s.chatFilter));
     final dndUntil = ref.watch(prefsProvider.select((p) => p.dndUntil));
     final q = _q;
-    final all = conversations.values;
+    // Empty direct chats are not listed until they have a message; a search still finds them.
+    final all = q.isNotEmpty ? conversations.values : conversations.values.where((c) => !c.isEmptyChat);
     final archivedCount = all.where((c) => c.archived).length;
     final unreadCount = all.where((c) => !c.archived && c.unreadCount > 0).length;
     final requestCount = all.where((c) => c.isRequest).length;
@@ -387,7 +389,9 @@ class ChatListItem extends ConsumerWidget {
                   : context.t('message.groupEvent'))
               : last.viewOnce
                   ? viewOnceLabel(last.kind, lang)
-                  : previewText(last.kind, last.text, lang, mediaExpired: last.mediaExpired);
+                  : last.prompt != null
+                      ? promptPreview(last.text)
+                      : previewText(last.kind, last.text, lang, mediaExpired: last.mediaExpired);
       final prefix = conv.isGroup && !last.deleted && last.kind != 'system' && !last.outgoing && (last.senderName?.isNotEmpty ?? false)
           ? '${last.senderName!.split(' ').first}: '
           : '';

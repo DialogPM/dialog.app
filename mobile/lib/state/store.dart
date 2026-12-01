@@ -15,20 +15,35 @@ class ConvMessages {
   final bool loading;
   final bool loaded;
 
-  const ConvMessages({this.ids = const [], this.hasMore = true, this.loading = false, this.loaded = false});
+  /// The session these messages were loaded for (features/sessions); null: the whole
+  /// conversation (sessions off).
+  final String? sessionId;
+
+  /// [sessionId] is the "Earlier conversation" session: messages without a session belong to it.
+  final bool legacy;
+
+  const ConvMessages({this.ids = const [], this.hasMore = true, this.loading = false, this.loaded = false, this.sessionId, this.legacy = false});
 
   ConvMessages copyWith({List<String>? ids, bool? hasMore, bool? loading, bool? loaded}) => ConvMessages(
         ids: ids ?? this.ids,
         hasMore: hasMore ?? this.hasMore,
         loading: loading ?? this.loading,
         loaded: loaded ?? this.loaded,
+        sessionId: sessionId,
+        legacy: legacy,
       );
+
+  /// [m] belongs in this list: always without sessions, otherwise only the session's own.
+  bool shows(Message m) => sessionId == null || m.sessionId == sessionId || (legacy && m.sessionId == null);
 }
 
 class TypingEntry {
   final String name;
   final int at;
-  const TypingEntry(this.name, this.at);
+
+  /// An AI agent's working status ("" = no details); null for ordinary typing.
+  final String? status;
+  const TypingEntry(this.name, this.at, [this.status]);
 }
 
 class Composing {
@@ -189,7 +204,8 @@ class AppStore extends Notifier<AppData> {
   void upsertMessage(Message m) {
     final messages = {...state.messages, m.id: m};
     final cm = state.convMessages[m.conversationId];
-    if (cm == null || !cm.loaded) {
+    // A message of another session than the one on screen is kept, but not listed.
+    if (cm == null || !cm.loaded || !cm.shows(m)) {
       state = state.copyWith(messages: messages);
       return;
     }
@@ -211,19 +227,28 @@ class AppStore extends Notifier<AppData> {
   }
 
   /// Adds a page of messages (any order) to a conversation.
-  void addMessagePage(String conversationId, List<Message> page, bool hasMore, {bool reset = false}) {
+  /// [session] (with [reset]): the session the page belongs to, null for the whole conversation.
+  void addMessagePage(String conversationId, List<Message> page, bool hasMore, {bool reset = false, Session? session}) {
     final messages = {...state.messages};
     for (final m in page) {
       messages[m.id] = m;
     }
-    final prev = reset ? const <String>[] : (state.convMessages[conversationId]?.ids ?? const <String>[]);
+    final cur = state.convMessages[conversationId];
+    final prev = reset ? const <String>[] : (cur?.ids ?? const <String>[]);
     final set = <String>{...prev, ...page.map((m) => m.id)};
     final ids = set.toList()..sort((a, b) => (messages[a]?.receivedAt ?? 0).compareTo(messages[b]?.receivedAt ?? 0));
     state = state.copyWith(
       messages: messages,
       convMessages: {
         ...state.convMessages,
-        conversationId: ConvMessages(ids: ids, hasMore: hasMore, loading: false, loaded: true),
+        conversationId: ConvMessages(
+          ids: ids,
+          hasMore: hasMore,
+          loading: false,
+          loaded: true,
+          sessionId: reset ? session?.id : cur?.sessionId,
+          legacy: reset ? (session?.legacy ?? false) : (cur?.legacy ?? false),
+        ),
       },
     );
   }
@@ -233,19 +258,28 @@ class AppStore extends Notifier<AppData> {
     state = state.copyWith(convMessages: {...state.convMessages, conversationId: cm.copyWith(loading: loading)});
   }
 
-  void clearConvMessages(String conversationId) => state = state.copyWith(convMessages: {
-        ...state.convMessages,
-        conversationId: const ConvMessages(ids: [], hasMore: false, loaded: true),
-      });
+  void clearConvMessages(String conversationId) {
+    final cur = state.convMessages[conversationId];
+    state = state.copyWith(convMessages: {
+      ...state.convMessages,
+      conversationId: ConvMessages(ids: const [], hasMore: false, loaded: true, sessionId: cur?.sessionId, legacy: cur?.legacy ?? false),
+    });
+  }
+
+  /// Forgets the loaded messages of a conversation (loaded again when it is opened).
+  void dropConvMessages(String conversationId) {
+    final convMessages = {...state.convMessages}..remove(conversationId);
+    state = state.copyWith(convMessages: convMessages);
+  }
 
   void upsertContact(Contact c) => state = state.copyWith(contacts: {...state.contacts, c.accountId: c});
 
   void upsertGroup(GroupInfo g) => state = state.copyWith(groups: {...state.groups, g.conversationId: g});
 
-  void setTyping(String conversationId, String accountId, String name, bool typing) {
+  void setTyping(String conversationId, String accountId, String name, bool typing, {String? status}) {
     final cur = {...(state.typing[conversationId] ?? const <String, TypingEntry>{})};
     if (typing) {
-      cur[accountId] = TypingEntry(name, DateTime.now().millisecondsSinceEpoch);
+      cur[accountId] = TypingEntry(name, DateTime.now().millisecondsSinceEpoch, status);
     } else {
       cur.remove(accountId);
     }
