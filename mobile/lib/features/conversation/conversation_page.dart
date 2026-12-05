@@ -190,6 +190,7 @@ class _ChatHeader extends ConsumerWidget {
       ],
       SheetAction(label: context.t('chat.searchIn'), icon: 'search', onTap: onSearch),
       SheetAction(label: context.t(conv.isGroup ? 'group.info' : 'contact.info'), icon: 'info', onTap: () => openInfo(conv.id)),
+      addContactAction(context, conv),
       SheetAction(
         label: context.t('contact.rename'),
         icon: 'user',

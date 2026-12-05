@@ -185,6 +185,10 @@ class GroupCallUi {
 /// The group call of this device (ringing or joined), null when there is none.
 final groupCallState = ValueNotifier<GroupCallUi?>(null);
 
+/// The group call screen was minimized: the app is usable and a bar on top shows the call
+/// (features/calls/group_call_screen.dart). Back to false when the call ends.
+final groupCallMinimized = ValueNotifier<bool>(false);
+
 /// Calls in progress by conversation (for the "Join" banner).
 final groupCallsOngoing = ValueNotifier<Map<String, GroupCallInfo>>(const {});
 
@@ -649,6 +653,7 @@ void _cleanup({bool local = false}) {
   _session = null;
   _recordingAccounts = const [];
   groupCallState.value = null;
+  groupCallMinimized.value = false;
   // Released after the call screen has dropped its renderers (next frames).
   Future<void>.delayed(const Duration(milliseconds: 400), () async {
     for (final t in stream?.getTracks() ?? const <MediaStreamTrack>[]) {

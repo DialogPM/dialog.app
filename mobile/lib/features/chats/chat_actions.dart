@@ -344,9 +344,31 @@ SheetAction sessionsToggleAction(BuildContext context, Conversation conv) => She
       onTap: () => setSessionsEnabled(conv.id, !conv.sessionsEnabled),
     );
 
+/// "Add to contacts": someone who wrote to us is not a contact until we save them, and only
+/// contacts are offered when starting a new chat. Saving keeps their profile name; "Edit
+/// name" can give them our own name afterwards.
+SheetAction addContactAction(BuildContext context, Conversation conv) => SheetAction(
+      label: context.t('contact.add'),
+      icon: 'user',
+      hidden: conv.isGroup || conv.bot != null || conv.peerAccountId == null || conv.peerIsContact,
+      onTap: () => unawaited(addToContacts(conv)),
+    );
+
+Future<void> addToContacts(Conversation conv) async {
+  final id = conv.peerAccountId;
+  if (id == null) return;
+  final c = await attempt(() => backend.renameContact(id, null));
+  if (c == null) return;
+  store.upsertContact(c);
+  // The conversation says whether its peer is a contact (the menu item goes away).
+  unawaited(reloadConversations());
+  notifyOk(tr('contactCard.added'));
+}
+
 List<SheetAction> listActions(BuildContext context, Conversation conv) {
   final muted = conv.isMuted();
   return [
+    addContactAction(context, conv),
     SheetAction(
       label: context.t(conv.archived ? 'chat.unarchive' : 'chat.archive'),
       icon: conv.archived ? 'unarchive' : 'archive',

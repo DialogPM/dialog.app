@@ -220,6 +220,111 @@ final class PrivacyScreen {
   }
 }
 
+/// Test builds only: started by Dart in debug mode alone (services/callkit.dart), so in the
+/// App Store build it never runs and writes nothing. What happens to the call's audio when the
+/// screen locks: writes the audio session's events (interruptions,
+/// route changes, CallKit activation) and, every 3 s while a call is known to CallKit, its state
+/// and that of WebRTC's audio engine, to Library/Caches/call-audio.log (and NSLog). No names,
+/// ids or content: only audio and app state.
+enum CallAudioLog {
+  private static var enabled = false
+  private static var handle: FileHandle?
+  private static var timer: Timer?
+  private static let stamp: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm:ss.SSS"
+    return f
+  }()
+
+  static func start() {
+    guard !enabled,
+          let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    else { return }
+    let url = dir.appendingPathComponent("call-audio.log")
+    // One file per launch, readable with the phone locked.
+    FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.none])
+    handle = try? FileHandle(forWritingTo: url)
+    enabled = true
+    let nc = NotificationCenter.default
+    nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { n in
+      let type = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
+      let reason = n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt ?? 99
+      let options = n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 99
+      add("INTERRUPTION type=\(type == 1 ? "began" : "ended") reason=\(reason) options=\(options)")
+      state()
+    }
+    nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { n in
+      add("ROUTE CHANGE reason=\(n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 99)")
+      state()
+    }
+    nc.addObserver(forName: AVAudioSession.mediaServicesWereLostNotification, object: nil, queue: .main) { _ in add("MEDIA SERVICES LOST") }
+    nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in add("MEDIA SERVICES RESET") }
+    nc.addObserver(forName: NSNotification.Name.AVAudioEngineConfigurationChange, object: nil, queue: .main) { _ in
+      add("ENGINE CONFIGURATION CHANGE")
+      state()
+    }
+    for (name, label) in [
+      (UIApplication.willResignActiveNotification, "APP will resign active"),
+      (UIApplication.didEnterBackgroundNotification, "APP did enter background"),
+      (UIApplication.willEnterForegroundNotification, "APP will enter foreground"),
+      (UIApplication.didBecomeActiveNotification, "APP did become active"),
+      (UIApplication.protectedDataWillBecomeUnavailableNotification, "DEVICE locked (protected data unavailable)"),
+      (UIApplication.protectedDataDidBecomeAvailableNotification, "DEVICE unlocked (protected data available)"),
+    ] {
+      nc.addObserver(forName: name, object: nil, queue: .main) { _ in
+        add(label)
+        state()
+      }
+    }
+    add("log started")
+  }
+
+  /// One line (CallKit and call events are added by VoipCalls).
+  static func add(_ line: String) {
+    guard enabled else { return }
+    let text = "\(stamp.string(from: Date())) \(line)"
+    NSLog("[call-audio] %@", line)
+    if let data = (text + "\n").data(using: .utf8) { handle?.write(data) }
+  }
+
+  /// The audio session and WebRTC's audio engine, now.
+  static func state() {
+    guard enabled else { return }
+        let s = AVAudioSession.sharedInstance()
+    let rtc = RTCAudioSession.sharedInstance()
+    let adm = FlutterWebRTCPlugin.sharedSingleton()?.peerConnectionFactory?.audioDeviceModule
+    let app: String
+    switch UIApplication.shared.applicationState {
+    case .active: app = "active"
+    case .inactive: app = "inactive"
+    case .background: app = "background"
+    @unknown default: app = "?"
+    }
+    let outs = s.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+    let ins = s.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+    var engine = "engine=none"
+    if let adm = adm {
+      engine = "engineRunning=\(adm.isEngineRunning) recording=\(adm.isRecording) playing=\(adm.isPlaying) micMuted=\(adm.isMicrophoneMuted)"
+    }
+    add("STATE app=\(app) category=\(s.category.rawValue) mode=\(s.mode.rawValue) options=\(s.categoryOptions.rawValue) "
+      + "in=[\(ins)] out=[\(outs)] inputAvailable=\(s.isInputAvailable) otherAudio=\(s.isOtherAudioPlaying) "
+      + "rtcActive=\(rtc.isActive) rtcManual=\(rtc.useManualAudio) rtcEnabled=\(rtc.isAudioEnabled) \(engine) "
+      + "remaining=\(Int(min(UIApplication.shared.backgroundTimeRemaining, 99999)))")
+  }
+
+  /// Every 3 s while a call is in progress.
+  static func follow(_ on: Bool) {
+    guard enabled, on != (timer != nil) else { return }
+    timer?.invalidate()
+    timer = nil
+    add(on ? "CALL known to CallKit" : "NO call left")
+    state()
+    if on {
+      timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in state() }
+    }
+  }
+}
+
 /// The app's name as shown on the home screen (Info.plist, set by scripts/brand.mjs); used on
 /// the system call screen when the caller's name is not shown.
 let appDisplayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
@@ -250,7 +355,9 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   private var pending: [(String, [String: Any])] = []
   private var token: String?
   /// Call id -> CallKit call.
-  private var calls: [String: UUID] = [:]
+  private var calls: [String: UUID] = [:] {
+    didSet { if calls.isEmpty != oldValue.isEmpty { CallAudioLog.follow(!calls.isEmpty) } }
+  }
   /// Calls answered on the system screen (or in the app), and our outgoing calls.
   private var answered = Set<String>()
   private var outgoing = Set<String>()
@@ -307,6 +414,10 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
       pending = []
       for (method, a) in events { channel?.invokeMethod(method, arguments: a) }
       result(nil)
+    case "audioLog":
+      CallAudioLog.start()
+      CallAudioLog.follow(!calls.isEmpty)
+      result(nil)
     case "getVoipToken":
       result(token)
     case "updateCall":
@@ -342,6 +453,12 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
         let muted = args["muted"] as? Bool ?? false
         controller.request(CXTransaction(action: CXSetMutedCallAction(call: uuid, muted: muted))) { _ in }
       }
+      result(nil)
+    case "setProximity":
+      // Voice call on the earpiece: the screen goes dark at the ear (the app stays active, the
+      // call is not touched), so the cheek presses nothing and the phone need not be locked,
+      // which on the earpiece ends a call (the side button, an iOS rule for CallKit calls).
+      UIDevice.current.isProximityMonitoringEnabled = args["on"] as? Bool ?? false
       result(nil)
     case "endCall":
       if let uuid = calls.removeValue(forKey: callId) {
@@ -397,6 +514,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
       DispatchQueue.main.async {
         guard let self = self else { return }
         if let error = error {
+          CallAudioLog.add("CALLKIT start call refused")
           NSLog("CallKit start call failed: \(error)")
           if self.calls[callId] == uuid {
             self.calls.removeValue(forKey: callId)
@@ -468,6 +586,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
       guard let self = self else { return }
       self.audioTimer = nil
       if !self.audioActive && !self.calls.isEmpty {
+        CallAudioLog.add("CALLKIT did not activate the audio session within 2.5 s")
         NSLog("CallKit did not activate the audio session: starting WebRTC audio anyway")
         RTCAudioSession.sharedInstance().isAudioEnabled = true
       }
@@ -580,6 +699,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   // MARK: CXProviderDelegate
 
   func providerDidReset(_ provider: CXProvider) {
+    CallAudioLog.add("CALLKIT provider reset")
     for t in timers.values { t.invalidate() }
     timers.removeAll()
     for id in calls.keys { send("end", ["call_id": id]) }
@@ -606,6 +726,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   }
 
   func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+    CallAudioLog.add("CALLKIT end call action (system screen or side button)")
     // Ended on the system screen (or "End & Accept" for another call): the app hangs up.
     // Calls the app ended itself are already gone from `calls`.
     if let id = callId(for: action.callUUID) {
@@ -622,6 +743,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
     // Mute button of the system call screen; the app's mute requests come back here too and
     // change nothing there.
+    CallAudioLog.add("CALLKIT mute action muted=\(action.isMuted)")
     if let id = callId(for: action.callUUID) {
       send("mute", ["call_id": id, "muted": action.isMuted])
     }
@@ -631,6 +753,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
     // Calls cannot be held ("Hold & Accept" for another call): held means muted here; the
     // audio session itself goes to the other call and comes back with didActivate.
+    CallAudioLog.add("CALLKIT hold action held=\(action.isOnHold)")
     if let id = callId(for: action.callUUID) {
       send("mute", ["call_id": id, "muted": action.isOnHold])
     }
@@ -639,6 +762,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
 
   func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
     audioActive = true
+    CallAudioLog.add("CALLKIT did activate audio session")
     let rtc = RTCAudioSession.sharedInstance()
     rtc.audioSessionDidActivate(audioSession)
     rtc.isAudioEnabled = true
@@ -646,6 +770,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
 
   func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
     audioActive = false
+    CallAudioLog.add("CALLKIT did deactivate audio session")
     let rtc = RTCAudioSession.sharedInstance()
     rtc.audioSessionDidDeactivate(audioSession)
     rtc.isAudioEnabled = false

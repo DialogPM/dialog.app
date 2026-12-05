@@ -7,10 +7,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../../app/nav.dart' show openChat;
 import '../../core/backend.dart';
 import '../../l10n/i18n.dart';
 import '../../state/call_settings.dart' show callSettings;
 import '../../state/calls.dart' show callState;
+import '../../state/events.dart' show appInForeground;
 import '../../state/group_calls.dart';
 import '../../theme/app_theme.dart';
 import '../../util/conference.dart';
@@ -30,9 +32,113 @@ class GroupCallLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<GroupCallUi?>(
-      valueListenable: groupCallState,
-      builder: (context, call, _) => call == null ? const SizedBox.shrink() : Positioned.fill(child: _GroupCallScreen(call: call)),
+    return ListenableBuilder(
+      listenable: Listenable.merge([groupCallState, groupCallMinimized]),
+      builder: (context, _) {
+        final call = groupCallState.value;
+        // Minimized: the bar on top stands for the screen (CallOverlay, call_screen.dart). A
+        // call that rings is always shown whole.
+        if (call == null || (groupCallMinimized.value && call.phase != GroupCallPhase.incoming)) return const SizedBox.shrink();
+        return Positioned.fill(child: _GroupCallScreen(call: call));
+      },
+    );
+  }
+}
+
+/// Bar on top of the app while a group call is minimized: which group, how long, and
+/// mute / speaker / leave. Tapping it reopens the call screen.
+class GroupOngoingCallBar extends StatefulWidget {
+  const GroupOngoingCallBar({super.key, required this.call});
+  final GroupCallUi call;
+
+  @override
+  State<GroupOngoingCallBar> createState() => _GroupOngoingCallBarState();
+}
+
+class _GroupOngoingCallBarState extends State<GroupOngoingCallBar> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && appInForeground) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final call = widget.call;
+    final video = call.video || (call.hasCamera && call.cameraOn);
+    final status = call.phase == GroupCallPhase.active && call.joinedAt != null
+        ? formatDuration(DateTime.now().millisecondsSinceEpoch - call.joinedAt!)
+        : context.t('call.connecting');
+    Widget icon(String name, VoidCallback onTap, {Color? bg, bool rotate = false, String? label}) => Semantics(
+          button: true,
+          label: label,
+          child: InkResponse(
+            onTap: onTap,
+            radius: 22,
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(color: bg ?? Colors.white.withValues(alpha: 0.14), shape: BoxShape.circle),
+              alignment: Alignment.center,
+              child: Transform.rotate(angle: rotate ? 2.36 : 0, child: AppIcon(name, size: 18, color: _fg)),
+            ),
+          ),
+        );
+    return Material(
+      key: const ValueKey('group-call-bar'),
+      color: Color.lerp(context.tk.accent, const Color(0xFF0B1210), 0.55),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: CallOverlay.barHeight,
+          child: Row(children: [
+            Expanded(
+              child: InkWell(
+                onTap: () => groupCallMinimized.value = false,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(children: [
+                    AppIcon(video ? 'video' : 'phone', size: 18, color: _fg),
+                    const SizedBox(width: 10),
+                    // Someone records: said here too, for as long as it lasts.
+                    if (call.recorderNames.isNotEmpty) ...[
+                      Container(width: 9, height: 9, decoration: const BoxDecoration(color: _danger, shape: BoxShape.circle)),
+                      const SizedBox(width: 8),
+                    ],
+                    Flexible(
+                      child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(call.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(14.5, weight: 700, color: _fg)),
+                        Text('$status · ${context.t('mobile.call.tapToReturn')}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12, color: _fg.withValues(alpha: 0.8))),
+                      ]),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
+            icon(call.muted ? 'micoff' : 'mic', toggleGroupMute, bg: call.muted ? Colors.white.withValues(alpha: 0.32) : null,
+                label: context.t(call.muted ? 'call.unmute' : 'call.mute')),
+            const SizedBox(width: 8),
+            if (!video) ...[
+              icon('speaker', () => unawaited(toggleGroupSpeaker()), bg: call.speaker ? Colors.white.withValues(alpha: 0.32) : null,
+                  label: context.t('mobile.call.speaker')),
+              const SizedBox(width: 8),
+            ],
+            icon('phone', () => unawaited(leaveGroupCall()), bg: _danger, rotate: true, label: context.t('groupCall.leave')),
+            const SizedBox(width: 12),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -172,7 +278,31 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
         SafeArea(
           child: Column(children: [
             if (recording != null) _RecordingBanner(text: recording),
-            Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 8), child: _header(context, status, mono: call.joinedAt != null)),
+            // Minimize (the call goes on in a bar on top of the app) and the group's chat.
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6, top: 6),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    key: const ValueKey('group-call-minimize'),
+                    tooltip: context.t('mobile.call.minimize'),
+                    onPressed: () => groupCallMinimized.value = true,
+                    icon: Transform.rotate(angle: 1.5708, child: const AppIcon('chevron', size: 26, color: _fg)),
+                  ),
+                  IconButton(
+                    key: const ValueKey('group-call-chat'),
+                    tooltip: context.t('call.chat'),
+                    onPressed: () {
+                      groupCallMinimized.value = true;
+                      openChat(call.conversationId);
+                    },
+                    icon: const AppIcon('chat', size: 24, color: _fg),
+                  ),
+                ]),
+              ),
+            ),
+            Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 8), child: _header(context, status, mono: call.joinedAt != null)),
             if (sharer != null)
               Expanded(
                 flex: 3,

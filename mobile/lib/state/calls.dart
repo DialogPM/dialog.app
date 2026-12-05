@@ -777,6 +777,9 @@ const _qualityEvery = Duration(seconds: 2);
 Future<void> _checkQuality(_Session s) async {
   final pc = s.pc;
   if (_session != s || s.ended || pc == null) return;
+  // Battery: with the app off screen nobody sees the notice, and without our camera there is
+  // nothing to stop either. The meter works on differences, so skipped samples lose nothing.
+  if (!appInForeground && callState.value?.cameraOn != true) return;
   final Quality q;
   try {
     q = await s.meter.sample(pc);

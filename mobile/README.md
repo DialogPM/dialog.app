@@ -146,5 +146,6 @@ plus the mobile-only strings in `tool/mobile_strings.json` (the shared ones alwa
 python3 tool/gen_strings.py
 ```
 
-The language follows the system (Romanian, English or Italian; English otherwise) unless one is
-chosen in Settings → Language.
+The language follows the system (when it is one of the 23 supported languages, `kLanguages` in
+`lib/l10n/i18n.dart`, the same as on desktop; English otherwise) unless one is chosen in
+Settings → Language.

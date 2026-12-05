@@ -6,11 +6,13 @@
 //   process is not frozen with the screen locked; the proximity wake lock is held for voice
 //   calls on the earpiece.
 // - iOS: CallKit (services/callkit.dart) is driven from calls.dart / group_calls.dart directly,
-//   where the events happen.
+//   where the events happen. Only the proximity sensor is switched from here, for voice calls
+//   on the earpiece (screen dark at the ear, as on Android).
 
 import 'dart:async';
 
 import '../l10n/i18n.dart';
+import '../services/callkit.dart';
 import '../services/ongoing_call.dart';
 import 'calls.dart';
 import 'group_calls.dart';
@@ -19,7 +21,7 @@ import 'group_calls.dart';
 
 /// Starts following [callState] and [groupCallState] (main.dart).
 void initCallSystem() {
-  if (!OngoingCall.supported) return;
+  if (!OngoingCall.supported && !CallKit.supported) return;
   OngoingCall.onHangUp = () {
     if (callState.value != null) {
       unawaited(hangUp());
@@ -59,6 +61,10 @@ void _sync() {
       video: video,
     ));
   }
-  if ((prev?.proximity ?? false) != next.proximity) unawaited(OngoingCall.setProximity(next.proximity));
+  if ((prev?.proximity ?? false) != next.proximity) {
+    // Each one is a no-op off its platform.
+    unawaited(OngoingCall.setProximity(next.proximity));
+    unawaited(CallKit.setProximity(next.proximity));
+  }
   if (!active && prev?.active == true) unawaited(OngoingCall.stop());
 }

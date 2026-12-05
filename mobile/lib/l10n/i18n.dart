@@ -36,6 +36,9 @@ const List<({String code, String label})> kLanguages = [
   (code: 'zh', label: '简体中文'),
   (code: 'ja', label: '日本語'),
   (code: 'ko', label: '한국어'),
+  (code: 'bn', label: 'বাংলা'),
+  (code: 'bg', label: 'Български'),
+  (code: 'fi', label: 'Suomi'),
 ];
 
 /// Language of the system if supported, otherwise English.
@@ -79,6 +82,7 @@ String pluralCategory(String lang, int n) {
     case 'pt':
     case 'hi':
     case 'fa':
+    case 'bn':
       return n == 0 || n == 1 ? 'one' : 'other';
     case 'id':
     case 'ja':

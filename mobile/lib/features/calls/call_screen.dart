@@ -10,10 +10,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../app/globals.dart';
+import '../../app/nav.dart' show openChat;
 import '../../l10n/i18n.dart';
 import '../../services/voice_fx.dart';
 import '../../state/call_audio.dart';
 import '../../state/calls.dart';
+import '../../state/events.dart' show appInForeground;
 import '../../state/group_calls.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
@@ -41,26 +43,31 @@ class CallOverlay extends StatelessWidget {
     // call leaves the app usable, pushed down below the ongoing-call bar (the same widgets
     // either way, so the app keeps its state when the call is minimized or reopened).
     return ListenableBuilder(
-      listenable: Listenable.merge([callState, groupCallState, callMinimized]),
+      listenable: Listenable.merge([callState, groupCallState, callMinimized, groupCallMinimized]),
       child: child,
       builder: (context, inner) {
         final call = callState.value;
         final mini = call != null && callMinimized.value && call.phase != CallPhase.incoming;
         final full = call != null && !mini;
+        // A group call is minimized the same way (its own bar, group_call_screen.dart).
+        final group = groupCallState.value;
+        final groupMini = group != null && groupCallMinimized.value && group.phase != GroupCallPhase.incoming;
+        final groupFull = group != null && !groupMini;
         final mq = MediaQuery.of(context);
-        final top = mini ? mq.padding.top + barHeight : 0.0;
+        final top = mini || groupMini ? mq.padding.top + barHeight : 0.0;
         return Stack(children: [
           Positioned.fill(
             child: ExcludeFocus(
-              excluding: full || groupCallState.value != null,
+              excluding: full || groupFull,
               child: Padding(
                 padding: EdgeInsets.only(top: top),
-                child: MediaQuery(data: mini ? mq.removePadding(removeTop: true) : mq, child: inner!),
+                child: MediaQuery(data: mini || groupMini ? mq.removePadding(removeTop: true) : mq, child: inner!),
               ),
             ),
           ),
           if (full) Positioned.fill(child: _CallScreen(call: call)),
           if (mini) Positioned(top: 0, left: 0, right: 0, height: top, child: _OngoingCallBar(call: call)),
+          if (groupMini && !mini) Positioned(top: 0, left: 0, right: 0, height: top, child: GroupOngoingCallBar(call: group)),
           // Group calls (group_call_screen.dart).
           const GroupCallLayer(),
           // Voice effects panel of either call screen.
@@ -90,7 +97,8 @@ class _OngoingCallBarState extends State<_OngoingCallBar> {
   void initState() {
     super.initState();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      // Nothing to redraw while the app is not on screen (the call goes on in the background).
+      if (mounted && appInForeground) setState(() {});
     });
   }
 
@@ -174,6 +182,8 @@ class _CallScreen extends StatefulWidget {
 
 class _CallScreenState extends State<_CallScreen> {
   Timer? _ticker;
+  /// The call's second the duration was last drawn for.
+  int? _shownSecond;
   /// Full screen for the peer's video or screen: landscape, nothing else drawn.
   bool _fullscreen = false;
   /// Where the user dragged our camera's picture-in-picture (top-left corner); null = default.
@@ -189,7 +199,14 @@ class _CallScreenState extends State<_CallScreen> {
   void initState() {
     super.initState();
     _ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      if (widget.call.connectedAt != null && mounted) setState(() {});
+      final at = widget.call.connectedAt;
+      // Redrawn only when the shown second changes, and not while the app is off screen (the
+      // call goes on in the background; coming back rebuilds from the call's state).
+      if (at == null || !mounted || !appInForeground) return;
+      final second = (DateTime.now().millisecondsSinceEpoch - at) ~/ 1000;
+      if (second == _shownSecond) return;
+      _shownSecond = second;
+      setState(() {});
     });
   }
 
@@ -417,11 +434,23 @@ class _CallScreenState extends State<_CallScreen> {
               bottom: false,
               child: Padding(
                 padding: const EdgeInsets.all(6),
-                child: IconButton(
-                  tooltip: context.t('mobile.call.minimize'),
-                  onPressed: () => callMinimized.value = true,
-                  icon: Transform.rotate(angle: 1.5708, child: const AppIcon('chevron', size: 26, color: _fg)),
-                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: context.t('mobile.call.minimize'),
+                    onPressed: () => callMinimized.value = true,
+                    icon: Transform.rotate(angle: 1.5708, child: const AppIcon('chevron', size: 26, color: _fg)),
+                  ),
+                  // The conversation with the peer; the call goes on in the bar on top.
+                  IconButton(
+                    key: const ValueKey('call-chat'),
+                    tooltip: context.t('call.chat'),
+                    onPressed: () {
+                      callMinimized.value = true;
+                      openChat(call.conversationId);
+                    },
+                    icon: const AppIcon('chat', size: 24, color: _fg),
+                  ),
+                ]),
               ),
             ),
           ),

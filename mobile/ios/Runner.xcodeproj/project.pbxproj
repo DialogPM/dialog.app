@@ -88,6 +88,9 @@
 		C0A1B2C3D4E5F60718293A5E /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		C0A1B2C3D4E5F60718293A5F /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
 		C0A1B2C3D4E5F60718293A60 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A61 /* bn */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = bn; path = bn.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A62 /* bg */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = bg; path = bg.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A63 /* fi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fi; path = fi.lproj/Localizable.strings; sourceTree = "<group>"; };
 		D1A10E5C0000000000000001 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 		D1A10E5C0000000000000011 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		D7E9CBD29685C91098D0FF90 /* Pods-RunnerTests.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.profile.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.profile.xcconfig"; sourceTree = "<group>"; };
@@ -294,6 +297,9 @@
 				"zh-Hans",
 				ja,
 				ko,
+				bn,
+				bg,
+				fi,
 			);
 			mainGroup = 97C146E51CF9000F007C117D;
 			packageReferences = (
@@ -528,6 +534,9 @@
 				C0A1B2C3D4E5F60718293A5E /* zh-Hans */,
 				C0A1B2C3D4E5F60718293A5F /* ja */,
 				C0A1B2C3D4E5F60718293A60 /* ko */,
+				C0A1B2C3D4E5F60718293A61 /* bn */,
+				C0A1B2C3D4E5F60718293A62 /* bg */,
+				C0A1B2C3D4E5F60718293A63 /* fi */,
 			);
 			name = Localizable.strings;
 			sourceTree = "<group>";

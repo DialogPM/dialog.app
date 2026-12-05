@@ -46,6 +46,8 @@ class CallKit {
   static Future<void> init() async {
     if (!supported) return;
     _channel.setMethodCallHandler(_handle);
+    // Test builds only: a log of the call's audio session (native side, CallAudioLog).
+    if (kDebugMode) await _invoke('audioLog');
     await _invoke('ready');
   }
 
@@ -129,6 +131,11 @@ class CallKit {
     if (!known.contains(callId)) return;
     await _invoke('setMuted', {'call_id': callId, 'muted': muted});
   }
+
+  /// Screen dark while the phone is at the ear (voice call on the earpiece); the app stays
+  /// active. Without it the screen stays lit at the ear: the cheek reaches the buttons (mute),
+  /// and locking the phone instead ends a call on the earpiece (iOS rule for the side button).
+  static Future<void> setProximity(bool on) => _invoke('setProximity', {'on': on});
 
   /// The call ended (any reason) or was declined in the app. [local]: ended by the user here
   /// (an end-call action for the system), otherwise reported as ended by the other side, or as

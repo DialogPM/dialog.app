@@ -36,6 +36,9 @@
 		<string>zh-Hans</string>
 		<string>ja</string>
 		<string>ko</string>
+		<string>bn</string>
+		<string>bg</string>
+		<string>fi</string>
 	</array>
 	<key>CFBundleName</key>
 	<string>Dialog</string>

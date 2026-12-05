@@ -1,6 +1,8 @@
 // Call quality on bad networks (port of app/src/lib/callAudio.ts, 1:1 and group calls):
 // - tuneAudioSdp: Opus in-band FEC on, and RED (RFC 2198, every packet also carries the previous
-//   one) preferred when both sides support it, so lost packets do not cut the voice;
+//   one) preferred when both sides support it, so lost packets do not cut the voice; Opus DTX
+//   asked for, so the other side stops sending full-rate packets while it is silent or muted
+//   (the phone's radio rests in the pauses; the listener hears comfort noise);
 // - prioritizeAudio: the voice gets the bandwidth first, video degrades before it;
 // - QualityMeter: packet loss / round trip from getStats, for the "weak connection" notice and
 //   the automatic camera stop of video calls.
@@ -35,23 +37,27 @@ String? _payloadType(List<String> section, RegExp codec) {
   return null;
 }
 
+/// The Opus parameters this file sets itself.
+final _ours = RegExp(r'^(useinbandfec|usedtx)=', caseSensitive: false);
+
 List<String> _tuneAudioSection(List<String> section) {
   final opus = _payloadType(section, RegExp(r'^opus$', caseSensitive: false));
   if (opus == null) return section;
   final lines = [...section];
-  // Opus in-band forward error correction.
+  // Opus in-band forward error correction, and discontinuous transmission (what we ask the
+  // other side to send us: almost nothing while it is silent).
   final fmtpPrefix = 'a=fmtp:$opus ';
   final fmtp = lines.indexWhere((l) => l.startsWith(fmtpPrefix));
   if (fmtp >= 0) {
     final params = lines[fmtp]
         .substring(fmtpPrefix.length)
         .split(';')
-        .where((p) => p.isNotEmpty && !p.trim().toLowerCase().startsWith('useinbandfec='))
+        .where((p) => p.isNotEmpty && !_ours.hasMatch(p.trim()))
         .toList();
-    lines[fmtp] = '$fmtpPrefix${[...params, 'useinbandfec=1'].join(';')}';
+    lines[fmtp] = '$fmtpPrefix${[...params, 'useinbandfec=1', 'usedtx=1'].join(';')}';
   } else {
     final rtpmap = lines.indexWhere((l) => l.startsWith('a=rtpmap:$opus '));
-    lines.insert(rtpmap + 1, '${fmtpPrefix}minptime=10;useinbandfec=1');
+    lines.insert(rtpmap + 1, '${fmtpPrefix}minptime=10;useinbandfec=1;usedtx=1');
   }
   // RED first in the codec list: the other side then sends redundant audio to us.
   final red = _payloadType(lines, RegExp(r'^red$', caseSensitive: false));
