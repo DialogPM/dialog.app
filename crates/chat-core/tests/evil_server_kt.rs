@@ -298,3 +298,40 @@ async fn a_split_view_is_exposed_by_gossip() {
 
     sql(&format!("UPDATE kt_leaves SET identity_key = UNHEX('{original}') WHERE account_id = '{}'", c.account_id));
 }
+
+/// An honest server, a growing log and two checks at once: a contact's message carries a head
+/// newer than ours while a request of ours for the latest head is on its way. The answer's
+/// consistency proof starts from the head we had when we asked; it must not be judged against
+/// the head the gossip gave us in the meantime (that raised a false "fork" alert).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_growing_honest_log_raises_no_alert() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (alice, bob) = (Client::new("alice"), Client::new("bob"));
+    let (_a, b) = (alice.register().await, bob.register().await);
+    for round in 0..6 {
+        // Alice's head is the log as it is now.
+        let n0 = alice.kt_check().await.tree_size.unwrap();
+        // The log grows; Bob sees it (the head his next message would carry).
+        Client::new("carol").register().await;
+        let bobs = bob.core.run(|i| async move { i.kt_update_head().await }).await.unwrap();
+        assert!(bobs.tree_size > n0, "round {round}: the log grew");
+        // It grows again: the server is now ahead of both.
+        Client::new("dave").register().await;
+        let from = b.account_id.clone();
+        let (gossip, head) = alice
+            .core
+            .run(move |i| async move { Ok(tokio::join!(i.kt_gossip(&from, bobs), i.kt_update_head())) })
+            .await
+            .unwrap();
+        assert!(alice.kt_alerts().is_empty(), "round {round}: false alert {:?} (gossip {gossip:?}, head {head:?})", alice.kt_alerts());
+        gossip.unwrap();
+        let head = head.unwrap();
+        // Whatever the order, Alice ends on the newest head, never on the older gossiped one.
+        let kept = alice.core.run(|i| async move { i.kt_overview() }).await.unwrap().tree_size.unwrap();
+        assert_eq!(kept, head.tree_size, "round {round}: the stored head went back");
+        assert!(kept > n0 + 1, "round {round}");
+    }
+}

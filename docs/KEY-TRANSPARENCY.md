@@ -41,10 +41,21 @@ un jurnal Merkle append-only (hash-uri RFC 6962, verificare RFC 9162) cu câte o
    validă între ele → alertă `split_view`, cu ambele STH-uri semnate ca dovadă (nerepudiabilă).
 6. **Verificare în fundal**: identitățile fixate din primul mesaj primit de la un cont nou sunt verificate
    în jurnal în cel mult un minut.
+7. **Serializare** (`kt_lock`): dovada de consistență a serverului pornește de la capul cu care am
+   întrebat, iar clientul o judecă față de capul salvat când sosește răspunsul. Citirea capului, cererea
+   și salvarea se fac sub același lacăt (la fel și compararea unui cap primit prin gossip). Fără el, un
+   cap adus de mesajul unui contact între cerere și răspuns făcea ca dovada unui server cinstit să pară
+   o bifurcare (alertă `fork` falsă, apărută pe producție în decembrie 2026).
+8. **Reverificarea alertelor**: alertele `fork` și `split_view` păstrează cele două capete semnate. La
+   fiecare self-check clientul cere serverului dovada de consistență între ele; dacă se verifică, cele
+   două capete sunt același jurnal, alerta a fost falsă și se retrage singură. O bifurcare reală nu are
+   o asemenea dovadă, deci rămâne.
 
 Starea stă în tabela `kv` (per dispozitiv). RPC-uri: `kt_status`, `kt_contact_status`, `kt_check_now`,
 `kt_dismiss_alerts`; eveniment `kt_alerts`. UI: rândul „Transparența cheilor: verificată / neverificată
-încă / ALERTĂ” pe ecranul numărului de siguranță și un banner global de alertă (desktop și mobil).
+încă / ALERTĂ” pe ecranul numărului de siguranță și un banner global de alertă (desktop și mobil), din
+care se deschide „Ce pot face?”: ce s-a detectat și când, verificare din nou, numărul de siguranță al
+contactului implicat, lista de dispozitive; ascunderea alertei e numită ca atare și nu repară nimic.
 
 ## Teste
 
@@ -54,7 +65,8 @@ Starea stă în tabela `kv` (per dispozitiv). RPC-uri: `kt_status`, `kt_contact_
   range, STH-uri, intrări false, split view).
 - `crates/chat-core/tests/evil_server_kt.rs` (server real + acces direct la MySQL, ca atacator):
   cheie falsă fără intrare → refuzată; intrare falsificată → păcălește primul contact, dar proprietarul
-  o găsește; jurnal rescris arătat altfel unui utilizator → expus prin gossip.
+  o găsește; jurnal rescris arătat altfel unui utilizator → expus prin gossip; jurnal cinstit care crește
+  în timp ce un gossip și o cerere rulează deodată → nicio alertă.
 
 ## Limitări
 

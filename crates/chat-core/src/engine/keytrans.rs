@@ -259,7 +259,18 @@ impl Inner {
     }
 
     /// Fetches and verifies the latest head.
+    ///
+    /// The server's consistency proof starts at the head we had when we asked, and `kt_accept`
+    /// checks it against the head we have when the answer arrives. `kt_lock` keeps the two the
+    /// same: without it, a contact's gossiped head (or another answer) stored in between made an
+    /// honest proof look like a fork.
     pub async fn kt_update_head(&self) -> Result<TreeHead> {
+        let _kt = self.kt_lock.lock().await;
+        self.kt_update_head_locked().await
+    }
+
+    /// `kt_update_head` for a caller that holds `kt_lock`.
+    async fn kt_update_head_locked(&self) -> Result<TreeHead> {
         let r: HeadResp = self.kt_get(&format!("/v1/kt/head?since={}", self.kt_since())).await?;
         self.kt_accept(&r.head, r.consistency.as_deref())
     }
@@ -268,9 +279,13 @@ impl Inner {
     /// Outer error: network, not in the log, or a bad head (already alerted); inner error: the
     /// entry itself does not verify (left to the caller).
     async fn kt_fetch_entry(&self, account_id: &str, identity_key: Option<&[u8]>) -> Result<std::result::Result<Entry, Failure>> {
-        let r: ProofResp = self.kt_get(&format!("/v1/kt/proof/{account_id}?since={}", self.kt_since())).await?;
+        let r: ProofResp = {
+            let _kt = self.kt_lock.lock().await; // as in `kt_update_head`
+            let r: ProofResp = self.kt_get(&format!("/v1/kt/proof/{account_id}?since={}", self.kt_since())).await?;
+            self.kt_accept(&r.head, r.consistency.as_deref())?;
+            r
+        };
         let head = r.head.clone();
-        self.kt_accept(&r.head, r.consistency.as_deref())?;
         let Some(inclusion) = kt::hashes_b64(&r.inclusion) else { return Ok(Err(Failure::BadProof)) };
         Ok(kt::check_entry(&head, &r.entry, &inclusion, account_id, identity_key).map(|_| r.entry))
     }
@@ -355,8 +370,60 @@ impl Inner {
         }
     }
 
+    /// Whether two heads signed by the server are views of one append-only log: the same head,
+    /// or the server proves that the larger extends the smaller. `false` also when the server
+    /// cannot be asked.
+    async fn kt_same_log(&self, key: &[u8; 32], a: &TreeHead, b: &TreeHead) -> bool {
+        if !a.verify(key) || !b.verify(key) {
+            return false;
+        }
+        match kt::compare_gossip(a, b) {
+            Ok(Gossip::NeedProof(first, second)) => {
+                match self.kt_get::<ConsistencyResp>(&format!("/v1/kt/consistency?first={first}&second={second}")).await {
+                    Ok(r) => kt::hashes_b64(&r.proof).is_some_and(|p| kt::finish_gossip(a, b, &p).is_ok()),
+                    Err(_) => false,
+                }
+            }
+            Ok(_) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// Looks again at the stored "fork" and "split_view" alerts. Each keeps the two signed heads
+    /// that could not be reconciled when it was raised. Before `kt_lock` existed, an honest
+    /// answer judged against a head stored while it was on its way raised such an alert. When the
+    /// server now proves that the larger head extends the smaller one, the two are views of one
+    /// append-only log and there was no fork: the alert is removed. A real fork stays, since no
+    /// consistency proof exists between two heads that diverge.
+    async fn kt_recheck_alerts(&self) {
+        let Some(key) = self.kt_key() else { return };
+        let mut cleared: Vec<(String, i64)> = Vec::new();
+        for a in self.kt_alerts() {
+            if a.kind != "fork" && a.kind != "split_view" {
+                continue;
+            }
+            let Some(ev) = &a.evidence else { continue };
+            let (Ok(x), Ok(y)) = (serde_json::from_value::<TreeHead>(ev["ours"].clone()), serde_json::from_value::<TreeHead>(ev["theirs"].clone())) else {
+                continue;
+            };
+            if self.kt_same_log(&key, &x, &y).await {
+                log::info!("key transparency: the {} alert of {} was a false alarm (the two heads are consistent), removing it", a.kind, a.at);
+                cleared.push((a.kind.clone(), a.at));
+            }
+        }
+        if cleared.is_empty() {
+            return;
+        }
+        // Read again: an alert may have been raised while we were asking.
+        let mut alerts = self.kt_alerts();
+        alerts.retain(|a| !cleared.iter().any(|(kind, at)| *kind == a.kind && *at == a.at));
+        let _ = self.db.borrow().kv_set_json(ALERTS, &alerts);
+        self.emit("kt_alerts", &alerts);
+    }
+
     /// Self-check: our entry holds our key, and no entry of the log holds another key for us.
     async fn kt_monitor(&self) -> Result<()> {
+        self.kt_recheck_alerts().await;
         let s = self.session()?;
         let me = s.account.account_id.clone();
         let mine = s.keys.identity.identity_key().serialize().to_vec();
@@ -461,12 +528,15 @@ impl Inner {
         });
     }
 
-    async fn kt_gossip(&self, from: &str, theirs: TreeHead) -> Result<()> {
+    /// Compares a head a contact sent us with ours (public for the integration tests).
+    pub async fn kt_gossip(&self, from: &str, theirs: TreeHead) -> Result<()> {
         let Some(key) = self.kt_key() else { return Ok(()) };
         if !theirs.verify(&key) {
             log::warn!("ignoring a tree head from {from} not signed by our server");
             return Ok(());
         }
+        // Our head must not change between comparing it with theirs and storing theirs.
+        let _kt = self.kt_lock.lock().await;
         let tag = format!("{}:{}", theirs.tree_size, theirs.root_hash);
         let mut seen: Vec<String> = self.db.borrow().kv_get_json(GOSSIP_SEEN)?.unwrap_or_default();
         if seen.contains(&tag) {
@@ -474,7 +544,7 @@ impl Inner {
         }
         let ours = match self.kt_head() {
             Some(h) => h,
-            None => self.kt_update_head().await?,
+            None => self.kt_update_head_locked().await?,
         };
         let outcome = match kt::compare_gossip(&ours, &theirs) {
             Ok(Gossip::NeedProof(first, second)) => {

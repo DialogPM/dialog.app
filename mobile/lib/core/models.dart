@@ -1798,10 +1798,29 @@ class KtAlert {
   final String detail;
   final int at;
 
-  const KtAlert({required this.kind, this.accountId, required this.detail, required this.at});
+  /// Sizes of the two log versions a fork / split view alert compared (from its evidence).
+  final int? oursSize;
+  final int? theirsSize;
 
-  factory KtAlert.fromJson(Json j) =>
-      KtAlert(kind: _str(j['kind']) ?? '', accountId: _str(j['account_id']), detail: _str(j['detail']) ?? '', at: _int(j['at']));
+  const KtAlert({required this.kind, this.accountId, required this.detail, required this.at, this.oursSize, this.theirsSize});
+
+  factory KtAlert.fromJson(Json j) {
+    int? size(String side) {
+      final ev = j['evidence'];
+      final head = ev is Map ? ev[side] : null;
+      final n = head is Map ? head['tree_size'] : null;
+      return n is num ? n.toInt() : null;
+    }
+
+    return KtAlert(
+      kind: _str(j['kind']) ?? '',
+      accountId: _str(j['account_id']),
+      detail: _str(j['detail']) ?? '',
+      at: _int(j['at']),
+      oursSize: size('ours'),
+      theirsSize: size('theirs'),
+    );
+  }
 }
 
 /// Key transparency state of this account and of the log. Statuses: verified | pending |

@@ -487,6 +487,31 @@ pub(crate) mod tests {
         );
     }
 
+    /// The false alarm of the unserialized client: the server's proof from the head we asked
+    /// with (10) to its latest (30), judged against a head stored in the meantime (20), looks
+    /// like a fork. The two heads of that alert are still views of one log, which a consistency
+    /// proof between them shows; two heads of diverging logs have no such proof.
+    #[test]
+    fn a_false_fork_is_told_from_a_real_one() {
+        let (k, log) = (key(), RefLog(leaves(30, 0)));
+        let pk = k.verifying_key().to_bytes();
+        let head = |l: &RefLog, n: usize| TreeHead::sign(&k, n as u64, &l.root(n), 1000 + n as i64);
+        let (h20, h30) = (head(&log, 20), head(&log, 30));
+        let from_10 = log.consistency(10, 30);
+        let Err(Failure::Fork { ours, theirs }) = accept_head(&pk, Some(&h20), &h30, Some(&from_10)) else { panic!("expected a fork") };
+        assert_eq!(compare_gossip(&ours, &theirs), Ok(Gossip::NeedProof(20, 30)));
+        assert!(finish_gossip(&ours, &theirs, &log.consistency(20, 30)).is_ok(), "one log: no fork");
+        assert!(accept_head(&pk, Some(&h20), &h30, Some(&log.consistency(20, 30))).is_ok());
+
+        // A rewritten log: nothing the server can send reconciles the two heads.
+        let mut evil = RefLog(log.0.clone());
+        evil.0[5] = leaf_hash(b"another key");
+        let e30 = head(&evil, 30);
+        for proof in [log.consistency(20, 30), evil.consistency(20, 30), from_10, vec![]] {
+            assert!(finish_gossip(&h20, &e30, &proof).is_err());
+        }
+    }
+
     #[test]
     fn gossip_detects_a_split_view() {
         let sk = key();
