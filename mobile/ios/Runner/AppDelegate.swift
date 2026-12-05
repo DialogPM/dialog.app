@@ -134,11 +134,15 @@ enum SecurityChannel {
 
 /// Screen security (setting "Block screenshots", on by default): covers the app while it is
 /// inactive (so the app switcher snapshot shows no content) and while the screen is recorded,
-/// mirrored or captured. Screenshots show the app as black: iOS has no API to block them, so
-/// the window's layer is hosted inside the layer of a secure text field, which the system
-/// leaves out of screenshots and recordings (the technique used by banking apps and for
-/// view-once media in other messengers). It relies on UIKit behaviour rather than a documented
-/// contract: should a future iOS change it, screenshots show the app again, nothing breaks.
+/// mirrored or captured, and keeps the app's windows out of screenshots (they come out black).
+/// iOS has no API to block screenshots. What it has is a per-layer flag, set by a secure text
+/// field on the layer that draws its text, which makes the system leave that layer and
+/// everything below it out of screenshots, recordings and mirroring. Here the flag is put
+/// straight on each window's layer: a throwaway secure field is lent the window's layer for the
+/// instant in which it sets or clears the flag. The layer tree is never rearranged (moving the
+/// window's layer inside a field's layer, as done here before, is undone or broken by UIKit on
+/// current iOS). It relies on UIKit behaviour rather than a documented contract: should a
+/// future iOS change it, screenshots show the app again, nothing else breaks.
 final class PrivacyScreen {
   static let shared = PrivacyScreen()
 
@@ -148,8 +152,10 @@ final class PrivacyScreen {
 
   private var inactive = false
   private var cover: UIView?
-  /// The secure field hosting the window's layer (installed once, then toggled).
-  private var secureField: UITextField?
+  /// Windows whose layer carries the flag now (so turning the setting off clears exactly those).
+  private let hidden = NSHashTable<UIWindow>.weakObjects()
+  /// Windows UIKit made by itself (text effects, keyboard host): not all are listed by the scene.
+  private let seen = NSHashTable<UIWindow>.weakObjects()
 
   func start() {
     let nc = NotificationCenter.default
@@ -164,17 +170,27 @@ final class PrivacyScreen {
     nc.addObserver(forName: UIScreen.capturedDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
       self?.update()
     }
+    // Every window of the app, also the ones UIKit creates by itself (menus, text effects).
+    nc.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { [weak self] n in
+      guard let self, let window = n.object as? UIWindow else { return }
+      self.seen.add(window)
+      if self.enabled { self.setHidden(true, window: window) }
+    }
   }
 
-  private var window: UIWindow? {
-    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
-    return windows.first { $0.isKeyWindow } ?? windows.first
+  private var windows: [UIWindow] {
+    UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
   }
 
   private func update() {
-    guard let window = window else { return }
-    installSecureLayer(in: window)
-    secureField?.isSecureTextEntry = enabled
+    if enabled {
+      windows.forEach { seen.add($0) }
+      seen.allObjects.forEach { setHidden(true, window: $0) }
+    } else {
+      hidden.allObjects.forEach { setHidden(false, window: $0) }
+    }
+    let all = windows
+    guard let window = all.first(where: { $0.isKeyWindow }) ?? all.first else { return }
     let show = enabled && (inactive || window.screen.isCaptured)
     if show {
       if cover == nil {
@@ -192,31 +208,23 @@ final class PrivacyScreen {
     }
   }
 
-  private func installSecureLayer(in window: UIWindow) {
-    guard secureField == nil, let superlayer = window.layer.superlayer else { return }
+  /// Sets or clears the "leave out of captures" flag on the window's layer. Does nothing when
+  /// UIKit's secure field is not built the way this expects.
+  private func setHidden(_ on: Bool, window: UIWindow) {
     let field = UITextField()
-    field.isUserInteractionEnabled = false
-    field.isSecureTextEntry = true
-    // Same frame as the window: the window's layer is drawn relative to the field's canvas.
-    field.frame = window.bounds
-    field.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    window.addSubview(field)
-    window.sendSubviewToBack(field)
-    field.layoutIfNeeded()
-    superlayer.addSublayer(field.layer)
-    // The secure canvas is the field's first sublayer before iOS 17 and its last one since.
-    let canvas: CALayer?
-    if #available(iOS 17.0, *) {
-      canvas = field.layer.sublayers?.last
-    } else {
-      canvas = field.layer.sublayers?.first
-    }
-    guard let canvas else {
-      field.removeFromSuperview()
-      return
-    }
-    canvas.addSublayer(window.layer)
-    secureField = field
+    guard let canvas = field.subviews.first(where: { String(describing: type(of: $0)).contains("TextLayoutCanvasView") })
+    else { return }
+    let own = canvas.layer
+    let layer = window.layer
+    let delegate = layer.delegate
+    canvas.setValue(layer, forKey: "layer")
+    // Both ways, so the field has a change to apply whatever state it started in.
+    field.isSecureTextEntry = !on
+    field.isSecureTextEntry = on
+    // The field's view gets its own layer back before it goes away.
+    canvas.setValue(own, forKey: "layer")
+    if layer.delegate !== delegate { layer.delegate = delegate }
+    if on { hidden.add(window) } else { hidden.remove(window) }
   }
 }
 
