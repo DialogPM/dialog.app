@@ -59,7 +59,8 @@ class _DataLockScreenState extends State<DataLockScreen> {
         try {
           await backend.setAutoUnlock(enabled: true, password: _password.text);
         } catch (e) {
-          debugPrint('auto unlock: $e');
+          // The data is open; only the saving failed (no secret store on this phone): say so.
+          notifyError(e);
         }
       }
       final s = await backend.getState();

@@ -14,6 +14,9 @@ never built by `cargo build` / `cargo test` at the repository root.
 
 ## Running
 
+Every night `.github/workflows/security.yml` runs each target for ten minutes; a crash fails
+the job and its input is attached to the run.
+
 Needs a nightly toolchain and cargo-fuzz:
 
 ```sh

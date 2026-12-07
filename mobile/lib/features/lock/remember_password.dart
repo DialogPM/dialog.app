@@ -1,5 +1,6 @@
 // "Remember the password on this phone": opt-in, per account (chat-core local_lock.rs). On, the
-// key of the local data is kept on disk and the account opens at startup without the password.
+// key of the local data is kept in the phone's secret store (iOS Keychain, Android Keystore;
+// services/secret_store.dart) and the account opens at startup without the password.
 // Turning it on shows the warning once and needs the password as proof. Port of the desktop
 // app/src/features/lock/RememberPassword.tsx.
 
@@ -13,7 +14,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/ui.dart';
 
-/// The warning (anyone with the files can read the messages; not a replacement for the 24 words).
+/// The warning (whoever uses this unlocked phone can read the messages; not a replacement for the 24 words).
 Future<bool> confirmRememberPassword(BuildContext context) => showConfirm(
       context,
       title: context.t('autoUnlock.warnTitle'),

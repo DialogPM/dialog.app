@@ -19,6 +19,7 @@ import 'l10n/i18n.dart';
 import 'services/media.dart';
 import 'services/notifications.dart';
 import 'services/push.dart';
+import 'services/secret_store.dart';
 import 'services/security.dart';
 import 'src/rust/api/core.dart' as core;
 import 'src/rust/frb_generated.dart';
@@ -73,7 +74,7 @@ Future<void> main() async {
     final key = await loadOrCreateDbKey(dataDir);
     // Subscribe to events before the core starts so that nothing is missed. The stream stays
     // the same across account switches: only the active profile's core forwards its events.
-    backend = Backend((cmd, req) => core.invoke(cmd: cmd, reqJson: req), core.events());
+    backend = Backend((cmd, req) => core.invoke(cmd: cmd, reqJson: req), core.events(), secrets: const SystemSecretStorage());
     startEventBridge();
     // Starts on the start screen (a blank profile). The accounts saved on this phone live in
     // dataDir/profiles/<id>/; an account of a version before profiles stays in dataDir itself

@@ -963,6 +963,7 @@ class _PrivacySection extends ConsumerWidget {
     final accountId = ref.watch(storeProvider.select((s) => s.details?.account.accountId));
     final localProtected = ref.watch(storeProvider.select((s) => s.appState?.localProtected ?? false));
     final autoUnlock = ref.watch(storeProvider.select((s) => s.appState?.autoUnlock ?? false));
+    final autoUnlockPlain = ref.watch(storeProvider.select((s) => s.appState?.autoUnlockPlain ?? false));
     final p = ref.watch(prefsProvider);
     if (privacy == null) return const Spinner();
     Future<void> update({String? lastSeen, bool? readReceipts, bool? typing}) async {
@@ -1020,7 +1021,7 @@ class _PrivacySection extends ConsumerWidget {
           ToggleRow(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
             label: context.t('autoUnlock.remember'),
-            sub: context.t(autoUnlock ? 'autoUnlock.hintOn' : 'autoUnlock.hintOff'),
+            sub: context.t(!autoUnlock ? 'autoUnlock.hintOff' : (autoUnlockPlain ? 'autoUnlock.hintLegacy' : 'autoUnlock.hintOn')),
             on: autoUnlock,
             onToggle: () => autoUnlock ? disableAutoUnlock() : enableAutoUnlock(context),
           ),

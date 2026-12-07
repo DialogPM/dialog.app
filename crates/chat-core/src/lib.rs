@@ -17,6 +17,7 @@ pub mod profiles;
 pub mod revocation;
 pub mod rpc;
 pub mod sanitize;
+pub mod secrets;
 pub mod store;
 pub mod util;
 pub mod voice_mask;

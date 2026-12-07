@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Flutter bridge to the Dialog client core"
+publish = false
 
 [lib]
 crate-type = ["cdylib", "staticlib"]
@@ -17,6 +18,9 @@ hex = "0.4"
 log = "0.4"
 # Live voice effects and noise reduction of the call microphone (src/voice_fx.rs).
 voice-fx = { path = "../../crates/voice-fx" }
+# The phone's secret store as the core's (src/secrets.rs).
+async-trait = "0.1"
+tokio = { version = "1", features = ["sync", "time"] }
 # JNI entry points for Android (compiled everywhere, so they are checked on every build).
 jni-sys = "0.3"
 

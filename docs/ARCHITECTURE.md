@@ -94,8 +94,17 @@ keeps it, 30 days by default). Disappearing messages are never written to the va
   `reset_local_data` deletes the local data; history comes back from the encrypted vault
   after login or recovery.
 * Before the first login (and right after linking a device, until the password is entered)
-  the key lives in the OS keystore (Keychain, Credential Manager, Secret Service) with a
-  user-only key file as fallback.
+  the data lives only in memory, under a per-run key; it is written to disk, already
+  encrypted, when it is locked with the password.
+* The OS keystore is used for one thing, and only if the user turns it on: "Remember the
+  password on this device" (per profile, off by default) saves the database key in the
+  system's secret store (macOS Keychain, Windows Credential Manager, Linux Secret Service,
+  iOS Keychain `AfterFirstUnlockThisDeviceOnly` without iCloud sync, Android Keystore), so the
+  profile opens at startup without the password. `chat.db.auto` next to the database then
+  holds only the name of that entry. Turning the option off, logging out or deleting the
+  profile deletes the entry. A system without a secret store (a Linux session without a
+  keyring service) cannot turn the option on; the key is never written to a file instead
+  (`chat_core::secrets`, `engine/local_lock.rs`).
 * **Several accounts on one device (desktop and mobile).** Each account (profile) has its own data
   directory, `<data dir>/profiles/<random id>/` (an account from before profiles stays in the
   data directory itself). `profiles.json` lists them for the start screen with only a label,

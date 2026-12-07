@@ -201,6 +201,11 @@ async fn accounts_are_filtered_by_activity_and_creation_and_show_their_systems()
     let (_, detail) = admin_get(&format!("/v1/admin/accounts/{d}")).await;
     assert_eq!(detail["devices"][0]["system"], this_os);
 
+    // The phone stops here: a request of its own would be "seen now" and undo the times set
+    // below. The server notes the closing of its socket as a last sign of life; wait for it.
+    phone.core.shutdown().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
     // Active in the last hours: an account counts while any of its devices was seen in that
     // time. The phone's account: every device last seen 30 hours ago.
     let hours_ago = |h: i64| now_ms() - h * 3_600_000;
@@ -511,4 +516,264 @@ async fn attachment_volume_is_a_daily_total() {
     let bytes = today(&after_file, "attachment_bytes") - today(&before, "attachment_bytes");
     assert!(bytes >= 200_000 && bytes < files * 400_000, "{bytes} bytes in {files} uploads");
     assert_eq!(sql("SELECT COALESCE(SUM(size), 0) FROM attachments WHERE state = 2").parse::<i64>().unwrap() >= bytes, true);
+}
+
+/// One Bot API call (the bot's script): (HTTP status, body).
+async fn bot_api(token: &str, method: &str, params: Value) -> (u16, Value) {
+    let resp = reqwest::Client::new().post(format!("{}/bot/{token}/{method}", server())).json(&params).send().await.unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bot_traffic_is_daily_totals() {
+    if skip() {
+        return;
+    }
+    let _one = ONE_AT_A_TIME.lock().await;
+    use serde_json::json;
+    let today = stat_today;
+    const METRICS: [&str; 6] = ["bot_messages", "bot_user_messages", "bot_callbacks", "bot_starts", "bots_sending", "bot_users"];
+    let (owner, ana, bob) = (Client::new("desktop"), Client::new("android"), Client::new("ios"));
+    let o = owner.register().await;
+    let a = ana.register().await;
+    let _b = bob.register().await;
+    let (_, before) = admin_get("/v1/admin/stats?days=1").await;
+    let delta = |v: &Value| METRICS.map(|m| today(v, m) - today(&before, m));
+
+    // Two bots; creating one is no traffic.
+    let name = format!("s{}_bot", &o[..8]);
+    let weather = owner.core.run(move |i| async move { i.bot_create(&name, "Weather", "").await }).await.unwrap();
+    let name = format!("t{}_bot", &o[..8]);
+    let quiet = owner.core.run(move |i| async move { i.bot_create(&name, "Quiet", "").await }).await.unwrap();
+    let (_, v) = admin_get("/v1/admin/stats?days=1").await;
+    assert_eq!(delta(&v), [0; 6]);
+
+    // Two people start the first bot, one of them also the second: three new chats, two people.
+    let id = weather.bot.id.clone();
+    let ana_chat = ana.core.run(move |i| async move { i.bot_start(&id).await }).await.unwrap();
+    let id = weather.bot.id.clone();
+    bob.core.run(move |i| async move { i.bot_start(&id).await }).await.unwrap();
+    let id = quiet.bot.id.clone();
+    ana.core.run(move |i| async move { i.bot_start(&id).await }).await.unwrap();
+    let (_, v) = admin_get("/v1/admin/stats?days=1").await;
+    assert_eq!(delta(&v), [0, 0, 0, 3, 0, 2]);
+
+    // The bot answers: three messages to two chats are three messages of one bot. A send the
+    // server refuses (a chat the bot does not have) is not counted.
+    let (status, ups) = bot_api(&weather.token, "getUpdates", json!({"offset": 0, "timeout": 5})).await;
+    assert_eq!(status, 200, "{ups}");
+    let chats: Vec<String> = ups["result"].as_array().unwrap().iter().map(|u| u["message"]["chat"]["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(chats.len(), 2, "{ups}");
+    for (chat, text) in [(&chats[0], "Rain at 5 pm"), (&chats[0], "Sun tomorrow"), (&chats[1], "Rain at 5 pm")] {
+        assert_eq!(bot_api(&weather.token, "sendMessage", json!({"chat_id": chat, "text": text})).await.0, 200);
+    }
+    assert_eq!(bot_api(&weather.token, "sendMessage", json!({"chat_id": a, "text": "spam"})).await.0, 400);
+    let (_, v) = admin_get("/v1/admin/stats?days=1").await;
+    assert_eq!(delta(&v), [3, 0, 0, 3, 1, 2]);
+
+    // A person writes to the bot.
+    send(&ana, json!({ "conversation_id": ana_chat.id, "text": "and on Sunday?" })).await.unwrap();
+    let v = stats_when(|v| today(v, "bot_user_messages") > today(&before, "bot_user_messages")).await;
+    assert_eq!(delta(&v), [3, 1, 0, 3, 1, 2]);
+
+    // A message with a button, and the button pressed.
+    assert_eq!(bot_api(&weather.token, "sendMessage", json!({"chat_id": chats[0], "text": "More?", "buttons": [[{"text": "Yes", "data": "more"}]]})).await.0, 200);
+    let mut with_button = None;
+    for _ in 0..100 {
+        let conv = ana_chat.id.clone();
+        let all = ana.core.run(move |i| async move { i.get_messages(&conv, None, Some(50)) }).await.unwrap();
+        with_button = all.into_iter().find(|m| m.text.as_deref() == Some("More?"));
+        if with_button.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mid = with_button.expect("the bot's message with a button").id;
+    ana.core.run(move |i| async move { i.bot_press(&mid, "more").await }).await.unwrap();
+    let (_, v) = admin_get("/v1/admin/stats?days=1").await;
+    assert_eq!(delta(&v), [4, 1, 1, 3, 1, 2]);
+
+    // The second bot sends too: another distinct bot, the same people.
+    let (_, ups) = bot_api(&quiet.token, "getUpdates", json!({"offset": 0, "timeout": 5})).await;
+    let chat = ups["result"][0]["message"]["chat"]["id"].as_str().unwrap().to_string();
+    assert_eq!(bot_api(&quiet.token, "sendMessage", json!({"chat_id": chat, "text": "psst"})).await.0, 200);
+    let (_, v) = admin_get("/v1/admin/stats?days=1").await;
+    assert_eq!(delta(&v), [5, 1, 1, 3, 2, 2]);
+
+    // Totals only: six fixed metric names, none carrying a bot or an account.
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM daily_stats WHERE metric LIKE 'bot%' AND metric NOT IN ('{}')", METRICS.join("','"))), "0");
+    assert_eq!(sql("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name IN ('bots', 'bot_chats') AND (column_name LIKE '%sent%' OR column_name LIKE '%messages%' OR column_name LIKE '%last\\_%')"), "0");
+}
+
+/// Aliases in the admin API: how many each account has in the list, the names only in the
+/// detail of one account, and the two totals of the overview.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn aliases_are_counted_in_the_list_and_named_only_in_the_detail() {
+    if skip() {
+        return;
+    }
+    let _one = ONE_AT_A_TIME.lock().await;
+    let with = Client::new("desktop");
+    let a = with.register().await;
+    let without = Client::new("android");
+    let b = without.register().await;
+
+    let (status, before) = admin_get("/v1/admin/overview").await;
+    assert_eq!(status, 200, "{before}");
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let (first, second) = (format!("al{}", &tag[..12]), format!("al{}", &tag[12..24]));
+    let t = now_ms();
+    // The newer one is written first: the detail lists them oldest first.
+    sql(&format!(
+        "INSERT INTO username_aliases (alias, account_id, created_at, display_name) VALUES \
+         ('{second}', '{a}', {}, NULL), ('{first}', '{a}', {}, 'Support desk')",
+        t - 1000,
+        t - 5000
+    ));
+
+    // The list: the count on each account, and no alias name anywhere in the answer.
+    let (_, all) = list("").await;
+    assert_eq!(find(&all, &a).unwrap()["aliases"], 2);
+    assert_eq!(find(&all, &b).unwrap()["aliases"], 0);
+    let body = serde_json::to_string(&all).unwrap();
+    assert!(!body.contains(&first) && !body.contains(&second) && !body.contains("Support desk"), "the list names an alias");
+
+    // The detail: the names, the display name where there is one, and when each was made.
+    let (status, detail) = admin_get(&format!("/v1/admin/accounts/{a}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(
+        detail["aliases"],
+        serde_json::json!([
+            {"alias": first, "display_name": "Support desk", "created_at": t - 5000},
+            {"alias": second, "display_name": null, "created_at": t - 1000},
+        ])
+    );
+    let (_, detail) = admin_get(&format!("/v1/admin/accounts/{b}")).await;
+    assert_eq!(detail["aliases"], serde_json::json!([]));
+
+    // The overview (cached for 10 s): two more aliases, one more account that has any.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let (_, after) = admin_get("/v1/admin/overview").await;
+    let n = |v: &Value, k: &str| v["accounts"][k].as_i64().unwrap_or_else(|| panic!("no accounts.{k} in {v}"));
+    assert_eq!(n(&after, "aliases") - n(&before, "aliases"), 2);
+    assert_eq!(n(&after, "with_aliases") - n(&before, "with_aliases"), 1);
+    assert_eq!(n(&after, "aliases").to_string(), sql("SELECT COUNT(*) FROM username_aliases"));
+}
+
+/// The attachments page of the admin API: the summary, the accounts by space and the list of
+/// files, from rows written straight into the table (no file is uploaded).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachments_are_summarised_and_listed_without_their_ids() {
+    if skip() {
+        return;
+    }
+    let _one = ONE_AT_A_TIME.lock().await;
+    const MB: i64 = 1 << 20;
+    let (small, big) = (Client::new("desktop"), Client::new("android"));
+    let a = small.register().await;
+    let b = big.register().await;
+    let (_, before) = admin_get("/v1/admin/attachments/summary?days=2").await;
+
+    // Account a: two message files, an avatar and an upload that never completed; account b:
+    // one large file. (id, owner, kind, size, state, minutes ago)
+    let now = now_ms();
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let files: [(&str, &str, i64, i64, i64); 5] =
+        [(&a, "message", 500_000, 2, 50), (&a, "message", 20 * MB, 2, 40), (&a, "avatar", 100_000, 2, 30), (&a, "message", 3 * MB, 0, 20), (&b, "message", 150 * MB, 2, 10)];
+    for (i, (owner, kind, size, state, minutes)) in files.iter().enumerate() {
+        let created = now - minutes * 60_000;
+        let uploaded = if *state == 2 { (created + 1000).to_string() } else { "NULL".into() };
+        sql(&format!(
+            "INSERT INTO attachments (id, owner_id, kind, size, state, created_at, uploaded_at) VALUES ('{}{i:02}', '{owner}', '{kind}', {size}, {state}, {created}, {uploaded})",
+            &tag[..30]
+        ));
+    }
+
+    // The summary: totals, kinds, size ranges, unfinished uploads, accounts, today's uploads.
+    let (status, after) = admin_get("/v1/admin/attachments/summary?days=2").await;
+    assert_eq!(status, 200, "{after}");
+    let delta = |path: &[&str]| {
+        let at = |v: &Value| path.iter().fold(v.clone(), |v, k| match k.parse::<usize>() { Ok(i) => v[i].clone(), Err(_) => v[*k].clone() }).as_i64().unwrap();
+        at(&after) - at(&before)
+    };
+    assert_eq!((delta(&["stored", "files"]), delta(&["stored", "bytes"])), (4, 600_000 + 170 * MB));
+    assert_eq!((delta(&["unfinished", "files"]), delta(&["unfinished", "bytes"])), (1, 3 * MB));
+    assert_eq!((delta(&["kinds", "avatar", "files"]), delta(&["kinds", "message", "files"])), (1, 3));
+    assert_eq!(delta(&["accounts"]), 2);
+    let ranges: Vec<i64> = (0..5).map(|i| delta(&["sizes", &i.to_string(), "files"])).collect();
+    assert_eq!(ranges, [2, 0, 1, 0, 1]);
+    assert_eq!(after["sizes"][0]["to"], MB);
+    assert_eq!(after["sizes"][4], serde_json::json!({"from": 100 * MB, "to": null, "files": after["sizes"][4]["files"], "bytes": after["sizes"][4]["bytes"]}));
+    let days = after["days"].as_array().unwrap();
+    assert_eq!(days.len(), 2);
+    let day_files = |v: &Value| v["days"].as_array().unwrap().iter().map(|d| d["files"].as_i64().unwrap()).sum::<i64>();
+    assert_eq!(day_files(&after) - day_files(&before), 4);
+    assert_eq!(after["stored"]["files"].to_string(), sql("SELECT COUNT(*) FROM attachments WHERE state = 2"));
+
+    // Accounts by space: b (one large file) before a; a's three uploaded files.
+    let mut accounts: Vec<Value> = Vec::new();
+    loop {
+        let (status, v) = admin_get(&format!("/v1/admin/attachments/accounts?limit=100&offset={}", accounts.len())).await;
+        assert_eq!(status, 200, "{v}");
+        let page = v["items"].as_array().unwrap().clone();
+        let total = v["total"].as_i64().unwrap() as usize;
+        accounts.extend(page.iter().cloned());
+        if page.is_empty() || accounts.len() >= total {
+            assert_eq!(accounts.len(), total);
+            break;
+        }
+    }
+    let position = |id: &str| accounts.iter().position(|x| x["account_id"] == id).unwrap();
+    assert!(position(&b) < position(&a));
+    assert!(accounts.windows(2).all(|w| w[0]["bytes"].as_i64() >= w[1]["bytes"].as_i64()), "not by space");
+    let row = &accounts[position(&a)];
+    assert_eq!((row["files"].as_i64(), row["bytes"].as_i64(), row["largest"].as_i64()), (Some(3), Some(600_000 + 20 * MB), Some(20 * MB)));
+    assert_eq!((row["first_at"].as_i64(), row["last_at"].as_i64()), (Some(now - 50 * 60_000 + 1000), Some(now - 30 * 60_000 + 1000)));
+    assert_eq!(row["number"].as_str().unwrap(), sql(&format!("SELECT number FROM accounts WHERE id = '{a}'")));
+
+    // The list of one account: every file, sorted by the server, one page at a time.
+    let files_of = |params: String| async move {
+        let (status, v) = admin_get(&format!("/v1/admin/attachments?{params}")).await;
+        assert_eq!(status, 200, "{v}");
+        (v["total"].as_i64().unwrap(), v["items"].as_array().unwrap().clone())
+    };
+    let sizes = |items: &[Value]| items.iter().map(|x| x["size"].as_i64().unwrap()).collect::<Vec<_>>();
+    let (total, items) = files_of(format!("account={a}&sort=size&order=asc")).await;
+    assert_eq!(total, 4);
+    assert_eq!(sizes(&items), [100_000, 500_000, 3 * MB, 20 * MB]);
+    let (_, items) = files_of(format!("account={a}&sort=size")).await;
+    assert_eq!(sizes(&items), [20 * MB, 3 * MB, 500_000, 100_000]);
+    let (_, newest) = files_of(format!("account={a}")).await;
+    assert_eq!(sizes(&newest), [3 * MB, 100_000, 20 * MB, 500_000]);
+    let (total, items) = files_of(format!("account={a}&sort=size&limit=2&offset=1")).await;
+    assert_eq!((total, sizes(&items)), (4, vec![3 * MB, 500_000]));
+    let (total, _) = files_of(String::new()).await;
+    assert_eq!(total.to_string(), sql("SELECT COUNT(*) FROM attachments"));
+
+    // Kind and state, and when each file goes away: an unfinished upload after a day, a
+    // message file after the retention the summary names, an avatar never.
+    let ttl = after["ttl_days"].as_i64().unwrap() * 86_400_000;
+    let (total, items) = files_of(format!("account={a}&state=unfinished")).await;
+    assert_eq!(total, 1);
+    let f = &items[0];
+    assert_eq!((f["state"].as_str(), f["uploaded_at"].as_i64(), f["expires_at"].as_i64()), (Some("unfinished"), None, Some(now - 20 * 60_000 + 86_400_000)));
+    let (total, items) = files_of(format!("account={a}&kind=avatar")).await;
+    assert_eq!((total, &items[0]["expires_at"], items[0]["state"].as_str()), (1, &Value::Null, Some("uploaded")));
+    let (total, items) = files_of(format!("account={a}&kind=message&state=uploaded&sort=size")).await;
+    assert_eq!(total, 2);
+    assert_eq!(items[0]["expires_at"].as_i64(), Some(now - 40 * 60_000 + ttl));
+    assert_eq!((items[0]["account_id"].as_str(), items[0]["kind"].as_str()), (Some(a.as_str()), Some("message")));
+
+    // The id under which a file is fetched is never in an answer.
+    let body = serde_json::to_string(&(&after, &accounts, &newest)).unwrap();
+    assert!(!body.contains(&tag[..30]), "an attachment id in an answer");
+    assert!(newest[0].get("id").is_none());
+
+    // What is not understood is refused.
+    for bad in ["sort=name", "order=up", "kind=video", "state=gone", "account=x", "limit=0"] {
+        let (status, v) = admin_get(&format!("/v1/admin/attachments?{bad}")).await;
+        assert_eq!(status, 400, "{bad}: {v}");
+    }
+    sql(&format!("DELETE FROM attachments WHERE id LIKE '{}%'", &tag[..30]));
 }

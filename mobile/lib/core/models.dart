@@ -99,7 +99,11 @@ class AppState {
   /// "Remember the password on this phone" is on: the data opens at startup without it.
   final bool autoUnlock;
 
-  const AppState({required this.status, this.account, required this.defaultServerUrl, this.pendingMnemonic, this.seedPassphrase = false, this.localProtected = false, this.autoUnlock = false});
+  /// The key saved for it is still the file of an older version, in clear: the phone's secret
+  /// store has not taken it over yet.
+  final bool autoUnlockPlain;
+
+  const AppState({required this.status, this.account, required this.defaultServerUrl, this.pendingMnemonic, this.seedPassphrase = false, this.localProtected = false, this.autoUnlock = false, this.autoUnlockPlain = false});
 
   bool get ready => status == 'ready';
 
@@ -111,6 +115,7 @@ class AppState {
         seedPassphrase: _bool(j['seed_passphrase']),
         localProtected: _bool(j['local_protected']),
         autoUnlock: _bool(j['auto_unlock']),
+        autoUnlockPlain: _bool(j['auto_unlock_plain']),
       );
 }
 

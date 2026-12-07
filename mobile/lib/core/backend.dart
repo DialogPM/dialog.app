@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../services/secret_store.dart';
 import 'models.dart';
 
 /// Sends a command to the core: `(cmd, reqJson) -> resultJson`. Errors are thrown with a
@@ -127,6 +128,8 @@ class CoreEvent {
 
 /// Event names emitted by the core.
 abstract final class Events {
+  /// A request of the core's secret store, answered by [Backend] itself.
+  static const secretStore = 'secret_store';
   static const conversationUpdated = 'conversation_updated';
   static const conversationRemoved = 'conversation_removed';
   static const message = 'message';
@@ -312,11 +315,32 @@ class GroupCallSignalEvent {
 }
 
 class Backend {
-  Backend(this._invoke, Stream<String> rawEvents) {
+  /// [secrets]: the phone's secret store (services/secret_store.dart), which the core asks for
+  /// the key saved by "remember the password on this phone". Without one (tests) the core is
+  /// told there is none.
+  Backend(this._invoke, Stream<String> rawEvents, {this.secrets}) {
     _sub = rawEvents.listen((raw) {
       final e = CoreEvent.tryParse(raw);
-      if (e != null) _events.add(e);
+      if (e == null) return;
+      if (e.name == Events.secretStore) {
+        // A request of the core's secret store: answered here and never passed on to the
+        // app's listeners (a "set" carries the key to save).
+        unawaited(_answerSecretStore(e.json));
+        return;
+      }
+      _events.add(e);
     });
+  }
+
+  final SecretStorage? secrets;
+
+  Future<void> _answerSecretStore(Json req) async {
+    final reply = await answerSecretStore(secrets, req);
+    try {
+      await _invoke('secret_store_reply', jsonEncode(reply));
+    } catch (_) {
+      // The core gives up on the request by itself.
+    }
   }
 
   final Invoker _invoke;
@@ -543,7 +567,8 @@ class Backend {
   /// App start: opens the most recent profile with "remember the password" on (once per run).
   Future<bool> autoOpenProfiles() async => (await _obj('profiles_auto_open'))['opened'] == true;
   /// "Remember the password on this phone" (opt-in, per profile; engine/local_lock.rs): on, the
-  /// database key is kept on disk and the account opens at startup without the password.
+  /// database key is kept in the phone's secret store (iOS Keychain, Android Keystore) and the
+  /// account opens at startup without the password.
   Future<void> setAutoUnlock({required bool enabled, String? password}) =>
       call('set_auto_unlock', {'enabled': enabled, 'password': ?password});
   /// Quick switch to an account opened with its password since the app started

@@ -119,8 +119,8 @@ enum SecurityChannel {
       }
       try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
       try? FileManager.default.setAttributes([.protectionKey: level], ofItemAtPath: path)
-      // Never in iCloud or computer backups (like Android's allowBackup="false"): with
-      // "remember on this phone" the database key lies next to the database (chat.db.auto).
+      // Never in iCloud or computer backups (like Android's allowBackup="false"). The key
+      // saved by "remember on this phone" is in the Keychain, on this device only.
       var url = URL(fileURLWithPath: path, isDirectory: true)
       var values = URLResourceValues()
       values.isExcludedFromBackup = true

@@ -130,9 +130,10 @@ How it works in the app:
   `CompleteUnlessOpen` (unreadable while the device is locked).
 - iOS: usage strings (camera, microphone, location, contacts, Face ID, photo library) are in
   `ios/Runner/Info.plist`; bundle id `pm.dialog.chat`.
-- The database key is generated on first launch (`newDbKey()`) and kept in the platform keystore
-  (flutter_secure_storage: Keychain / Android Keystore). Desktop development builds without a secret
-  service (e.g. headless Linux) fall back to a private key file in the app data directory.
+- The local database is locked with a key derived from the account password; nothing is kept
+  by the OS. The one exception is opt-in: "Remember the password on this phone" saves the
+  database key in the platform keystore (flutter_secure_storage: iOS Keychain, this device
+  only and not in iCloud; Android Keystore), see `lib/services/secret_store.dart`.
 - Linux development builds need `libgtk-3-dev` and `libsecret-1-dev`. Camera scanning, biometrics,
   push and voice playback are not available on Linux; the QR dialogs offer "paste the link"
   instead (tapping a device-link QR code copies it).

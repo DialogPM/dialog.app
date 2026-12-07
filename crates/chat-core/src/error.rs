@@ -61,6 +61,9 @@ pub enum ErrorCode {
     AssistantUnreachable,
     /// The provider or connector address is not usable (https only, http for loopback).
     AssistantBadUrl,
+    /// "Remember the password on this device": the operating system has no secret store to
+    /// keep the key in (engine/local_lock.rs). Nothing was saved.
+    KeystoreUnavailable,
     /// The operation exists in the contract but not in this version yet.
     NotSupported,
     Internal,
@@ -103,6 +106,7 @@ impl ErrorCode {
             ErrorCode::AssistantKeyRejected => "assistant_key_rejected",
             ErrorCode::AssistantUnreachable => "assistant_unreachable",
             ErrorCode::AssistantBadUrl => "assistant_bad_url",
+            ErrorCode::KeystoreUnavailable => "keystore_unavailable",
             ErrorCode::NotSupported => "not_supported",
             ErrorCode::Internal => "internal",
         }

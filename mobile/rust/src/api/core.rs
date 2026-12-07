@@ -46,13 +46,24 @@ impl EventSink for FlutterEvents {
     }
 }
 
+/// Sends one raw event message to the Dart side; false when it is not listening (yet).
+pub(crate) fn send_event(msg: &str) -> bool {
+    match SINK.lock() {
+        Ok(guard) => guard.as_ref().is_some_and(|sink| sink.add(msg.to_string()).is_ok()),
+        Err(_) => false,
+    }
+}
+
 /// Loads the profiles and starts the blank profile of the start screen (idempotent: later
 /// calls are ignored).
 pub fn start_core(config: BridgeConfig) -> anyhow::Result<()> {
     if PROFILES.get().is_some() {
         return Ok(());
     }
-    let profiles = Profiles::start(config.data_dir.into(), config.default_server_url, config.platform, Arc::new(FlutterEvents))
+    // The phone's secret store holds one thing: the key of an account whose "remember the
+    // password on this phone" is on (crate::secrets).
+    let secrets: chat_core::secrets::Secrets = Some(Arc::new(crate::secrets::DartSecrets));
+    let profiles = Profiles::start_with_secrets(config.data_dir.into(), config.default_server_url, config.platform, Arc::new(FlutterEvents), secrets)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let _ = PROFILES.set(profiles);
     Ok(())
@@ -74,6 +85,11 @@ pub async fn invoke(cmd: String, req_json: String) -> anyhow::Result<String> {
     } else {
         serde_json::from_str(&req_json)?
     };
+    if cmd == "secret_store_reply" {
+        // The app's answer to a request of the core's secret store (crate::secrets).
+        crate::secrets::reply(&req);
+        return Ok("null".into());
+    }
     match profiles.invoke(&cmd, req).await {
         Ok(v) => Ok(v.to_string()),
         Err(e) => Err(anyhow::anyhow!(e)),

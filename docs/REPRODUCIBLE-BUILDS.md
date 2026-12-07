@@ -12,16 +12,18 @@ Android). Gap analysis item 6.6 (`docs/SIGNAL-GAP-ANALYSIS.md`).
 | Every cargo command in CI uses `--locked` (`cargo fetch --locked` before `tauri build`) | both workflows |
 | Third-party GitHub actions pinned to commit SHAs (taken from Signal's own workflows, which pin the same actions); the comment names the release | both workflows |
 | `cargo-deny`: RustSec advisories, yanked crates, licenses compatible with AGPL-3.0-only, only crates.io + libsignal git sources | `deny.toml`, CI job `supply-chain` |
-| `cargo audit` on both lock files (workspace and `server-rs/Cargo.lock`) | CI job `supply-chain` |
+| The security gate of every build and deploy, `scripts/security-check.sh` (called by `scripts/check.sh`): `cargo-deny`, `pnpm audit --prod` for the desktop and admin apps, `gitleaks` over the git history, Dialog's own `semgrep` rules (`.semgrep/`), `trivy config` for the Dockerfiles | `scripts/security-check.sh`, CI jobs `supply-chain`, `app`, and `security.yml` job `code` |
+| Nightly: fuzzing of the parsers of untrusted content (`crates/chat-core/fuzz`), Miri on the pure-Rust crates, the unit tests under AddressSanitizer, a `trivy` scan of the built server image, CycloneDX SBOMs of the crates, the JavaScript apps and the image | `.github/workflows/security.yml` |
+| Advisories that do not apply are listed with their reason, nowhere else | `deny.toml` (`ignore`) |
 | JS dependencies installed with `pnpm install --frozen-lockfile` | both workflows |
 
 ### Still to pin
 
-- `actions/setup-go` (ci.yml) and `arduino/setup-protoc` (desktop.yml) are still referenced by tag
-  (marked `TODO(supply-chain)`): look up the commit of the release you trust
-  (`git ls-remote https://github.com/actions/setup-go refs/tags/v5.x.y`) and replace the tag with
-  `@<sha> # v5.x.y`. Dependabot (`package-ecosystem: github-actions`) can keep SHA pins current.
-- `cargo install cargo-deny/cargo-audit` uses a semver range; pin exact versions once chosen.
+- `arduino/setup-protoc` (desktop.yml) is still referenced by tag (marked `TODO(supply-chain)`):
+  look up the commit of the release you trust and replace the tag with `@<sha> # vX.Y.Z`.
+  Dependabot (`package-ecosystem: github-actions`) can keep SHA pins current.
+- `cargo install cargo-deny` (and cargo-fuzz, cargo-cyclonedx in security.yml) use a semver
+  range; pin exact versions once chosen.
 
 ### `rust-toolchain.toml` (to add at the repository root)
 

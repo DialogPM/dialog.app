@@ -109,8 +109,15 @@ pub struct Core {
 }
 
 impl Core {
-    /// Starts the engine thread. Fails if the database cannot be opened.
+    /// Starts the engine thread. Fails if the database cannot be opened. Without a secret
+    /// store: "remember the password on this device" cannot be turned on.
     pub fn start(config: CoreConfig) -> Result<Self> {
+        Self::start_with_secrets(config, None)
+    }
+
+    /// [`Core::start`] with the operating system's secret store (crate::secrets), used only
+    /// for the key saved by "remember the password on this device" (engine/local_lock.rs).
+    pub fn start_with_secrets(config: CoreConfig, secrets: crate::secrets::Secrets) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir)?;
         let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
@@ -127,7 +134,7 @@ impl Core {
                 };
                 let local = tokio::task::LocalSet::new();
                 local.block_on(&rt, async move {
-                    let inner = match Inner::new(config) {
+                    let inner = match Inner::new(config, secrets) {
                         Ok(i) => Rc::new(i),
                         Err(e) => {
                             let _ = ready_tx.send(Err(e));
@@ -232,6 +239,8 @@ pub struct Inner {
     pub default_server_url: String,
     pub platform: String,
     events: Arc<dyn EventSink>,
+    /// The operating system's secret store, if the host has one (crate::secrets).
+    secrets: crate::secrets::Secrets,
     pub db: Rc<RefCell<Db>>,
     session: RefCell<Option<Rc<Session>>>,
     pub identity_conflicts: Rc<RefCell<Vec<String>>>,
@@ -289,7 +298,7 @@ pub struct Inner {
 }
 
 impl Inner {
-    fn new(config: CoreConfig) -> Result<Self> {
+    fn new(config: CoreConfig, secrets: crate::secrets::Secrets) -> Result<Self> {
         let db_path = config.data_dir.join("chat.db");
         local_lock::finish_interrupted_lock(&config.data_dir, &config.db_key);
         let locked = local_lock::is_locked_on_disk(&config.data_dir);
@@ -321,6 +330,7 @@ impl Inner {
             default_server_url: config.default_server_url,
             platform: config.platform,
             events: config.events,
+            secrets,
             db: Rc::new(RefCell::new(db)),
             session: RefCell::new(None),
             identity_conflicts: Rc::new(RefCell::new(Vec::new())),

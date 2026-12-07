@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::engine::local_lock;
+use crate::secrets::Secrets;
 use crate::{Core, CoreConfig, CoreError, ErrorCode, EventSink};
 
 pub const REGISTRY_FILE: &str = "profiles.json";
@@ -268,10 +269,12 @@ fn new_id() -> String {
 
 /// Deletes a profile's local data. The base directory (legacy profile) keeps everything that
 /// is not that account's data (the registry, the other profiles, the app's own files).
-fn delete_profile_data(base: &Path, rel: &str) {
+fn delete_profile_data(base: &Path, rel: &str, secrets: &Secrets) {
     if !is_safe_rel_dir(rel) {
         return;
     }
+    // A key saved by "remember the password on this device" leaves the system's secret store.
+    local_lock::forget_saved_key(&base.join(rel), secrets);
     if rel.is_empty() {
         for f in DATA_FILES {
             let _ = std::fs::remove_file(base.join(f));
@@ -286,7 +289,7 @@ fn delete_profile_data(base: &Path, rel: &str) {
 
 /// Removes directories under `profiles/` that hold no account (left by blank profiles that
 /// were never set up, or whose data was wiped), except `keep` (the active one).
-fn remove_orphans(base: &Path, registry: &Registry, keep: Option<&str>) {
+fn remove_orphans(base: &Path, registry: &Registry, keep: Option<&str>, secrets: &Secrets) {
     let Ok(entries) = std::fs::read_dir(base.join(PROFILES_DIR)) else { return };
     for e in entries.filter_map(|e| e.ok()) {
         let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
@@ -295,7 +298,7 @@ fn remove_orphans(base: &Path, registry: &Registry, keep: Option<&str>) {
             continue;
         }
         if e.path().is_dir() {
-            delete_profile_data(base, &rel);
+            delete_profile_data(base, &rel, secrets);
         }
     }
 }
@@ -357,6 +360,8 @@ pub struct Profiles {
     default_server_url: String,
     platform: String,
     sink: Arc<dyn EventSink>,
+    /// The operating system's secret store, if the host has one (crate::secrets).
+    secrets: Secrets,
     store: Arc<RegistryStore>,
     active: RwLock<Active>,
     /// Serializes profile switches.
@@ -377,7 +382,14 @@ fn err(code: &str, message: &str) -> String {
 
 impl Profiles {
     /// Loads the registry and starts a blank profile (the start screen).
+    /// Without a secret store: "remember the password on this device" cannot be turned on.
     pub fn start(base: PathBuf, default_server_url: String, platform: String, sink: Arc<dyn EventSink>) -> crate::Result<Self> {
+        Self::start_with_secrets(base, default_server_url, platform, sink, None)
+    }
+
+    /// [`Profiles::start`] with the operating system's secret store (crate::secrets), where
+    /// "remember the password on this device" keeps a profile's key (engine/local_lock.rs).
+    pub fn start_with_secrets(base: PathBuf, default_server_url: String, platform: String, sink: Arc<dyn EventSink>, secrets: Secrets) -> crate::Result<Self> {
         std::fs::create_dir_all(&base)?;
         let mut reg = Registry::load(&base);
         if reg.reconcile(&base) {
@@ -385,16 +397,17 @@ impl Profiles {
                 log::error!("cannot save the profile list: {e}");
             }
         }
-        remove_orphans(&base, &reg, None);
+        remove_orphans(&base, &reg, None, &secrets);
         let store = Arc::new(RegistryStore { base: base.clone(), reg: Mutex::new(reg) });
         let rel = format!("{PROFILES_DIR}/{}", new_id());
-        let active = start_core(&base, &store, &sink, &default_server_url, &platform, new_id(), rel)?;
+        let active = start_core(&base, &store, &sink, &secrets, &default_server_url, &platform, new_id(), rel)?;
         active.live.store(true, Ordering::SeqCst);
         Ok(Self {
             base,
             default_server_url,
             platform,
             sink,
+            secrets,
             store,
             active: RwLock::new(active),
             switching: Default::default(),
@@ -454,9 +467,9 @@ impl Profiles {
         let Some(key) = self.keys.lock().unwrap_or_else(|e| e.into_inner()).get(id).map(|k| **k) else {
             return Err(err("password_required", "open this account with its password first"));
         };
-        let (base, store, sink) = (self.base.clone(), self.store.clone(), self.sink.clone());
+        let (base, store, sink, secrets) = (self.base.clone(), self.store.clone(), self.sink.clone(), self.secrets.clone());
         let (server, platform, entry_id, entry_dir) = (self.default_server_url.clone(), self.platform.clone(), entry.id.clone(), entry.dir.clone());
-        let next = blocking(move || start_core(&base, &store, &sink, &server, &platform, entry_id, entry_dir)).await?.map_err(|e| e.to_string())?;
+        let next = blocking(move || start_core(&base, &store, &sink, &secrets, &server, &platform, entry_id, entry_dir)).await?.map_err(|e| e.to_string())?;
         if let Err(e) = next.core.run(move |i| async move { i.unlock_with_key(key).await }).await {
             next.core.shutdown().await;
             self.keys.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
@@ -595,7 +608,7 @@ impl Profiles {
                         Err(CoreError::new(ErrorCode::InvalidPassword, "wrong password"))
                     }?;
                     if remember {
-                        i.enable_auto_unlock()?;
+                        i.enable_auto_unlock().await?;
                     }
                     Ok(())
                 })
@@ -604,16 +617,16 @@ impl Profiles {
             self.refresh(&current, true).await;
             return Ok(());
         }
-        let (base, store, sink) = (self.base.clone(), self.store.clone(), self.sink.clone());
+        let (base, store, sink, secrets) = (self.base.clone(), self.store.clone(), self.sink.clone(), self.secrets.clone());
         let (server, platform, entry_id, entry_dir) = (self.default_server_url.clone(), self.platform.clone(), entry.id.clone(), entry.dir.clone());
-        let next = blocking(move || start_core(&base, &store, &sink, &server, &platform, entry_id, entry_dir)).await?.map_err(|e| e.to_string())?;
+        let next = blocking(move || start_core(&base, &store, &sink, &secrets, &server, &platform, entry_id, entry_dir)).await?.map_err(|e| e.to_string())?;
         let pw = password.to_string();
         let unlocked = next
             .core
             .run(move |i| async move {
                 i.unlock(&pw).await?;
                 if remember {
-                    i.enable_auto_unlock()?;
+                    i.enable_auto_unlock().await?;
                 }
                 Ok(())
             })
@@ -641,9 +654,9 @@ impl Profiles {
         if !local_lock::has_auto_unlock(&self.base.join(&entry.dir)) {
             return Err(err("password_required", "this account asks for its password"));
         }
-        let (base, store, sink) = (self.base.clone(), self.store.clone(), self.sink.clone());
+        let (base, store, sink, secrets) = (self.base.clone(), self.store.clone(), self.sink.clone(), self.secrets.clone());
         let (server, platform, entry_id, entry_dir) = (self.default_server_url.clone(), self.platform.clone(), entry.id.clone(), entry.dir.clone());
-        let next = blocking(move || start_core(&base, &store, &sink, &server, &platform, entry_id, entry_dir)).await?.map_err(|e| e.to_string())?;
+        let next = blocking(move || start_core(&base, &store, &sink, &secrets, &server, &platform, entry_id, entry_dir)).await?.map_err(|e| e.to_string())?;
         match next.core.run(|i| async move { i.try_auto_unlock().await }).await {
             Ok(true) => {}
             Ok(false) => {
@@ -702,9 +715,9 @@ impl Profiles {
             // Its data lives only in memory until locked: switching would lose it.
             return Err(err("invalid_input", "the local data of this account is not protected with the password yet"));
         }
-        let (base, store, sink) = (self.base.clone(), self.store.clone(), self.sink.clone());
+        let (base, store, sink, secrets) = (self.base.clone(), self.store.clone(), self.sink.clone(), self.secrets.clone());
         let (server, platform) = (self.default_server_url.clone(), self.platform.clone());
-        let next = blocking(move || start_core(&base, &store, &sink, &server, &platform, new_id(), format!("{PROFILES_DIR}/{}", new_id())))
+        let next = blocking(move || start_core(&base, &store, &sink, &secrets, &server, &platform, new_id(), format!("{PROFILES_DIR}/{}", new_id())))
             .await?
             .map_err(|e| e.to_string())?;
         self.swap(next).await;
@@ -719,7 +732,7 @@ impl Profiles {
         teardown(&old.core).await;
         // A blank profile that was never set up (or was wiped) leaves no directory behind.
         let reg = self.store.read(Registry::clone);
-        remove_orphans(&self.base, &reg, Some(&next.rel));
+        remove_orphans(&self.base, &reg, Some(&next.rel), &self.secrets);
     }
 
     /// Deletes the local data of a profile that is not active (forgotten password).
@@ -731,7 +744,7 @@ impl Profiles {
         if entry.dir == self.current().rel {
             return Err(err("invalid_input", "the active profile is removed by logging out"));
         }
-        delete_profile_data(&self.base, &entry.dir);
+        delete_profile_data(&self.base, &entry.dir, &self.secrets);
         self.store.update(|r| r.remove(id));
         self.keys.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         Ok(())
@@ -775,7 +788,7 @@ impl Profiles {
                 // The running core wipes itself (its UI gets "logged_out", reason device_removed).
                 let _ = active.core.run(|i| async move { i.wipe_local("device_removed") }).await;
             } else {
-                delete_profile_data(&self.base, &rel);
+                delete_profile_data(&self.base, &rel, &self.secrets);
                 self.store.update(|r| r.remove(&id));
             }
             self.keys.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -832,6 +845,7 @@ fn start_core(
     base: &Path,
     store: &Arc<RegistryStore>,
     sink: &Arc<dyn EventSink>,
+    secrets: &Secrets,
     default_server_url: &str,
     platform: &str,
     id: String,
@@ -839,17 +853,21 @@ fn start_core(
 ) -> crate::Result<Active> {
     let live = Arc::new(AtomicBool::new(false));
     let events = Arc::new(ProfileEvents { sink: sink.clone(), live: live.clone(), store: store.clone(), id: id.clone() });
-    // No key is kept by the OS (keystore or file): the local data is written to disk only
-    // once locked with the account password, so this per-run key never opens anything
-    // stored (see engine/local_lock.rs).
+    // No key is kept by the OS (keystore or file) unless the user turns on "remember the
+    // password on this device": the local data is written to disk only once locked with the
+    // account password, so this per-run key never opens anything stored (see
+    // engine/local_lock.rs).
     let db_key: [u8; 32] = rand::random();
-    let core = Core::start(CoreConfig {
-        data_dir: base.join(&rel),
-        db_key,
-        default_server_url: default_server_url.to_string(),
-        platform: platform.to_string(),
-        events,
-    })?;
+    let core = Core::start_with_secrets(
+        CoreConfig {
+            data_dir: base.join(&rel),
+            db_key,
+            default_server_url: default_server_url.to_string(),
+            platform: platform.to_string(),
+            events,
+        },
+        secrets.clone(),
+    )?;
     Ok(Active { core, id, rel, live })
 }
 
@@ -937,6 +955,27 @@ mod tests {
         dir
     }
 
+    /// A secret store in memory, as the store itself (to inspect) and as a host passes it.
+    fn memory_secrets() -> (Arc<crate::secrets::MemorySecrets>, Secrets) {
+        let secrets = Arc::new(crate::secrets::MemorySecrets::default());
+        (secrets.clone(), Some(secrets as Arc<dyn crate::secrets::SecretStore>))
+    }
+
+    fn start_with(base: &Path, store: &Secrets) -> Profiles {
+        Profiles::start_with_secrets(base.to_path_buf(), String::new(), "test".into(), Arc::new(NoEvents), store.clone()).unwrap()
+    }
+
+    /// Entries deleted in the background (crate::secrets::delete_in_background) are gone.
+    async fn wait_empty(secrets: &crate::secrets::MemorySecrets) {
+        for _ in 0..200 {
+            if secrets.snapshot().is_empty() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the saved key is still in the secret store");
+    }
+
     fn entry(id: &str, dir: &str) -> ProfileEntry {
         ProfileEntry { id: id.into(), dir: dir.into(), ..Default::default() }
     }
@@ -1020,14 +1059,14 @@ mod tests {
         let dirs: Vec<(&str, &str)> = reg.profiles.iter().map(|p| (p.id.as_str(), p.dir.as_str())).collect();
         assert_eq!(dirs, [(LEGACY_ID, ""), ("p1", "profiles/p1")]);
         assert!(!reg.reconcile(&base), "stable");
-        remove_orphans(&base, &reg, None);
+        remove_orphans(&base, &reg, None, &None);
         assert!(!base.join("profiles/empty").exists());
         assert!(base.join("profiles/p1").exists());
         // The legacy data was not moved or touched.
         assert!(base.join("chat.db").exists() && base.join("media").exists());
         // Forgetting the legacy profile deletes only its own files from the base directory.
         reg.save(&base).unwrap();
-        delete_profile_data(&base, "");
+        delete_profile_data(&base, "", &None);
         assert!(!base.join("chat.db").exists() && !base.join("chat.db.lock").exists() && !base.join("media").exists());
         assert!(base.join(REGISTRY_FILE).exists() && base.join("profiles/p1/chat.db.lock").exists() && base.join("prefs.json").exists());
         assert!(reg.reconcile(&base));
@@ -1082,7 +1121,8 @@ mod tests {
     #[test]
     fn remembered_profile_opens_without_password() {
         let base = temp_base("auto");
-        let profiles = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+        let (secrets, store) = memory_secrets();
+        let profiles = start_with(&base, &store);
         block_on(async {
             let first = profiles.current();
             first.core.run(|i| async move { i.db.borrow().kv_set_json("marker", &7) }).await.unwrap();
@@ -1099,13 +1139,25 @@ mod tests {
             assert!(e.starts_with("password_required"), "{e}");
             // Turned on while opening with the password.
             profiles.open(&first.id, "pass word 1", true).await.unwrap();
-            assert!(base.join(&first.rel).join(local_lock::AUTO_FILE).exists());
+            let auto_file = base.join(&first.rel).join(local_lock::AUTO_FILE);
             assert!(profiles.list()[0].auto_unlock);
             let state = profiles.invoke("get_state", Value::Null).await.unwrap();
             assert_eq!(state["auto_unlock"], true);
+            assert_eq!(state["auto_unlock_plain"], false);
+            // The key is in the secret store and nowhere on disk: the file only names the entry.
+            let key = profiles.core().run(|i| async move { Ok(i.open_data_key()) }).await.unwrap().unwrap();
+            let saved = secrets.snapshot();
+            assert_eq!(saved.len(), 1);
+            let (name, value) = saved.iter().next().unwrap();
+            assert_eq!(*value, crate::crypto::b64(key.to_vec()));
+            let file: Value = serde_json::from_slice(&std::fs::read(&auto_file).unwrap()).unwrap();
+            assert_eq!(file["v"], 2);
+            assert!(file.get("key").is_none());
+            assert_eq!(*name, format!("auto-unlock.{}", file["id"].as_str().unwrap()));
+            assert!(!String::from_utf8(std::fs::read(&auto_file).unwrap()).unwrap().contains(value.as_str()));
             // Next app start: a fresh Profiles on the same directory opens it without a password.
             profiles.core().shutdown().await;
-            let again = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+            let again = start_with(&base, &store);
             assert!(again.auto_open_at_start().await);
             assert!(!again.auto_open_at_start().await, "only once per run");
             let opened = again.current();
@@ -1114,27 +1166,193 @@ mod tests {
             assert_eq!(marker, Some(7));
             // Turning it off needs no password; turning it on needs the right one.
             again.invoke("set_auto_unlock", serde_json::json!({ "enabled": false })).await.unwrap();
-            assert!(!base.join(&first.rel).join(local_lock::AUTO_FILE).exists());
+            assert!(!auto_file.exists());
+            assert!(secrets.snapshot().is_empty(), "turning it off deletes the entry");
             let e = again.invoke("set_auto_unlock", serde_json::json!({ "enabled": true, "password": "nope" })).await.unwrap_err();
             assert!(e.starts_with("invalid_password"), "{e}");
             let e = again.invoke("set_auto_unlock", serde_json::json!({ "enabled": true })).await.unwrap_err();
             assert!(e.starts_with("invalid_password"), "{e}");
             again.invoke("set_auto_unlock", serde_json::json!({ "enabled": true, "password": "pass word 1" })).await.unwrap();
-            assert!(base.join(&first.rel).join(local_lock::AUTO_FILE).exists());
+            assert!(auto_file.exists());
+            // Turned on again while on: one entry, the earlier one is not left behind.
+            again.invoke("set_auto_unlock", serde_json::json!({ "enabled": true, "password": "pass word 1" })).await.unwrap();
+            assert_eq!(secrets.snapshot().len(), 1);
             again.invoke("set_auto_unlock", serde_json::json!({ "enabled": false })).await.unwrap();
+            assert!(secrets.snapshot().is_empty());
             // Off: the next start lands on the start screen and the password is asked again.
             again.close().await.unwrap();
             let e = again.open_auto(&first.id).await.unwrap_err();
             assert!(e.starts_with("password_required"), "{e}");
             again.core().shutdown().await;
-            let third = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+            let third = start_with(&base, &store);
             assert!(!third.auto_open_at_start().await);
             // A stale saved key (the data was re-keyed) is dropped instead of opening anything.
             std::fs::write(base.join(&first.rel).join(local_lock::AUTO_FILE), serde_json::json!({ "v": 1, "key": crate::crypto::b64(vec![9u8; 32]) }).to_string()).unwrap();
             let e = third.open_auto(&first.id).await.unwrap_err();
             assert!(e.starts_with("password_required"), "{e}");
-            assert!(!base.join(&first.rel).join(local_lock::AUTO_FILE).exists());
+            assert!(!auto_file.exists());
+            // The same for a stale key in the secret store: the entry goes too.
+            let stale = "0123456789abcdef0123456789abcdef";
+            store.as_ref().unwrap().set(&format!("auto-unlock.{stale}"), &crate::crypto::b64(vec![9u8; 32])).await.unwrap();
+            std::fs::write(&auto_file, serde_json::json!({ "v": 2, "id": stale }).to_string()).unwrap();
+            let e = third.open_auto(&first.id).await.unwrap_err();
+            assert!(e.starts_with("password_required"), "{e}");
+            assert!(!auto_file.exists());
+            assert!(secrets.snapshot().is_empty());
+            // An entry that is gone (the data was copied to another device): the option is off.
+            std::fs::write(&auto_file, serde_json::json!({ "v": 2, "id": stale }).to_string()).unwrap();
+            let e = third.open_auto(&first.id).await.unwrap_err();
+            assert!(e.starts_with("password_required"), "{e}");
+            assert!(!auto_file.exists());
             third.core().shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A locked profile "Ana" with the marker 7 in its data; returns its id, directory and key.
+    async fn locked_profile(profiles: &Profiles) -> (String, String, [u8; 32]) {
+        let first = profiles.current();
+        first.core.run(|i| async move { i.db.borrow().kv_set_json("marker", &7) }).await.unwrap();
+        first.core.run(|i| async move { i.lock_with_password("pass word 1").await }).await.unwrap();
+        profiles.store.update(|r| {
+            r.profiles.push(ProfileEntry { label: Some("Ana".into()), last_used: 1, ..entry(&first.id, &first.rel) });
+            true
+        });
+        let key = first.core.run(|i| async move { Ok(i.open_data_key()) }).await.unwrap().unwrap();
+        (first.id, first.rel, key)
+    }
+
+    /// A key saved in clear by a version before the secret store: the profile still opens at
+    /// startup, and the key moves to the secret store (the file no longer holds it).
+    #[test]
+    fn saved_key_of_an_older_version_moves_to_the_secret_store() {
+        let base = temp_base("auto-migrate");
+        let (secrets, store) = memory_secrets();
+        let profiles = start_with(&base, &store);
+        block_on(async {
+            let (id, rel, key) = locked_profile(&profiles).await;
+            profiles.core().shutdown().await;
+            let auto_file = base.join(&rel).join(local_lock::AUTO_FILE);
+            let old = serde_json::json!({ "v": 1, "key": crate::crypto::b64(key.to_vec()) }).to_string();
+            std::fs::write(&auto_file, &old).unwrap();
+
+            // No secret store answers (a Linux session without a keyring service): the user
+            // stays logged in on the old file, nothing else is written, and the state says so.
+            secrets.fail.store(true, Ordering::SeqCst);
+            let offline = start_with(&base, &store);
+            assert!(offline.auto_open_at_start().await);
+            assert_eq!(std::fs::read_to_string(&auto_file).unwrap(), old);
+            let state = offline.invoke("get_state", Value::Null).await.unwrap();
+            assert_eq!((state["auto_unlock"].clone(), state["auto_unlock_plain"].clone()), (Value::Bool(true), Value::Bool(true)));
+            offline.core().shutdown().await;
+            // The same for a build without a secret store.
+            let none = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+            assert!(none.auto_open_at_start().await);
+            assert_eq!(std::fs::read_to_string(&auto_file).unwrap(), old);
+            none.core().shutdown().await;
+
+            // The secret store answers: the profile opens and the key moves.
+            secrets.fail.store(false, Ordering::SeqCst);
+            let again = start_with(&base, &store);
+            assert!(again.auto_open_at_start().await);
+            let marker: Option<i32> = again.core().run(|i| async move { i.db.borrow().kv_get_json("marker") }).await.unwrap();
+            assert_eq!(marker, Some(7));
+            let file: Value = serde_json::from_slice(&std::fs::read(&auto_file).unwrap()).unwrap();
+            assert_eq!(file["v"], 2);
+            assert!(file.get("key").is_none());
+            let saved = secrets.snapshot();
+            assert_eq!(saved.get(&format!("auto-unlock.{}", file["id"].as_str().unwrap())), Some(&crate::crypto::b64(key.to_vec())));
+            assert_eq!(saved.len(), 1);
+            assert!(!base.join(&rel).join("chat.db.auto.part").exists());
+            let state = again.invoke("get_state", Value::Null).await.unwrap();
+            assert_eq!(state["auto_unlock_plain"], false);
+            again.core().shutdown().await;
+
+            // And the start after that opens it from the secret store.
+            let third = start_with(&base, &store);
+            assert!(third.auto_open_at_start().await);
+            assert_eq!(third.current().id, id);
+            third.core().shutdown().await;
+
+            // Opened with the password instead (not the newest profile at startup): it moves too.
+            let before = secrets.snapshot();
+            std::fs::write(&auto_file, &old).unwrap();
+            let fourth = start_with(&base, &store);
+            fourth.open(&id, "pass word 1", false).await.unwrap();
+            let file: Value = serde_json::from_slice(&std::fs::read(&auto_file).unwrap()).unwrap();
+            assert_eq!(file["v"], 2);
+            assert_eq!(secrets.snapshot().len(), before.len() + 1);
+            fourth.core().shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Without a secret store the option cannot be turned on, and the key is not written in
+    /// clear instead; while the store does not answer, a saved key stays saved.
+    #[test]
+    fn no_secret_store_means_no_saved_key() {
+        let base = temp_base("auto-none");
+        let (secrets, store) = memory_secrets();
+        let profiles = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+        block_on(async {
+            let (id, rel, _) = locked_profile(&profiles).await;
+            let auto_file = base.join(&rel).join(local_lock::AUTO_FILE);
+            let e = profiles.invoke("set_auto_unlock", serde_json::json!({ "enabled": true, "password": "pass word 1" })).await.unwrap_err();
+            assert!(e.starts_with("keystore_unavailable"), "{e}");
+            assert!(!auto_file.exists());
+            profiles.core().shutdown().await;
+
+            // A store that fails: the same answer, also when asked while opening the profile.
+            secrets.fail.store(true, Ordering::SeqCst);
+            let failing = start_with(&base, &store);
+            let e = failing.open(&id, "pass word 1", true).await.unwrap_err();
+            assert!(e.starts_with("keystore_unavailable"), "{e}");
+            assert!(!auto_file.exists());
+            failing.open(&id, "pass word 1", false).await.unwrap();
+            assert!(!failing.list()[0].auto_unlock);
+
+            // Saved while the store works; a start at which it does not answer asks for the
+            // password and leaves the option on, so the next start opens the profile again.
+            secrets.fail.store(false, Ordering::SeqCst);
+            failing.invoke("set_auto_unlock", serde_json::json!({ "enabled": true, "password": "pass word 1" })).await.unwrap();
+            failing.core().shutdown().await;
+            secrets.fail.store(true, Ordering::SeqCst);
+            let down = start_with(&base, &store);
+            assert!(!down.auto_open_at_start().await);
+            assert!(auto_file.exists());
+            down.core().shutdown().await;
+            secrets.fail.store(false, Ordering::SeqCst);
+            let up = start_with(&base, &store);
+            assert!(up.auto_open_at_start().await);
+            up.core().shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Deleting a profile's data (forgotten password, logout) deletes its saved key from the
+    /// secret store.
+    #[test]
+    fn deleting_a_profile_deletes_its_saved_key() {
+        let base = temp_base("auto-forget");
+        let (secrets, store) = memory_secrets();
+        let profiles = start_with(&base, &store);
+        block_on(async {
+            let (id, _, _) = locked_profile(&profiles).await;
+            profiles.invoke("set_auto_unlock", serde_json::json!({ "enabled": true, "password": "pass word 1" })).await.unwrap();
+            assert_eq!(secrets.snapshot().len(), 1);
+            // Not the active profile: forgotten from the start screen.
+            profiles.close().await.unwrap();
+            profiles.forget(&id).await.unwrap();
+            wait_empty(&secrets).await;
+
+            // The active profile: its data is wiped (logout).
+            let (_, rel, _) = locked_profile(&profiles).await;
+            profiles.invoke("set_auto_unlock", serde_json::json!({ "enabled": true, "password": "pass word 1" })).await.unwrap();
+            assert_eq!(secrets.snapshot().len(), 1);
+            profiles.core().run(|i| async move { i.wipe_local("test") }).await.unwrap();
+            wait_empty(&secrets).await;
+            assert!(!base.join(&rel).join(local_lock::AUTO_FILE).exists());
+            profiles.core().shutdown().await;
         });
         let _ = std::fs::remove_dir_all(&base);
     }

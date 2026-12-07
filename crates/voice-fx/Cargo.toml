@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Real-time voice effects (anonymous, deep, chipmunk, robot, hall) for calls and voice notes"
+publish = false
 
 # Also built for wasm32-unknown-unknown (the desktop call audio worklet, app/src/lib/voiceFx.ts):
 # dependencies stay few and pure Rust, and processing does not allocate.

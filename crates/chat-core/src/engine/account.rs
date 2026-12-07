@@ -80,6 +80,7 @@ impl Inner {
             seed_passphrase: matches!(self.seed_entropy(), Ok(Some(_))),
             local_protected: self.local_protected(),
             auto_unlock: self.auto_unlock_enabled(),
+            auto_unlock_plain: self.auto_unlock_plain(),
         }
     }
 

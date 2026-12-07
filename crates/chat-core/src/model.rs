@@ -49,6 +49,9 @@ pub struct AppState {
     /// "Remember the password on this device" is on: the data opens at startup without it
     /// (engine/local_lock.rs, opt-in per profile).
     pub auto_unlock: bool,
+    /// The key saved for it is still the file of an older version, in clear: no system secret
+    /// store has taken it over yet (the UI says so; it moves there as soon as one answers).
+    pub auto_unlock_plain: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
