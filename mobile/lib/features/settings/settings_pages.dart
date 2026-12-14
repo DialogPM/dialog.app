@@ -27,11 +27,14 @@ import '../../state/actions.dart';
 import '../../state/call_settings.dart';
 import '../../state/default_timer.dart';
 import '../../state/dnd.dart';
+import '../../state/hidden_close.dart';
 import '../../state/media_retention.dart';
 import '../../state/prefs.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../lock/remember_password.dart';
+import 'disguise_card.dart';
+import 'guard_card.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
@@ -646,6 +649,7 @@ class _ThisPhoneCardState extends State<_ThisPhoneCard> {
       await backend.setProfileVisible(visible);
       return true;
     });
+    if (ok == true) unawaited(loadHiddenClose());
     if (ok == true && mounted) setState(() => _current = CurrentProfile(registered: true, visible: visible));
   }
 
@@ -1042,6 +1046,8 @@ class _PrivacySection extends ConsumerWidget {
           ),
         const _TemporaryModeRow(),
       ]),
+      const GuardCard(),
+      if (Platform.isAndroid || Platform.isIOS) const DisguiseCard(),
       const _DefaultTimerCard(),
       const _MediaRetentionCard(),
       const _CallSettingsCard(),
@@ -1591,7 +1597,19 @@ class _ChatsSectionState extends ConsumerState<_ChatsSection> {
     if (ok == true) store.set((d) => d.copyWith(details: d.details?.copyWith(backupEnabled: enabled)));
   }
 
+  /// Asked at the moment of an import, before anything leaves the phone: what is sent (hashes
+  /// of the phone numbers, never names) and what the server could learn from it.
+  Future<bool> _confirmImport() => showConfirm(
+        context,
+        title: context.t('settings.chats.importConfirmTitle'),
+        body: context.t('settings.chats.importConfirmBody'),
+        confirmLabel: context.t('settings.chats.importConfirm'),
+        danger: false,
+      );
+
   Future<void> _import(String path) async {
+    if (!await _confirmImport()) return;
+    if (!mounted) return;
     setState(() {
       _busy = true;
       _result = null;
@@ -1665,7 +1683,8 @@ class _ChatsSectionState extends ConsumerState<_ChatsSection> {
               const SizedBox(height: 12),
               NoticeBox(
                 icon: 'okcircle',
-                text: context.t('settings.chats.importResult', args: {'total': r.total, 'withPhone': r.withPhone, 'matched': r.matched}),
+                text: context.t('settings.chats.importResult', args: {'total': r.total, 'withPhone': r.withPhone, 'matched': r.matched}) +
+                    (r.unchecked > 0 ? ' ${context.t('settings.chats.importUnchecked', args: {'count': r.unchecked})}' : ''),
               ),
             ],
             const SizedBox(height: 12),

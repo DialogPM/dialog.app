@@ -1,7 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <!-- geolocator declares a background location service; Dialog only reads the position once,
-         when the user shares it in a chat, so the service and its permission are removed. -->
+    <!-- geolocator declares a background location service; Dialog reads the position only while
+         it is open (a location shared once, or a live location, which pauses in the background:
+         lib/state/live_location.dart), so the service and its permission are removed. Sharing in
+         the background would need them back, plus a Play Console declaration. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" tools:node="remove" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -11,6 +13,12 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Sensitive screens hide other apps' overlay windows (Android 12+, DialogActivity.kt). -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <!-- Android 14+: told when the user takes a screenshot of the app (screenshot notices of
+         view-once and disappearing messages, lib/services/screen_capture.dart). A normal
+         permission: nothing is asked. -->
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Incoming calls: a full-screen notification over the lock screen (Android 14+ grants it
          to calling apps; see docs/PUSH-SETUP.md for the Play Console declaration). -->
@@ -29,6 +37,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- A direct file transfer in progress (TransferService.kt): started only when the user
+         sends or accepts one, stopped when it ends. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Calls and messages must not be cut by battery optimization (asked once, see battery.dart). -->
@@ -46,7 +57,7 @@
         android:usesCleartextTraffic="false">
         <service android:name="com.baseflow.geolocator.GeolocatorLocationService" tools:node="remove" />
         <activity
-            android:name=".MainActivity"
+            android:name=".DialogActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""
@@ -62,10 +73,6 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter>
             <!-- Username links, https://dialog.pm/@name: open here instead of the browser once
                  Android verified https://dialog.pm/.well-known/assetlinks.json (site/build.py). -->
             <intent-filter android:autoVerify="true">
@@ -81,12 +88,77 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="dialog" android:host="u"/>
             </intent-filter>
+            <!-- dialog://join/secret: what the web page of a group invite link opens. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="dialog" android:host="join"/>
+            </intent-filter>
         </activity>
+        <!-- Launcher entries (mobile/lib/services/app_icon.dart): exactly one is enabled. The
+             standard one keeps the name the activity had before (.MainActivity), so home-screen
+             shortcuts made by older versions keep working; the others are the disguised icons
+             (artwork: mobile/tool/gen_disguise_icons.py). -->
+        <activity-alias
+            android:name=".MainActivity"
+            android:targetActivity=".DialogActivity"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherWeather"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_weather"
+            android:roundIcon="@mipmap/ic_launcher_weather"
+            android:label="@string/disguise_weather">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherNotes"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_notes"
+            android:roundIcon="@mipmap/ic_launcher_notes"
+            android:label="@string/disguise_notes">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherCalc"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_calc"
+            android:roundIcon="@mipmap/ic_launcher_calc"
+            android:label="@string/disguise_calc">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
         <!-- Ongoing call (1:1 or group): keeps microphone / camera while in the background. -->
         <service
             android:name=".CallService"
             android:exported="false"
             android:foregroundServiceType="phoneCall|microphone|camera" />
+        <!-- Direct file transfer in progress: keeps it going while the app is in the background. -->
+        <service
+            android:name=".TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- Clears a sensitive clipboard copy after 60 s via AlarmManager (SensitiveClipboard.kt). -->
         <receiver
             android:name=".ClipboardClearReceiver"

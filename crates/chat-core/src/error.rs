@@ -64,6 +64,9 @@ pub enum ErrorCode {
     /// "Remember the password on this device": the operating system has no secret store to
     /// keep the key in (engine/local_lock.rs). Nothing was saved.
     KeystoreUnavailable,
+    /// The identity key in a scanned code, link or contact card is not the key of the account
+    /// (engine/trust.rs): the contact was not added.
+    KeyMismatch,
     /// The operation exists in the contract but not in this version yet.
     NotSupported,
     Internal,
@@ -107,6 +110,7 @@ impl ErrorCode {
             ErrorCode::AssistantUnreachable => "assistant_unreachable",
             ErrorCode::AssistantBadUrl => "assistant_bad_url",
             ErrorCode::KeystoreUnavailable => "keystore_unavailable",
+            ErrorCode::KeyMismatch => "key_mismatch",
             ErrorCode::NotSupported => "not_supported",
             ErrorCode::Internal => "internal",
         }

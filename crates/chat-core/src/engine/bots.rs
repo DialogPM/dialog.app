@@ -487,7 +487,7 @@ impl Inner {
 
     pub(super) fn spawn_bot_chats_sync(self: &Rc<Self>) {
         let me = self.clone();
-        tokio::task::spawn_local(async move {
+        crate::platform::rt::spawn_local(async move {
             if let Err(e) = me.sync_bot_chats().await {
                 log::debug!("bot chats: {e}");
             }

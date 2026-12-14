@@ -113,6 +113,8 @@ Transcript buildTranscript(Conversation conv, List<Message> messages, String lan
       parts.add('> $who: ${_oneLine((q.text?.isNotEmpty ?? false) ? q.text! : kindLabel(q.kind, lang))}');
     }
     if (m.forwarded) parts.add('(${t('message.forwarded')})');
+    // A view-once text: its placeholder, never its text (the core never hands it out here).
+    if (m.isViewOnce && m.attachments.isEmpty) parts.add('[${t('viewOnce.text')}]');
     for (final a in m.attachments) {
       final kind = _attachmentKind(m, a);
       if (m.isViewOnce) {
@@ -144,7 +146,17 @@ Transcript buildTranscript(Conversation conv, List<Message> messages, String lan
     for (final c in m.contacts) {
       parts.add('[${t('kinds.contact')}: ${c.name}, ${formatAccountNumber(c.number)}]');
     }
-    if (m.text != null && m.text!.isNotEmpty) parts.add(m.editedAt != null ? '${m.text} (${t('message.edited')})' : m.text!);
+    final poll = m.poll;
+    if (poll != null) {
+      // A poll: its question and each option with the votes it had when exported.
+      final q = poll.question.replaceAll(RegExp(r'\s+'), ' ').trim();
+      parts.add('${t('poll.preview', {'question': q})}${poll.closed ? ' (${t('poll.closed')})' : ''}');
+      for (var i = 0; i < poll.options.length; i++) {
+        parts.add('${i + 1}. ${poll.options[i].label}: ${poll.options[i].votes}');
+      }
+    } else if (m.text != null && m.text!.isNotEmpty) {
+      parts.add(m.editedAt != null ? '${m.text} (${t('message.edited')})' : m.text!);
+    }
     lines.add('$stamp $sender: ${parts.join('\n')}');
   }
 

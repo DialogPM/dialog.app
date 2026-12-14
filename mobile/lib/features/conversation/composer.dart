@@ -1,6 +1,8 @@
 // Message composer: attachments (photos/videos, camera, document, location), emoji, text with
 // drafts and typing indicator, reply / edit panel, voice notes.
 
+import '../../services/transfer_files.dart';
+import '../../state/transfers.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -25,6 +27,8 @@ import 'location.dart';
 import 'message_bubble.dart';
 import 'send_media.dart';
 import 'share_contacts.dart';
+import '../polls/create_poll.dart';
+import 'view_once_text.dart';
 import 'voice.dart';
 
 const _typingRefresh = Duration(seconds: 3);
@@ -265,6 +269,13 @@ class _ComposerState extends ConsumerState<Composer> {
           if (files.isNotEmpty && mounted) openSendMedia(context, id, files, media: false);
         },
       ),
+      // Files of any size, straight to the peer's device (state/transfers.dart).
+      SheetAction(
+        label: context.t('transfer.menu'),
+        icon: 'download',
+        hidden: !TransferFiles.supported || widget.conv.isGroup || widget.conv.bot != null,
+        onTap: () => unawaited(offerFiles(id)),
+      ),
       SheetAction(
         label: context.t('composer.location'),
         icon: 'mappin',
@@ -274,6 +285,19 @@ class _ComposerState extends ConsumerState<Composer> {
         label: context.t('composer.contact'),
         icon: 'user',
         onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ShareContactsPage(conversationId: id))),
+      ),
+      SheetAction(
+        label: context.t('poll.create'),
+        icon: 'chat',
+        // Bots read text only.
+        hidden: widget.conv.bot != null,
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => CreatePollPage(conversationId: id))),
+      ),
+      SheetAction(
+        label: context.t('viewOnce.text'),
+        icon: 'eye',
+        hidden: widget.conv.bot != null,
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ViewOnceTextPage(conversationId: id))),
       ),
     ]);
   }

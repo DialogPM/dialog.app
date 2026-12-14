@@ -39,14 +39,14 @@ struct RevocationFile {
 }
 
 fn read(dir: &Path) -> Option<RevocationFile> {
-    let raw = std::fs::read(dir.join(FILE)).ok()?;
+    let raw = crate::platform::fs::read(dir.join(FILE)).ok()?;
     serde_json::from_slice(&raw).ok()
 }
 
 fn write(dir: &Path, f: &RevocationFile) -> Result<()> {
     let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec(f)?).ctx("write revocation file")?;
-    std::fs::rename(&tmp, dir.join(FILE)).ctx("save revocation file")?;
+    crate::platform::fs::write(&tmp, serde_json::to_vec(f)?).ctx("write revocation file")?;
+    crate::platform::fs::rename(&tmp, dir.join(FILE)).ctx("save revocation file")?;
     Ok(())
 }
 
@@ -85,5 +85,5 @@ pub async fn was_removed(dir: &Path) -> bool {
 
 /// Deletes the revocation file (the data it belongs to was wiped).
 pub fn forget(dir: &Path) {
-    let _ = std::fs::remove_file(dir.join(FILE));
+    let _ = crate::platform::fs::remove_file(dir.join(FILE));
 }

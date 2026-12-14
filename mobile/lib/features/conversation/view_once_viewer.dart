@@ -9,6 +9,11 @@
 // directory (the player needs a file), overwritten and deleted as soon as the viewer closes.
 // It starts at once, can be paused but not sought, and the viewer closes when playback ends,
 // when the user closes it or when the app goes to the background, whichever comes first.
+//
+// A view-once text (no attachment) is shown here too (`open_view_once_text`). With a "visible
+// for" time (text or media) a countdown runs and the viewer closes when it is up (the core
+// erases the content then too). While the viewer is open a screenshot is announced in the chat
+// where the system tells (services/screen_capture.dart).
 
 import 'dart:async';
 import 'dart:io';
@@ -23,6 +28,7 @@ import '../../core/backend.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../services/media.dart';
+import '../../services/screen_capture.dart';
 import '../../services/security.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
@@ -47,7 +53,11 @@ class ViewOnceViewer extends StatefulWidget {
 
 class _ViewOnceViewerState extends State<ViewOnceViewer> with WidgetsBindingObserver {
   late final Future<void> Function() _releaseSecurity;
+  late final void Function() _releaseOnScreen;
   bool _closed = false;
+  String? _text; // an opened view-once text
+  Timer? _countdown;
+  int? _left; // seconds left of a "visible for" time
   bool _opened = false; // open_view_once succeeded: view_once_done is owed
   Uint8List? _bytes;
   File? _videoFile;
@@ -68,13 +78,39 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> with WidgetsBindingObse
   void initState() {
     super.initState();
     _releaseSecurity = holdScreenSecurity(); // before anything is shown
+    _releaseOnScreen = holdViewOnceOnScreen(widget.message.conversationId);
     WidgetsBinding.instance.addObserver(this);
     unawaited(_open());
+  }
+
+  /// Starts the "visible for" countdown (once something is shown).
+  void _startCountdown(int? seconds) {
+    if (seconds == null || seconds <= 0 || _countdown != null) return;
+    final end = DateTime.now().add(Duration(seconds: seconds));
+    _left = seconds;
+    _countdown = Timer.periodic(const Duration(milliseconds: 250), (timer) {
+      final left = (end.difference(DateTime.now()).inMilliseconds / 1000).ceil().clamp(0, seconds);
+      if (left != _left && mounted) setState(() => _left = left);
+      if (left == 0) {
+        timer.cancel();
+        _close();
+      }
+    });
   }
 
   Future<void> _open() async {
     final id = widget.message.id;
     try {
+      if (widget.message.attachments.isEmpty) {
+        // A view-once text.
+        final opened = await backend.openViewOnceText(id);
+        _opened = true;
+        if (_closed) return await _cleanup();
+        if (mounted) setState(() => _text = opened.text);
+        _startCountdown(opened.visibleFor);
+        return;
+      }
+      _startCountdown(widget.message.visibleFor);
       final a = await backend.openViewOnce(id);
       _opened = true;
       if (_closed) return await _cleanup();
@@ -183,6 +219,8 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> with WidgetsBindingObse
     final b = _bytes;
     _bytes = null;
     if (b != null) b.fillRange(0, b.length, 0);
+    _text = null;
+    _countdown?.cancel();
     // Decoded frames of the image live in the image cache: drop them.
     PaintingBinding.instance.imageCache
       ..clear()
@@ -259,6 +297,8 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> with WidgetsBindingObse
   @override
   void dispose() {
     _closed = true;
+    _countdown?.cancel();
+    _releaseOnScreen();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_cleanup().whenComplete(_releaseSecurity));
     super.dispose();
@@ -278,6 +318,22 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> with WidgetsBindingObse
             const SizedBox(height: 12),
             Text(_error!, textAlign: TextAlign.center, style: ts(15, color: Colors.white)),
           ]),
+        ),
+      );
+    } else if (_text != null) {
+      body = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _close,
+        child: Center(
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            padding: const EdgeInsets.fromLTRB(22, 18, 22, 18),
+            decoration: BoxDecoration(color: Colors.white.withValues(alpha: .1), borderRadius: BorderRadius.circular(20)),
+            child: SingleChildScrollView(
+              // Not selectable: no copy.
+              child: Text(_text!, style: ts(17, color: Colors.white, height: 1.45)),
+            ),
+          ),
         ),
       );
     } else if (_audioAtt != null) {
@@ -342,10 +398,16 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> with WidgetsBindingObse
                   Row(children: [
                     const AppIcon('eye', size: 13, color: Colors.white60),
                     const SizedBox(width: 4),
-                    Text(context.t(_isVoice ? 'viewOnce.voice' : 'mobile.viewOnce.title'), style: ts(12, color: Colors.white60)),
+                    Text(context.t(_isVoice ? 'viewOnce.voice' : m.attachments.isEmpty ? 'viewOnce.text' : 'mobile.viewOnce.title'),
+                        style: ts(12, color: Colors.white60)),
                   ]),
                 ]),
               ),
+              if (_left != null)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Text(context.t('viewOnce.disappearsIn', args: {'seconds': _left}), style: ts(13, color: Colors.white70, mono: true)),
+                ),
             ]),
           ),
           Expanded(child: body),
@@ -353,6 +415,11 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> with WidgetsBindingObse
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Text(context.t('mobile.viewOnce.tapToClose'), style: ts(12, color: Colors.white38)),
+            ),
+          if (_text != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
+              child: Text(context.t('viewOnce.textHint'), textAlign: TextAlign.center, style: ts(12, color: Colors.white38)),
             ),
           if (_audioAtt != null)
             Padding(

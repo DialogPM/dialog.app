@@ -251,7 +251,7 @@ impl Inner {
             if v.payload.is_some() {
                 break v;
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            crate::platform::rt::sleep(POLL_INTERVAL).await;
         };
         self.set_link(None);
         let payload = unb64(view.payload.as_deref().unwrap_or_default())?;
@@ -345,7 +345,7 @@ impl Inner {
                 }
                 return Ok(name);
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            crate::platform::rt::sleep(POLL_INTERVAL).await;
         }
     }
 

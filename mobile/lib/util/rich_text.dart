@@ -25,7 +25,7 @@ const _ph = 0xe000;
 const _maxTokens = 6000;
 
 final _urlRe = RegExp(r'''\b((?:https?://|www\.)[^\s<>"']+[^\s<>"'.,;:!?)\]])''', caseSensitive: false);
-final _inviteRe = RegExp(r'chatapp://join/[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])');
+final _inviteRe = RegExp(r'(?:chatapp://join/|dialog://join/|https://dialog\.pm/join/#)[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])');
 final _wordRe = RegExp(r'[\p{L}\p{N}]', unicode: true);
 final _spaceRe = RegExp(r'\s');
 final _codeRe = RegExp(r'```([\s\S]+?)```|`([^`\n]+)`');
@@ -57,7 +57,7 @@ bool _isSpace(String? c) => c != null && _spaceRe.hasMatch(c);
     if (m.length <= 0 || m.start < 0 || end > text.length || ranges.any((r) => r.end > m.start)) continue;
     ranges.add(_Range(m.start, end, Seg(SegKind.mention, text: text.substring(m.start, end), accountId: m.accountId)));
   }
-  // Group invite links (chatapp://join/...) open the join page.
+  // Group invite links (in any form, see invite_pages.dart) open the join page.
   for (final m in _inviteRe.allMatches(text)) {
     if (ranges.any((r) => m.start < r.end && m.end > r.start)) continue;
     ranges.add(_Range(m.start, m.end, Seg(SegKind.link, text: m.group(0)!, href: m.group(0))));

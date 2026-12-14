@@ -16,6 +16,7 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
 import '../../util/format.dart' show kDisappearingOptions;
 import 'contact_picker.dart';
+import '../groups/group_types.dart';
 
 /// Picks an image from the gallery (null when cancelled or unavailable).
 Future<String?> pickImagePath() async {
@@ -46,6 +47,7 @@ class _NewGroupPageState extends State<NewGroupPage> {
   int _timer = defaultTimer.value;
   bool _showMembers = true;
   bool _firstNames = false;
+  GroupType _type = 'standard';
 
   @override
   void dispose() {
@@ -62,8 +64,8 @@ class _NewGroupPageState extends State<NewGroupPage> {
           memberAccountIds: _members,
           avatarPath: _avatar,
           settings: GroupSettings(
-            onlyAdminsSend: false,
-            onlyAdminsEdit: false,
+            onlyAdminsSend: presetRules(_type).$1,
+            onlyAdminsEdit: presetRules(_type).$2,
             disappearingSeconds: _timer,
             hideMembers: !_showMembers,
             memberNames: _firstNames ? 'first_name' : 'number',
@@ -149,6 +151,7 @@ class _NewGroupPageState extends State<NewGroupPage> {
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
                 child: Text(context.t('groupRules.title'), style: ts(12.5, weight: 600, color: t.muted)),
               ),
+              GroupTypePicker(value: _type, onPick: (v) => setState(() => _type = v)),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

@@ -26,10 +26,12 @@ pub struct ConversationRow {
     pub updated_at: i64,
     /// Stored acceptance (see `conversation_accepted` for the full rule).
     pub accepted: bool,
+    /// Screenshot notices (engine/screen_capture.rs).
+    pub screenshot_notices: bool,
 }
 
 const CONV_COLUMNS: &str = "id, kind, peer_account_id, group_id, muted_until, archived, pinned, \
-    disappearing_seconds, draft, unread_count, hidden, updated_at, accepted";
+    disappearing_seconds, draft, unread_count, hidden, updated_at, accepted, screenshot_notices";
 
 fn conv_from_row(r: &rusqlite::Row) -> rusqlite::Result<ConversationRow> {
     Ok(ConversationRow {
@@ -46,6 +48,7 @@ fn conv_from_row(r: &rusqlite::Row) -> rusqlite::Result<ConversationRow> {
         hidden: r.get(10)?,
         updated_at: r.get(11)?,
         accepted: r.get(12)?,
+        screenshot_notices: r.get(13)?,
     })
 }
 
@@ -146,9 +149,13 @@ impl Inner {
             let system = if m.kind == "system" { self.message_model(&m).ok().and_then(|mm| mm.system) } else { None };
             // A compact preview; the UI renders system events from `system`.
             let prompt = self.prompt_view(&m);
+            let poll = if m.deleted { None } else { self.poll_of(&m.id) };
             let text = match &prompt {
                 Some(p) => Some(p.text.clone()),
+                None if poll.is_some() => poll.as_ref().map(|p| p.question.clone()),
                 None if m.kind == "system" => system.as_ref().and_then(|s| s.actor_name.clone()),
+                // A view-once text never shows in the chat list (engine/view_once.rs).
+                None if m.view_once != 0 => None,
                 None => m.body.clone(),
             };
             MessagePreview {
@@ -171,6 +178,7 @@ impl Inner {
                 media_expired: !m.deleted && m.attachments.first().is_some_and(super::retention::is_expired),
                 assistant: m.assistant.clone(),
                 prompt: prompt.map(|p| p.state),
+                poll: poll.is_some(),
             }
         });
         let mut conv = Conversation {
@@ -191,6 +199,7 @@ impl Inner {
             archived: row.archived,
             pinned: row.pinned,
             disappearing_seconds: row.disappearing_seconds,
+            screenshot_notices: row.screenshot_notices,
             blocked: false,
             draft: row.draft.clone(),
             updated_at: row.updated_at,
@@ -329,6 +338,9 @@ impl Inner {
                 self.check_can_send(&row)?;
                 self.set_direct_timer(&row, d)?;
             }
+        }
+        if let Some(on) = patch.screenshot_notices {
+            self.set_screenshot_notices(&row, on)?;
         }
         self.vault_put_conversation(&row.id);
         let c = self.get_conversation(&row.id)?;

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Names of the disguised launcher icons (AndroidManifest.xml, mobile/lib/services/app_icon.dart);
+     the same words as mobile.disguise.* in mobile/tool/mobile_strings.json. -->
+<resources>
+    <string name="disguise_weather">天気</string>
+    <string name="disguise_notes">メモ</string>
+    <string name="disguise_calc">電卓</string>
+</resources>

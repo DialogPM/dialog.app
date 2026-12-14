@@ -149,7 +149,7 @@ async fn wait_state(c: &Core, sid: &str, state: &str) -> Value {
         if s["state"] == state {
             return s;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        crate::platform::rt::sleep(Duration::from_millis(25)).await;
     }
     panic!("never {state}: {}", dispatch(c, "assistant_connector_status", json!({ "session_id": sid })).await.unwrap());
 }
@@ -493,7 +493,7 @@ async fn oauth_refused_and_cancelled() {
     let redirect = query(&authorize, "redirect_uri");
     dispatch(&c, "assistant_connector_cancel", json!({ "session_id": sid })).await.unwrap();
     assert_eq!(dispatch(&c, "assistant_connector_status", json!({ "session_id": sid })).await.unwrap_err().code.as_str(), "not_found");
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    crate::platform::rt::sleep(Duration::from_millis(100)).await;
     assert!(h.get(format!("{redirect}?code=x&state=y")).send().await.is_err(), "the listener is closed");
 
     // An unreachable connector: error with a short text.

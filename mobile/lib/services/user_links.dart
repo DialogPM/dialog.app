@@ -1,5 +1,7 @@
 // Username links: https://dialog.pm/@name (and dialog://u/name, which the web page of such a
-// link uses to open the installed app) lead to the conversation with that name.
+// link uses to open the installed app) lead to the conversation with that name, or to the
+// public group of that name. Group invite links (https://dialog.pm/join/#secret, which its web
+// page hands over as dialog://join/secret) come the same way and open the join page.
 //
 // The link names an account of the official server only, so it is honoured (and offered in the
 // settings) only while signed in to that server: elsewhere the same name is someone else.
@@ -12,6 +14,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../features/bots/bot_widgets.dart';
+import '../features/groups/invite_pages.dart';
 import '../app/globals.dart';
 import '../app/nav.dart';
 import '../core/models.dart';
@@ -59,6 +62,7 @@ bool get userLinksAvailable {
 class UserLinks {
   static const _channel = MethodChannel('dialog/links');
   String? _pending;
+  String? _pendingJoin;
   bool _home = false;
   bool _asking = false;
 
@@ -76,9 +80,12 @@ class UserLinks {
   }
 
   void _take(String link) {
-    final name = usernameOfLink(link);
-    if (name == null) return;
+    // A group invite link (https://dialog.pm/join/#secret, dialog://join/secret), or a name.
+    final join = inviteLinkRe.firstMatch(link.trim())?.group(0);
+    final name = join == null ? usernameOfLink(link) : null;
+    if (join == null && name == null) return;
     _pending = name;
+    _pendingJoin = join;
     unawaited(drain());
   }
 
@@ -91,13 +98,22 @@ class UserLinks {
   /// Handles the waiting link, if the app is signed in, unlocked and on its main screen.
   Future<void> drain() async {
     final name = _pending;
-    if (name == null || _asking || !_home || appData.locked || appData.appState?.ready != true) return;
+    final join = _pendingJoin;
+    if ((name == null && join == null) || _asking || !_home || appData.locked || appData.appState?.ready != true) return;
     final context = navigatorKey.currentContext;
     if (context == null) return;
     _pending = null;
+    _pendingJoin = null;
     _asking = true;
     try {
-      await _open(name);
+      if (name != null) {
+        await _open(name);
+      } else if (!join!.startsWith('chatapp://') && !userLinksAvailable) {
+        // A web link names a group of the official server only.
+        showToast(tr('userLink.otherServer', args: {'server': Uri.parse(kUserLinkServer).host}), error: true);
+      } else if (context.mounted) {
+        openJoinLink(context, join); // Its page shows the group and asks before joining.
+      }
     } finally {
       _asking = false;
     }
@@ -125,6 +141,17 @@ class UserLinks {
       }
       if (bot != null) {
         await openBot(bot.id);
+        return;
+      }
+      // Nor a bot: perhaps a public group, whose name leads to its invite link.
+      String? link;
+      try {
+        final g = await backend.call('find_public_group', {'name': name});
+        if (g is Map && g['link'] is String) link = g['link'] as String;
+      } catch (_) {}
+      final context = navigatorKey.currentContext;
+      if (link != null && context != null && context.mounted) {
+        openJoinLink(context, link);
       } else {
         showToast(tr('userLink.notFound', args: {'name': '@$name'}), error: true);
       }

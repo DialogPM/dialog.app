@@ -50,7 +50,7 @@ void main() {
     await tester.pumpWidget(_app(const JoinLinkPage()));
     await tester.enterText(find.byType(TextField), 'not a link');
     await tester.pumpAndSettle();
-    expect(find.textContaining('chatapp://join/'), findsWidgets); // the hint about the format
+    expect(find.textContaining('https://dialog.pm/join/'), findsWidgets); // the hint about the format
     await tester.enterText(find.byType(TextField), 'Come: $_link');
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('invite-name')), findsOneWidget);

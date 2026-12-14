@@ -316,12 +316,22 @@ String systemText(SystemEvent s, String lang) {
       return secs > 0
           ? t(you ? 'system.disappearingOnYou' : 'system.disappearingOn', {'actor': actor, 'duration': disappearingLabel(secs, lang)})
           : t(you ? 'system.disappearingOffYou' : 'system.disappearingOff', {'actor': actor});
+    case 'screen_captured':
+      return s.value == 'recording'
+          ? t(you ? 'system.recordingYou' : 'system.recording', {'actor': actor})
+          : t(you ? 'system.screenshotYou' : 'system.screenshot', {'actor': actor});
+    case 'screenshot_notices_changed':
+      return s.value == 'off'
+          ? t(you ? 'system.screenshotNoticesOffYou' : 'system.screenshotNoticesOff', {'actor': actor})
+          : t(you ? 'system.screenshotNoticesOnYou' : 'system.screenshotNoticesOn', {'actor': actor});
     case 'identity_changed':
       return t('system.identityChanged', {'actor': actor});
     case 'contact_joined':
       return t('system.contactJoined', {'actor': actor});
     case 'call':
       return _callText(s.value, you, lang);
+    case 'file_transfer':
+      return t('transfer.title');
     case 'group_call':
       return _groupCallText(s.value, actor, you, lang);
     case 'identity_mismatch':

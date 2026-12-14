@@ -1,6 +1,7 @@
-// Platform hardening that needs native code (MainActivity.kt / AppDelegate.swift, channel
+// Platform hardening that needs native code (DialogActivity.kt / AppDelegate.swift, channel
 // "dialog/security"): screen security (Android FLAG_SECURE; iOS cover in the app switcher and
-// while the screen is recorded), sensitive clipboard copies and iOS file protection.
+// while the screen is recorded), overlay protection on sensitive screens (Android), sensitive
+// clipboard copies and iOS file protection.
 
 import 'dart:async';
 import 'dart:io';
@@ -44,6 +45,35 @@ Future<void> Function() holdScreenSecurity() {
   };
 }
 
+// How many sensitive screens are open (password entry, the 24 words, the safety number).
+int _sensitive = 0;
+
+Future<void> _pushOverlayProtection() async {
+  if (kIsWeb || !Platform.isAndroid) return;
+  try {
+    await _channel.invokeMethod<void>('setOverlayProtection', _sensitive > 0);
+  } catch (_) {}
+}
+
+/// A sensitive screen (password entry, the 24 words, the safety number) is shown until the
+/// returned function is called: screen security is forced on ([holdScreenSecurity]) and, on
+/// Android, touches are refused while another app draws over ours (tapjacking:
+/// filterTouchesWhenObscured) and, on Android 12+, other apps' overlay windows are hidden
+/// (setHideOverlayWindows). Calling the returned function more than once is harmless.
+Future<void> Function() holdSensitiveScreen() {
+  final releaseSecurity = holdScreenSecurity();
+  _sensitive++;
+  unawaited(_pushOverlayProtection());
+  var released = false;
+  return () async {
+    if (released) return;
+    released = true;
+    _sensitive--;
+    await _pushOverlayProtection();
+    await releaseSecurity();
+  };
+}
+
 /// How long a sensitive value stays on the clipboard.
 const sensitiveClipboardSeconds = 60;
 
@@ -81,7 +111,7 @@ Future<void> protectDirectory(String path, String level) async {
 }
 
 /// Android: lets the app show over the lock screen (and turn the screen on) only while an
-/// incoming call rings or a call is in progress. MainActivity turns it on when it is opened
+/// incoming call rings or a call is in progress. DialogActivity turns it on when it is opened
 /// from an incoming-call notification; it is off otherwise, so the app never appears over the
 /// lock screen by itself.
 Future<void> setShowOverLockScreen(bool on) async {

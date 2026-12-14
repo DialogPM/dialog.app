@@ -1,5 +1,6 @@
 // Small building blocks in the design's style (buttons, fields, switches, cards, headers...).
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../app/globals.dart';
 import '../services/media.dart';
+import '../services/security.dart' show holdSensitiveScreen;
 import '../l10n/i18n.dart';
 import '../theme/app_theme.dart';
 import '../theme/oklch.dart';
@@ -364,6 +366,21 @@ class AppField extends StatefulWidget {
 
 class _AppFieldState extends State<AppField> {
   bool _visible = false;
+  // A password field makes its screen a sensitive one while it is shown (screenshots blocked,
+  // touches through other apps' overlays refused: services/security.dart).
+  Future<void> Function()? _releaseSensitive;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.password) _releaseSensitive = holdSensitiveScreen();
+  }
+
+  @override
+  void dispose() {
+    unawaited(_releaseSensitive?.call());
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -823,6 +840,20 @@ class SeedGrid extends StatefulWidget {
 
 class _SeedGridState extends State<SeedGrid> {
   bool _shown = false;
+  // The 24 words: a sensitive screen while shown (services/security.dart).
+  late final Future<void> Function() _releaseSensitive;
+
+  @override
+  void initState() {
+    super.initState();
+    _releaseSensitive = holdSensitiveScreen();
+  }
+
+  @override
+  void dispose() {
+    unawaited(_releaseSensitive());
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

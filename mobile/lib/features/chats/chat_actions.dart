@@ -133,14 +133,10 @@ Future<bool> confirmDeleteChat(BuildContext context, Conversation conv) async {
     if (v == null) return false;
     everyone = v == 'everyone';
   }
-  final password = everyone && context.mounted
-      ? await _askPassword(context,
-          title: context.t('chat.delete.title', args: {'name': conv.title}), confirmLabel: context.t('chat.delete.confirm'))
-      : null;
-  if (everyone && password == null) return false;
+  // The choice above is the confirmation, for the other side too: no password.
   final done = await attempt(() async {
-    if (password != null) {
-      await backend.deleteConversationForEveryone(conv.id, password);
+    if (everyone) {
+      await backend.deleteConversationForEveryone(conv.id);
     } else {
       await backend.deleteConversation(conv.id);
     }

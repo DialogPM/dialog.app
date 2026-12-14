@@ -33,14 +33,25 @@ pub type Secrets = Option<Arc<dyn SecretStore>>;
 /// A failure leaves an entry that opens nothing, since the data it was for is gone.
 pub fn delete_in_background(store: &Arc<dyn SecretStore>, name: String) {
     let store = store.clone();
-    let spawned = std::thread::Builder::new().name("secret-delete".into()).spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        if let Err(e) = rt.block_on(store.delete(&name)) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::platform::rt::spawn_local(async move {
+            if let Err(e) = store.delete(&name).await {
+                log::warn!("could not delete a saved key from the secret store: {e}");
+            }
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let spawned = std::thread::Builder::new().name("secret-delete".into()).spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            if let Err(e) = rt.block_on(store.delete(&name)) {
+                log::warn!("could not delete a saved key from the system's secret store: {e}");
+            }
+        });
+        if let Err(e) = spawned {
             log::warn!("could not delete a saved key from the system's secret store: {e}");
         }
-    });
-    if let Err(e) = spawned {
-        log::warn!("could not delete a saved key from the system's secret store: {e}");
     }
 }
 

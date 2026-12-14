@@ -9,6 +9,7 @@ import 'package:local_auth/local_auth.dart';
 import '../../app/globals.dart';
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart';
+import '../../state/profiles.dart' show reloadAfterProfileSwitch;
 import '../../theme/app_theme.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
@@ -54,7 +55,11 @@ class _LockScreenState extends State<LockScreen> {
   Future<void> _biometric() async {
     try {
       final ok = await _auth.authenticate(localizedReason: tr('mobile.biometricReason'), biometricOnly: true);
-      if (ok) unlockApp();
+      if (ok) {
+        // The user is there: the count of wrong passwords starts again (chat-core guard.rs).
+        unawaited(backend.appLockBiometricOk().catchError((_) {}));
+        unlockApp();
+      }
     } catch (_) {}
   }
 
@@ -65,7 +70,14 @@ class _LockScreenState extends State<LockScreen> {
       _error = null;
     });
     try {
-      if (await backend.verifyPassword(_password.text)) {
+      // Also checks the emergency password and counts wrong ones (chat-core guard.rs).
+      final r = await backend.appLockUnlock(_password.text);
+      if (r.closed) {
+        // The open account was deleted: back to the start screen.
+        await reloadAfterProfileSwitch(opened: false);
+        return;
+      }
+      if (r.unlocked) {
         unlockApp();
         return;
       }

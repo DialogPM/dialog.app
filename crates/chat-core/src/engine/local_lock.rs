@@ -75,7 +75,7 @@ enum Saved {
 }
 
 fn read_auto(data_dir: &Path) -> Saved {
-    let Ok(raw) = std::fs::read(data_dir.join(AUTO_FILE)) else { return Saved::None };
+    let Ok(raw) = crate::platform::fs::read(data_dir.join(AUTO_FILE)) else { return Saved::None };
     let Ok(file) = serde_json::from_slice::<AutoFile>(&raw) else { return Saved::None };
     if let Some(id) = file.id.filter(|id| is_entry_id(id)) {
         return Saved::Stored(id);
@@ -121,7 +121,7 @@ async fn store_key(store: &Arc<dyn SecretStore>, key: &[u8; 32]) -> Result<Strin
 
 async fn derive(password: &str, kdf: &KdfParams) -> Result<[u8; 32]> {
     let (password, kdf) = (password.to_string(), kdf.clone());
-    tokio::task::spawn_blocking(move || crypto::derive_local_db_key(&password, &kdf))
+    crate::platform::rt::spawn_blocking(move || crypto::derive_local_db_key(&password, &kdf))
         .await
         .ctx("local key derivation task")?
 }
@@ -130,24 +130,24 @@ async fn derive(password: &str, kdf: &KdfParams) -> Result<[u8; 32]> {
 /// the new lock file is used if the database no longer opens with the device key.
 pub fn finish_interrupted_lock(data_dir: &Path, device_key: &[u8; 32]) {
     let (lock, tmp) = (data_dir.join(LOCK_FILE), data_dir.join(LOCK_TMP));
-    if !tmp.exists() {
+    if !crate::platform::fs::exists(&tmp) {
         return;
     }
-    if !lock.exists() && Db::open(&data_dir.join("chat.db"), device_key).is_err() {
-        let _ = std::fs::rename(&tmp, &lock);
+    if !crate::platform::fs::exists(&lock) && Db::open(&data_dir.join("chat.db"), device_key).is_err() {
+        let _ = crate::platform::fs::rename(&tmp, &lock);
     } else {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::platform::fs::remove_file(&tmp);
     }
 }
 
 pub fn is_locked_on_disk(data_dir: &Path) -> bool {
-    data_dir.join(LOCK_FILE).exists()
+    crate::platform::fs::exists(data_dir.join(LOCK_FILE))
 }
 
 /// Whether the profile in `data_dir` opens without its password (`chat.db.auto` present).
 /// Never asks the secret store (listing the profiles must not make the system prompt).
 pub fn has_auto_unlock(data_dir: &Path) -> bool {
-    data_dir.join(AUTO_FILE).exists()
+    crate::platform::fs::exists(data_dir.join(AUTO_FILE))
 }
 
 /// Whether the saved key of `data_dir` is still the file of an older version, in clear (no
@@ -171,19 +171,19 @@ fn write_auto_file(data_dir: &Path, id: &str) -> Result<()> {
     let path = data_dir.join(AUTO_FILE);
     let part = path.with_extension("auto.part");
     let file = AutoFile { v: 2, key: None, id: Some(id.to_string()) };
-    std::fs::write(&part, serde_json::to_vec(&file)?)?;
+    crate::platform::fs::write(&part, serde_json::to_vec(&file)?)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600));
     }
-    std::fs::rename(&part, &path)?;
+    crate::platform::fs::rename(&part, &path)?;
     Ok(())
 }
 
 fn remove_auto_file(data_dir: &Path) {
-    let _ = std::fs::remove_file(data_dir.join(AUTO_FILE));
-    let _ = std::fs::remove_file(data_dir.join(AUTO_FILE).with_extension("auto.part"));
+    let _ = crate::platform::fs::remove_file(data_dir.join(AUTO_FILE));
+    let _ = crate::platform::fs::remove_file(data_dir.join(AUTO_FILE).with_extension("auto.part"));
 }
 
 impl Inner {
@@ -192,11 +192,11 @@ impl Inner {
     }
 
     pub fn local_protected(&self) -> bool {
-        self.lock_path().exists()
+        crate::platform::fs::exists(self.lock_path())
     }
 
     fn read_lock_file(&self) -> Result<LockFile> {
-        let raw = std::fs::read(self.lock_path())?;
+        let raw = crate::platform::fs::read(self.lock_path())?;
         Ok(serde_json::from_slice(&raw)?)
     }
 
@@ -206,8 +206,8 @@ impl Inner {
         let kek = derive(password, &kdf).await?;
         let file = LockFile { v: 1, kdf, wrapped_key: b64(crypto::aead_seal(&kek, key, LOCK_AAD)?) };
         let part = path.with_extension("part");
-        std::fs::write(&part, serde_json::to_vec(&file)?)?;
-        std::fs::rename(&part, path)?;
+        crate::platform::fs::write(&part, serde_json::to_vec(&file)?)?;
+        crate::platform::fs::rename(&part, path)?;
         Ok(())
     }
 
@@ -424,7 +424,7 @@ impl Inner {
         let result = if in_memory {
             // First write of the data to disk, encrypted with the new key from the start.
             for f in ["chat.db", "chat.db-wal", "chat.db-shm"] {
-                let _ = std::fs::remove_file(self.data_dir.join(f));
+                let _ = crate::platform::fs::remove_file(self.data_dir.join(f));
             }
             let exported = self.db.borrow().export_to(&db_path, &key);
             match exported.and_then(|_| Db::open(&db_path, &key)) {
@@ -439,11 +439,11 @@ impl Inner {
             self.db.borrow().rekey(&key)
         };
         if let Err(e) = result {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = crate::platform::fs::remove_file(&tmp);
             return Err(e);
         }
         self.db_key.set(key);
-        std::fs::rename(&tmp, self.lock_path())?;
+        crate::platform::fs::rename(&tmp, self.lock_path())?;
         Ok(())
     }
 
@@ -483,7 +483,7 @@ impl Inner {
         let wrapped = unb64(&wrapped)?;
         let keys = {
             let (password, kdf) = (password.to_string(), kdf.clone());
-            tokio::task::spawn_blocking(move || crypto::derive_password_keys(&password, &kdf))
+            crate::platform::rt::spawn_blocking(move || crypto::derive_password_keys(&password, &kdf))
                 .await
                 .ctx("password derivation task")??
         };
@@ -516,7 +516,7 @@ impl Inner {
     /// Removes the lock (after the database files were deleted).
     pub(super) fn remove_lock_files(&self) {
         for f in [LOCK_FILE, LOCK_TMP] {
-            let _ = std::fs::remove_file(self.data_dir.join(f));
+            let _ = crate::platform::fs::remove_file(self.data_dir.join(f));
         }
         forget_saved_key(&self.data_dir, &self.secrets);
         self.db_key.set(self.device_key);

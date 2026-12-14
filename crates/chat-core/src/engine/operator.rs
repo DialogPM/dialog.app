@@ -339,7 +339,7 @@ impl Inner {
     /// Fetches the notices in the background (a server event said there is a new one).
     pub(super) fn spawn_notices_fetch(self: &std::rc::Rc<Self>) {
         let me = self.clone();
-        tokio::task::spawn_local(async move {
+        crate::platform::rt::spawn_local(async move {
             if let Err(e) = me.fetch_notices().await {
                 log::warn!("notices: {e}");
             }

@@ -13,7 +13,7 @@ use crate::content::{AvatarRef, Content, ProfileData, SyncMessage};
 use crate::crypto::{self, b64, unb64};
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::model::*;
-use crate::util::{format_number, normalize_number, normalize_phone, normalize_server_url, now_ms};
+use crate::util::{format_number, normalize_number, normalize_phone, now_ms};
 
 const PROFILE_AAD: &[u8] = b"chatapp-profile-v1";
 const PROFILE_REFRESH_MS: i64 = 24 * 3600 * 1000;
@@ -26,6 +26,24 @@ const COUNTRY_CODES: &[&str] = &[
     "370", "371", "372", "373", "374", "375", "380", "381", "382", "385", "386", "387", "389", "420", "421",
     "971", "972",
 ];
+
+/// Phone numbers checked per request of an address book import (the server takes up to 1000).
+const IMPORT_BATCH: usize = 500;
+
+/// Phone numbers checked per import at most: what the server lets one account check in a day
+/// (`directory_phone_hashes`), so a larger address book is cut here instead of failing halfway.
+pub const IMPORT_MAX_NUMBERS: usize = 3000;
+
+/// Whether a normalized number (E.164) is plausibly a real phone number worth checking: 8 to 15
+/// digits (shorter ones are service or short codes, or typos) and not a run of one digit
+/// (placeholders such as +40000000000). Everything else stays on the device.
+pub(crate) fn plausible_phone(e164: &str) -> bool {
+    let Some(digits) = e164.strip_prefix('+') else { return false };
+    let all_digits = digits.chars().all(|c| c.is_ascii_digit());
+    let national = digits.get(3..).unwrap_or("");
+    let one_digit = |s: &str| s.chars().all(|c| Some(c) == s.chars().next());
+    all_digits && (8..=15).contains(&digits.len()) && !digits.starts_with('0') && !one_digit(digits) && !one_digit(national)
+}
 
 impl Inner {
     /// Makes sure a contact row exists (resolving the account number from the directory).
@@ -74,6 +92,18 @@ impl Inner {
     }
 
     pub fn contact_model(&self, account_id: &str) -> Result<Contact> {
+        let mut c = self.contact_model_base(account_id)?;
+        c.trust_origin = self.trust_origin_view(account_id, c.verified);
+        Ok(c)
+    }
+
+    /// The name a contact goes by here, without anything about how we trust them (which may
+    /// name another contact, who may name this one).
+    pub(super) fn contact_name_plain(&self, account_id: &str) -> String {
+        self.contact_model_base(account_id).map(|c| c.display_name).unwrap_or_else(|_| "Unknown".into())
+    }
+
+    fn contact_model_base(&self, account_id: &str) -> Result<Contact> {
         type Row = (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, bool, bool, Option<String>, Option<String>, Option<String>, Option<String>);
         let row: Option<Row> = self
             .db
@@ -116,6 +146,7 @@ impl Inner {
             via_alias_name,
             found_alias,
             found_alias_name,
+            trust_origin: None,
         })
     }
 
@@ -126,14 +157,24 @@ impl Inner {
         if account_id == s.account.account_id {
             let name = self.get_profile()?.name;
             let name = if name.trim().is_empty() { Self::number_label(&s.account.number) } else { name };
-            return Ok(SharedContact { account_id: account_id.to_string(), number: s.account.number.clone(), name });
+            let key_fp = Some(super::trust::key_fingerprint(&s.keys.identity.identity_key().serialize()));
+            return Ok(SharedContact { account_id: account_id.to_string(), number: s.account.number.clone(), name, key_fp });
         }
         let c = self.contact_model(account_id)?;
         if c.number.is_empty() {
             return Err(CoreError::not_found("contact not found"));
         }
         let name = c.profile_name.clone().unwrap_or_else(|| Self::number_label(&c.number));
-        Ok(SharedContact { account_id: c.account_id, number: c.number, name })
+        // The key we have pinned for them (from a session, a scan, or checked against the key
+        // transparency log); none when we only have the server's word.
+        let pinned: Option<Vec<u8>> = self
+            .db
+            .borrow()
+            .conn
+            .query_row("SELECT identity_key FROM identities WHERE account_id = ?1", [account_id], |r| r.get(0))
+            .optional()?;
+        let key_fp = pinned.map(|k| super::trust::key_fingerprint(&k));
+        Ok(SharedContact { account_id: c.account_id, number: c.number, name, key_fp })
     }
 
     pub fn display_name(&self, account_id: &str) -> String {
@@ -181,6 +222,12 @@ impl Inner {
             .get(&format!("/v1/directory/number/{number}"))
             .await
             .map_err(|e| if e.code == ErrorCode::NotFound { CoreError::not_found("no account with this number") } else { e })?;
+        self.save_directory_entry(&entry, name)?;
+        self.contact_model(&entry.account_id)
+    }
+
+    /// Saves the account of a directory entry as a contact (with our name for them, if given).
+    pub(super) fn save_directory_entry(&self, entry: &DirectoryEntryDto, name: Option<String>) -> Result<()> {
         let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
         self.db.borrow().conn.execute(
             "INSERT INTO contacts (account_id, number, local_name, is_contact, updated_at) VALUES (?1, ?2, ?3, 1, ?4)
@@ -188,10 +235,10 @@ impl Inner {
                 local_name = COALESCE(excluded.local_name, contacts.local_name), updated_at = excluded.updated_at",
             params![entry.account_id, entry.number, name, now_ms()],
         )?;
-        self.store_badge(&entry.account_id, self.entry_badge(&entry).as_deref())?;
+        self.store_badge(&entry.account_id, self.entry_badge(entry).as_deref())?;
         self.vault_put_contact(&entry.account_id);
         self.emit_contact(&entry.account_id);
-        self.contact_model(&entry.account_id)
+        Ok(())
     }
 
     /// Looks up an account by account number or username (without adding it as a contact).
@@ -199,14 +246,15 @@ impl Inner {
     pub async fn find_account(&self, query: &str) -> Result<Option<FoundAccount>> {
         let q = query.trim();
         let s = self.session()?;
+        let mut phone_hash = None;
         let path = if let Some(number) = normalize_number(q) {
             format!("/v1/directory/number/{number}")
         } else if let Some(phone) = self.phone_query(q).await {
-            // Phone numbers are looked up by hash, and only match accounts that keep their
-            // verified number findable.
-            use base64::Engine as _;
-            let hash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crypto::sha256(phone.as_bytes()));
-            format!("/v1/directory/phone/{hash}")
+            // Phone numbers are looked up by hash, and only match accounts that made their
+            // verified number findable. The hash goes in the body, never in a URL that a proxy
+            // may log (servers from before December 2026: in the path, see below).
+            phone_hash = Some(crypto::sha256(phone.as_bytes()));
+            "/v1/directory/phone".to_string()
         } else {
             let u = q.trim_start_matches('@').to_lowercase();
             let valid = u.len() >= 3
@@ -218,7 +266,18 @@ impl Inner {
             }
             format!("/v1/directory/username/{u}")
         };
-        let entry: DirectoryEntryDto = match s.api.get(&path).await {
+        let found: Result<DirectoryEntryDto> = match &phone_hash {
+            Some(h) => match s.api.post("/v1/directory/phone", &json!({ "hash": b64(h) })).await {
+                Err(e) if e.code == ErrorCode::NotFound && e.message.contains("no such endpoint") => {
+                    use base64::Engine as _;
+                    let h = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(h);
+                    s.api.get(&format!("/v1/directory/phone/{h}")).await
+                }
+                other => other,
+            },
+            None => s.api.get(&path).await,
+        };
+        let entry: DirectoryEntryDto = match found {
             Ok(e) => e,
             Err(e) if e.code == ErrorCode::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -326,6 +385,9 @@ impl Inner {
             "UPDATE contacts SET verified = ?2, updated_at = ?3 WHERE account_id = ?1",
             params![account_id, verified, now_ms()],
         )?;
+        if account_id != self.me()? {
+            self.note_verified(account_id, verified)?;
+        }
         self.vault_put_contact(account_id);
         self.emit_contact(account_id);
         self.contact_model(account_id)
@@ -334,38 +396,10 @@ impl Inner {
     pub fn my_contact_link(&self) -> Result<String> {
         let s = self.session()?;
         let server: String = url::form_urlencoded::byte_serialize(s.account.server_url.as_bytes()).collect();
-        Ok(format!("chatapp://add?n={}&s={}", s.account.number, server))
-    }
-
-    pub async fn add_contact_from_link(self: &Rc<Self>, link: &str) -> Result<Contact> {
-        let link = link.trim();
-        if super::username_link::is_username_link(link) {
-            return self.add_contact_from_username_link(link).await;
-        }
-        let (number, server) = if let Ok(url) = url::Url::parse(link) {
-            let mut number = None;
-            let mut server = None;
-            for (k, v) in url.query_pairs() {
-                match k.as_ref() {
-                    "n" => number = Some(v.to_string()),
-                    "s" => server = Some(v.to_string()),
-                    _ => {}
-                }
-            }
-            (number.ok_or_else(|| CoreError::invalid("not a contact link"))?, server)
-        } else {
-            (link.to_string(), None)
-        };
-        if let Some(server) = server {
-            let mine = self.session()?.account.server_url.clone();
-            if normalize_server_url(&server).as_deref() != normalize_server_url(&mine).as_deref() {
-                return Err(CoreError::new(
-                    ErrorCode::DifferentServer,
-                    format!("this contact uses another server ({server})"),
-                ));
-            }
-        }
-        self.add_contact_by_number(&number, None).await
+        // `k`: the fingerprint of our identity key (engine/trust.rs), last so that the older
+        // parts of the link stay as they were.
+        let k = super::trust::key_fingerprint(&s.keys.identity.identity_key().serialize());
+        Ok(format!("chatapp://add?n={}&s={}&k={k}", s.account.number, server))
     }
 
     pub async fn safety_number(&self, account_id: &str) -> Result<SafetyNumber> {
@@ -427,8 +461,14 @@ impl Inner {
 
     // --- address book import --------------------------------------------------
 
+    /// Imports an address book the user chose (the apps ask first, saying what the server can
+    /// learn). Only the SHA-256 of each plausible phone number (`plausible_phone`) is sent, in
+    /// batches, at most [`IMPORT_MAX_NUMBERS`] of them; names and everything else stay here.
+    /// The server compares the hashes with the accounts that made their number findable and
+    /// keeps nothing, but a hash of a phone number is not a secret: the server could find the
+    /// number by trying them all (see docs/API.md, contact discovery).
     pub async fn import_contacts(self: &Rc<Self>, path: &str) -> Result<ContactImportResult> {
-        let data = tokio::fs::read(path).await?;
+        let data = crate::platform::afs::read(path).await?;
         if data.len() > 20 * 1024 * 1024 {
             return Err(CoreError::invalid("file is too large"));
         }
@@ -439,22 +479,33 @@ impl Inner {
         let mut by_hash: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
         for (name, phones) in &entries {
             for p in phones {
-                if let Some(e164) = normalize_phone(p, prefix.as_deref()) {
+                if let Some(e164) = normalize_phone(p, prefix.as_deref()).filter(|e| plausible_phone(e)) {
                     by_hash.insert(b64(crypto::sha256(e164.as_bytes())), (name.clone(), e164));
                 }
             }
         }
         let with_phone = entries.iter().filter(|(_, p)| !p.is_empty()).count();
-        let hashes: Vec<String> = by_hash.keys().cloned().collect();
+        let mut hashes: Vec<String> = by_hash.keys().cloned().collect();
+        hashes.sort();
+        let mut unchecked = hashes.len().saturating_sub(IMPORT_MAX_NUMBERS);
+        hashes.truncate(IMPORT_MAX_NUMBERS);
         let s = self.session()?;
         let me = s.account.account_id.clone();
         let mut matched = 0;
-        for chunk in hashes.chunks(1000) {
+        for (i, chunk) in hashes.chunks(IMPORT_BATCH).enumerate() {
             #[derive(Deserialize)]
             struct Resp {
                 matches: Vec<PhoneMatchDto>,
             }
-            let r: Resp = s.api.post("/v1/directory/phones", &json!({ "hashes": chunk })).await?;
+            let r: Resp = match s.api.post("/v1/directory/phones", &json!({ "hashes": chunk })).await {
+                Ok(r) => r,
+                // The day's budget is spent: what was found so far is kept, the rest is said.
+                Err(e) if e.code == ErrorCode::RateLimited && i > 0 => {
+                    unchecked += hashes.len() - i * IMPORT_BATCH;
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
             for m in r.matches {
                 if m.account_id == me {
                     continue;
@@ -472,7 +523,7 @@ impl Inner {
                 matched += 1;
             }
         }
-        Ok(ContactImportResult { total, with_phone, matched })
+        Ok(ContactImportResult { total, with_phone, matched, unchecked })
     }
 
     /// A search text that is a phone number (not a 16-digit account number), in E.164.
@@ -550,7 +601,7 @@ impl Inner {
         }
         let result = self.apply_profile_changes(p, avatar_path).await;
         if let Some(t) = temp_file {
-            let _ = std::fs::remove_file(t);
+            let _ = crate::platform::fs::remove_file(t);
         }
         result
     }
@@ -622,7 +673,7 @@ impl Inner {
         }
         let me = self.clone();
         let id = account_id.to_string();
-        tokio::task::spawn_local(async move {
+        crate::platform::rt::spawn_local(async move {
             if let Err(e) = me.fetch_profile(&id).await {
                 log::debug!("profile refresh {id}: {e}");
             }
@@ -656,7 +707,7 @@ impl Inner {
         self.send_presence_subscription();
         let me = self.clone();
         let id = account_id.to_string();
-        tokio::task::spawn_local(async move {
+        crate::platform::rt::spawn_local(async move {
             if let Err(e) = me.fetch_profile(&id).await {
                 log::warn!("profile {id}: {e}");
             }
@@ -843,6 +894,20 @@ fn parse_csv(text: &str) -> Vec<(String, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plausible_numbers_are_checked() {
+        for ok in ["+40722123456", "+393471234567", "+12025550143", "+4930123456"] {
+            assert!(plausible_phone(ok), "{ok}");
+        }
+        for bad in ["40722123456", "+0722123456", "+4072212", "+1234567890123456", "+40000000000", "+11111111111", "+40 722 123", "+4072212345a", ""] {
+            assert!(!plausible_phone(bad), "{bad} would be sent");
+        }
+        // Short codes and service numbers in an address book never leave the device.
+        assert!(normalize_phone("112", Some("+40")).is_none_or(|e| !plausible_phone(&e)));
+        assert!(normalize_phone("0800", Some("+40")).is_none_or(|e| !plausible_phone(&e)));
+        assert!(IMPORT_MAX_NUMBERS.is_multiple_of(IMPORT_BATCH) && IMPORT_BATCH <= 1000);
+    }
 
     #[test]
     fn vcard_parsing() {

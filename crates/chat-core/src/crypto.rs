@@ -401,6 +401,51 @@ pub fn unwrap_account_secret(wrap_key: &[u8; 32], wrapped: &[u8]) -> Result<Acco
 }
 
 // ---------------------------------------------------------------------------
+// Recovery with a passkey (optional; docs/API.md "Recovery with a passkey")
+// ---------------------------------------------------------------------------
+
+const PASSKEY_AAD: &[u8] = b"chatapp-passkey-key-v1";
+
+/// The salt every Dialog passkey is asked with (WebAuthn PRF extension, `eval.first`). One
+/// fixed value: the secret a passkey answers with is its own, the salt only names the purpose.
+pub fn passkey_prf_salt() -> [u8; 32] {
+    sha256(b"chatapp/passkey-prf/v1")
+}
+
+fn passkey_wrap_key(prf_output: &[u8]) -> Result<[u8; 32]> {
+    if prf_output.len() != 32 {
+        return Err(CoreError::invalid("the passkey gave no usable secret"));
+    }
+    Ok(hkdf32(prf_output, "chatapp/passkey-wrap"))
+}
+
+fn passkey_aad(credential_id: &[u8]) -> Vec<u8> {
+    let mut aad = PASSKEY_AAD.to_vec();
+    aad.extend_from_slice(credential_id);
+    aad
+}
+
+/// Wraps the account secret under the secret a passkey derives (its PRF output). The server
+/// keeps the result; it opens only with that passkey. Bound to the credential id, so a copy
+/// stored under another passkey's name does not open.
+pub fn wrap_for_passkey(prf_output: &[u8], credential_id: &[u8], secret: &AccountSecret) -> Result<Vec<u8>> {
+    let mut key = passkey_wrap_key(prf_output)?;
+    let sealed = aead_seal(&key, &secret.0, &passkey_aad(credential_id));
+    key.zeroize();
+    sealed
+}
+
+pub fn unwrap_from_passkey(prf_output: &[u8], credential_id: &[u8], wrapped: &[u8]) -> Result<AccountSecret> {
+    let mut key = passkey_wrap_key(prf_output)?;
+    let plain = aead_open(&key, wrapped, &passkey_aad(credential_id));
+    key.zeroize();
+    let mut plain = plain.map_err(|_| CoreError::invalid("this passkey does not open the account"))?;
+    let secret = key32(&plain).map(AccountSecret);
+    plain.zeroize();
+    secret
+}
+
+// ---------------------------------------------------------------------------
 // AEAD (AES-256-GCM, random 96-bit nonce prepended)
 // ---------------------------------------------------------------------------
 
@@ -527,6 +572,25 @@ pub fn unpad(data: &[u8]) -> Result<&[u8]> {
     Ok(&data[..end])
 }
 
+/// Salted hash of the emergency password (crate::profiles, the device's `guard`). Argon2id at
+/// the cost of the local lock (64 MiB, 3 passes) with its own random salt and domain prefix:
+/// it shares nothing with the keys of the account password or of the local lock, and it
+/// unlocks nothing (it is only compared). Slow (~0.5 s): call it off the UI thread.
+pub fn duress_hash(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
+    if salt.len() < 16 {
+        return Err(CoreError::invalid("invalid salt"));
+    }
+    let params = argon2::Params::new(MIN_KDF_M, MIN_KDF_T, 1, Some(32)).map_err(|e| CoreError::internal(format!("argon2 params: {e}")))?;
+    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let mut input = b"chatapp/duress\0".to_vec();
+    input.extend_from_slice(password.as_bytes());
+    let mut out = [0u8; 32];
+    let r = argon.hash_password_into(&input, salt, &mut out);
+    input.zeroize();
+    r.map_err(|e| CoreError::internal(format!("argon2: {e}")))?;
+    Ok(out)
+}
+
 /// Salted hash of an account number, kept in the desktop app's profile list so a hidden
 /// profile can be found by its number without storing the number. Argon2id (19 MiB, 2 passes)
 /// with a per-profile random salt and a domain prefix: guessing the 16 digits back costs one
@@ -557,6 +621,20 @@ pub fn vault_record_id(vault_key: &[u8; 32], logical_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_passkey_wraps_and_opens_the_account_secret() {
+        let secret = AccountSecret([7; 32]);
+        let prf = [9u8; 32];
+        let wrapped = wrap_for_passkey(&prf, b"cred-1", &secret).unwrap();
+        assert_eq!(unwrap_from_passkey(&prf, b"cred-1", &wrapped).unwrap().0, secret.0);
+        // Another passkey's secret, or the copy filed under another passkey, does not open.
+        assert!(unwrap_from_passkey(&[8u8; 32], b"cred-1", &wrapped).is_err());
+        assert!(unwrap_from_passkey(&prf, b"cred-2", &wrapped).is_err());
+        // A secret of the wrong size is refused, not stretched.
+        assert!(wrap_for_passkey(&prf[..16], b"cred-1", &secret).is_err());
+        assert_eq!(passkey_prf_salt(), sha256(b"chatapp/passkey-prf/v1"));
+    }
 
     #[test]
     fn seed_passphrase_is_part_of_the_derivation() {

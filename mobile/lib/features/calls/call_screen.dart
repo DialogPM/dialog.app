@@ -350,7 +350,9 @@ class _CallScreenState extends State<_CallScreen> {
             VoiceFxButton(
               effect: call.voiceEffect,
               denoise: call.denoise,
-              enabled: call.phase == CallPhase.active,
+              // Also while our call still rings, so the voice is already changed when the other
+              // side answers; not before we answer a call (the microphone is not open yet).
+              enabled: call.phase != CallPhase.incoming,
               onChange: ({effect, denoise}) => unawaited(setVoiceEffect(effect: effect, denoise: denoise)),
             ),
             CallButton(icon: 'phone', rotate: true, label: context.t('call.end'), bg: _danger, onTap: () => unawaited(hangUp())),

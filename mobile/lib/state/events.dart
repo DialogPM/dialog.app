@@ -1,6 +1,7 @@
 // Subscribes to core events and keeps the store in sync; also drives the local notifications for
 // new incoming messages (port of app/src/store/events.ts).
 
+import '../features/conversation/view_once_bubble.dart' show viewOnceLabel;
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -15,12 +16,15 @@ import 'actions.dart';
 import 'call_settings.dart';
 import 'default_timer.dart';
 import 'media_retention.dart';
+import 'transfers.dart';
 import 'calls.dart';
 import 'conferences.dart';
 import '../features/prompts/prompt_card.dart' show promptPreview;
+import '../features/polls/poll_card.dart' show pollPreview;
 import 'dnd.dart';
 import 'group_calls.dart';
 import 'notices.dart';
+import 'live_location.dart' show startLiveLocations;
 
 final _typingTimers = <String, Timer>{};
 final _subs = <StreamSubscription<dynamic>>[];
@@ -29,6 +33,7 @@ final _subs = <StreamSubscription<dynamic>>[];
 bool appInForeground = true;
 
 void startEventBridge() {
+  startLiveLocations();
   _subs.addAll([
     backend.onConversationUpdated.listen(applyConversation),
     backend.onConversationRemoved.listen(store.removeConversation),
@@ -68,7 +73,12 @@ void startEventBridge() {
                   ? systemText(m.system!, lang)
                   : m.prompt != null
                       ? promptPreview(m.prompt!.text)
-                      : previewText(m.kind, m.text, lang);
+                      : m.poll != null
+                          ? pollPreview(m.poll!.question)
+                          // View-once: never its content, only what it is.
+                          : m.isViewOnce
+                              ? viewOnceLabel(m.kind, lang)
+                              : previewText(m.kind, m.text, lang);
       final title = !p.notifPreview
           ? kBrandName
           : conv?.isGroup == true
@@ -84,7 +94,11 @@ void startEventBridge() {
     backend.onMessageDeleted.listen((p) => store.removeMessage(p.conversationId, p.messageId)),
     backend.onTyping.listen(handleTyping),
     backend.onPresence.listen(store.setPresence),
-    backend.onConnection.listen((c) => store.set((d) => d.copyWith(connection: c))),
+    backend.onConnection.listen((c) {
+      store.set((d) => d.copyWith(connection: c));
+      // Transfers left open by a restart go on as soon as the account is connected.
+      if (c == 'online') unawaited(restoreTransfers());
+    }),
     backend.onContactUpdated.listen(store.upsertContact),
     backend.onProfileUpdated.listen((p) => store.set((d) => d.copyWith(profile: p))),
     backend.onDndChanged.listen(applyDnd),
@@ -114,6 +128,7 @@ void startEventBridge() {
       unawaited(reloadConversations());
     }),
     backend.onCallSignal.listen((ev) => unawaited(handleCallSignal(ev))),
+    backend.onFileTransferSignal.listen((ev) => unawaited(handleTransferSignal(ev))),
     backend.onGroupCall.listen((ev) => unawaited(handleGroupCall(ev))),
     backend.onGroupCallSignal.listen((ev) => unawaited(handleGroupCallSignal(ev))),
     backend.onConferenceReminder.listen(handleConferenceReminder),

@@ -154,6 +154,10 @@ enum Record {
         found_alias: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         found_alias_name: Option<String>,
+        /// How their key came to be trusted (engine/trust.rs). Absent in records from older
+        /// versions, which then leave this device's origin as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trust_origin: Option<super::trust::TrustOrigin>,
     },
     Group {
         group_id: String,
@@ -172,6 +176,9 @@ enum Record {
         /// Message request accepted (records from older versions: everything was accepted).
         #[serde(default = "accepted_default")]
         accepted: bool,
+        /// Screenshot notices (engine/screen_capture.rs; older records: on).
+        #[serde(default = "accepted_default")]
+        screenshot_notices: bool,
     },
     Message(Box<VaultMessage>),
     /// Versions of the records (messages aside) as a device knew them when it linked another.
@@ -225,6 +232,16 @@ struct VaultMessage {
     /// history keeps the label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assistant: Option<String>,
+    /// A poll with every vote and close received for it (engine/polls.rs); devices merge them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poll: Option<super::polls::VaultPoll>,
+    /// Deleted for everyone by this group admin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deleted_by: Option<String>,
+    /// A live location (engine/live_location.rs): never with a position, except the last one
+    /// its sender left in the chat when stopping it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live: Option<super::live_location::VaultLive>,
 }
 
 impl Inner {
@@ -327,7 +344,7 @@ impl Inner {
             let r = db
                 .conn
                 .query_row(
-                    "SELECT number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name FROM contacts WHERE account_id = ?1",
+                    "SELECT number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name, trust_origin FROM contacts WHERE account_id = ?1",
                     [id],
                     |r| {
                         Ok(Record::Contact {
@@ -344,6 +361,7 @@ impl Inner {
                             via_alias: r.get(8)?,
                             found_alias: r.get(9)?,
                             found_alias_name: r.get(10)?,
+                            trust_origin: r.get::<_, Option<String>>(11)?.and_then(|j| serde_json::from_str(&j).ok()),
                         })
                     },
                 )
@@ -353,8 +371,8 @@ impl Inner {
                 .query_row("SELECT identity_key FROM identities WHERE account_id = ?1", [id], |r| r.get(0))
                 .optional()?;
             return Ok(r.map(|rec| match rec {
-                Record::Contact { identity_key: _, account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name } => {
-                    Record::Contact { identity_key: identity.map(b64), account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name }
+                Record::Contact { identity_key: _, account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name, trust_origin } => {
+                    Record::Contact { identity_key: identity.map(b64), account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name, trust_origin }
                 }
                 other => other,
             }));
@@ -379,7 +397,7 @@ impl Inner {
             let r = db
                 .conn
                 .query_row(
-                    &format!("SELECT muted_until, archived, pinned, disappearing_seconds, accepted FROM conversations WHERE {col} = ?1"),
+                    &format!("SELECT muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices FROM conversations WHERE {col} = ?1"),
                     [key],
                     |r| {
                         Ok(Record::Conversation {
@@ -389,6 +407,7 @@ impl Inner {
                             pinned: r.get(2)?,
                             disappearing_seconds: r.get(3)?,
                             accepted: r.get(4)?,
+                            screenshot_notices: r.get(5)?,
                         })
                     },
                 )
@@ -414,7 +433,17 @@ impl Inner {
                 .borrow()
                 .conn
                 .query_row("SELECT read_local FROM messages WHERE id = ?1", [id], |r| r.get(0))?;
-            return Ok(Some(Record::Message(Box::new(vault_message(m, target, reactions, read)))));
+            let poll = if m.deleted { None } else { self.vault_poll(id) };
+            let live = if m.deleted { None } else { self.vault_live(id) };
+            let mut vm = vault_message(m, target, reactions, read);
+            vm.poll = poll;
+            if let Some((live, keep_position)) = live {
+                if !keep_position {
+                    vm.location = None;
+                }
+                vm.live = Some(live);
+            }
+            return Ok(Some(Record::Message(Box::new(vm))));
         }
         Ok(None)
     }
@@ -839,7 +868,7 @@ impl Inner {
                     self.set_rotated_profile_key(&k, false)?;
                 }
             }
-            Record::Contact { account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, identity_key, via_alias, found_alias, found_alias_name } => {
+            Record::Contact { account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, identity_key, via_alias, found_alias, found_alias_name, trust_origin } => {
                 if let Some(key) = identity_key.as_deref().and_then(|k| unb64(k).ok()) {
                     self.pin_identity(&account_id, &key)?;
                 }
@@ -855,20 +884,28 @@ impl Inner {
                 let pk = profile_key.and_then(|k| unb64(&k).ok());
                 let found_alias = found_alias.as_deref().and_then(super::aliases::normalize_alias);
                 let found_alias_name = found_alias_name.as_deref().filter(|_| found_alias.is_some()).and_then(super::aliases::clean_alias_name);
+                // Kept as received (kinds this version does not know included), bounded.
+                let trust_origin = trust_origin.and_then(|o| serde_json::to_string(&o).ok()).filter(|j| j.len() <= 1024);
                 self.db.borrow().conn.execute(
-                    "INSERT INTO contacts (account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    "INSERT INTO contacts (account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, via_alias, found_alias, found_alias_name, trust_origin)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(account_id) DO UPDATE SET number = CASE WHEN excluded.number = '' THEN contacts.number ELSE excluded.number END,
                         local_name = excluded.local_name, phone = excluded.phone, blocked = excluded.blocked,
                         verified = excluded.verified, is_contact = excluded.is_contact,
                         profile_key = COALESCE(excluded.profile_key, contacts.profile_key), updated_at = excluded.updated_at,
                         via_alias = COALESCE(excluded.via_alias, contacts.via_alias),
                         found_alias_name = CASE WHEN excluded.found_alias IS NULL THEN contacts.found_alias_name ELSE excluded.found_alias_name END,
-                        found_alias = COALESCE(excluded.found_alias, contacts.found_alias)",
-                    params![account_id, number, local_name, phone, blocked, verified, is_contact, pk, updated_at, via_alias.as_deref().and_then(super::aliases::normalize_alias), found_alias, found_alias_name],
+                        found_alias = COALESCE(excluded.found_alias, contacts.found_alias),
+                        trust_origin = COALESCE(excluded.trust_origin, contacts.trust_origin)",
+                    params![account_id, number, local_name, phone, blocked, verified, is_contact, pk, updated_at, via_alias.as_deref().and_then(super::aliases::normalize_alias), found_alias, found_alias_name, trust_origin],
                 )?;
                 if let Ok(c) = self.contact_model(&account_id) {
                     self.emit("contact_updated", &c);
+                }
+                // The chat with them shows the saved name and whether they are a contact:
+                // the interface is told, as on the device where the contact was saved.
+                if let Ok(Some(conv)) = self.conversation_id_for_peer(&account_id) {
+                    self.emit_conversation(&conv);
                 }
             }
             Record::Group { group_id, group_key, attested } => {
@@ -886,14 +923,14 @@ impl Inner {
                     let _ = self.sync_group(&group_id, None).await;
                 }
             }
-            Record::Conversation { target, muted_until, archived, pinned, disappearing_seconds, accepted } => {
+            Record::Conversation { target, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices } => {
                 let conv = self.conv_for_target(&target).await?;
                 // Acceptance only ever goes one way (a stale record must not turn a chat back
                 // into a request).
                 self.db.borrow().conn.execute(
                     "UPDATE conversations SET muted_until = ?2, archived = ?3, pinned = ?4, disappearing_seconds = ?5,
-                        accepted = MAX(accepted, ?6) WHERE id = ?1",
-                    params![conv, muted_until, archived, pinned, disappearing_seconds, accepted],
+                        accepted = MAX(accepted, ?6), screenshot_notices = ?7 WHERE id = ?1",
+                    params![conv, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices],
                 )?;
                 self.emit_conversation(&conv);
             }
@@ -917,6 +954,11 @@ impl Inner {
                             "UPDATE messages SET deleted = 1, body = NULL, edit_history_json = NULL WHERE id = ?1",
                             [&m.id],
                         )?;
+                        // A deleted poll goes with its votes (engine/polls.rs).
+                        self.drop_poll(&m.id)?;
+                        if let Some(by) = m.deleted_by.as_deref().filter(|b| crate::util::is_id(b)) {
+                            self.set_deleted_by(&m.id, by)?;
+                        }
                     } else if newer_edit && !existing.deleted {
                         let mentions_json = (!m.mentions.is_empty()).then(|| serde_json::to_string(&m.mentions)).transpose()?;
                         self.apply_edit(&m.id, m.body.as_deref().unwrap_or(""), mentions_json, m.edited_at.unwrap_or(m.sent_at))?;
@@ -972,9 +1014,16 @@ impl Inner {
                     })?;
                     let db = self.db.borrow();
                     db.conn.execute(
-                        "UPDATE messages SET read_local = ?2, edited_at = ?3, deleted = ?4 WHERE id = ?1",
-                        params![m.id, m.read || m.outgoing, m.edited_at, m.deleted],
+                        "UPDATE messages SET read_local = ?2, edited_at = ?3, deleted = ?4,
+                            deleted_by = CASE WHEN ?4 THEN ?5 END WHERE id = ?1",
+                        params![m.id, m.read || m.outgoing, m.edited_at, m.deleted, m.deleted_by.as_deref().filter(|b| crate::util::is_id(b))],
                     )?;
+                }
+                if let Some(vp) = m.poll.as_ref().filter(|_| !m.deleted) {
+                    self.restore_vault_poll(&m.id, &conv, vp)?;
+                }
+                if let Some(vl) = m.live.as_ref().filter(|_| !m.deleted) {
+                    self.restore_vault_live(&m.id, &conv, &m.sender_account_id, m.sent_at, vl)?;
                 }
                 {
                     let db = self.db.borrow();
@@ -1027,9 +1076,9 @@ impl Inner {
             tokio::select! {
                 _ = notify.notified() => {
                     // Coalesce bursts of writes.
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    crate::platform::rt::sleep(Duration::from_millis(500)).await;
                 }
-                _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                _ = crate::platform::rt::sleep(Duration::from_secs(wait)) => {}
             }
             let _ = now_ms();
         }
@@ -1070,6 +1119,9 @@ fn vault_message(m: MessageRow, target: Target, reactions: Vec<(String, String)>
         reactions,
         read,
         assistant: m.assistant,
+        poll: None,
+        deleted_by: m.deleted_by,
+        live: None,
     }
 }
 
@@ -1147,6 +1199,62 @@ mod tests {
         assert!(a < b && b < c && (0, 0) < a);
     }
 
+    /// Contact records across versions: one from an older version (no trust origin) still
+    /// reads, a new one round-trips its origin, and fields a later version may add are
+    /// ignored (which is also how the older versions read the new field).
+    #[test]
+    fn contact_records_across_versions() {
+        let old = r#"{"r":"contact","account_id":"a","number":"1234567812345678","local_name":null,"phone":null,
+            "blocked":false,"verified":true,"is_contact":true,"profile_key":null,"updated_at":5}"#;
+        match serde_json::from_str::<Record>(old).unwrap() {
+            Record::Contact { trust_origin, verified, .. } => assert!(trust_origin.is_none() && verified),
+            _ => panic!("not a contact"),
+        }
+        let origin = super::super::trust::TrustOrigin { kind: "scanned".into(), by: None, at: 9 };
+        let rec = Record::Contact {
+            account_id: "a".into(),
+            number: "1234567812345678".into(),
+            local_name: None,
+            phone: None,
+            blocked: false,
+            verified: true,
+            is_contact: true,
+            profile_key: None,
+            updated_at: 5,
+            identity_key: None,
+            via_alias: None,
+            found_alias: None,
+            found_alias_name: None,
+            trust_origin: Some(origin.clone()),
+        };
+        let json = serde_json::to_string(&rec).unwrap();
+        assert!(json.contains(r#""trust_origin":{"kind":"scanned","at":9}"#), "{json}");
+        match serde_json::from_str::<Record>(&json).unwrap() {
+            Record::Contact { trust_origin, .. } => assert_eq!(trust_origin, Some(origin)),
+            _ => panic!("not a contact"),
+        }
+        let later = json.replace(r#""r":"contact","#, r#""r":"contact","from_a_later_version":[1,2],"#);
+        assert!(matches!(serde_json::from_str::<Record>(&later).unwrap(), Record::Contact { .. }));
+        // Without an origin the field is left out, as older versions write the record.
+        let none = Record::Contact {
+            account_id: "a".into(),
+            number: String::new(),
+            local_name: None,
+            phone: None,
+            blocked: false,
+            verified: false,
+            is_contact: false,
+            profile_key: None,
+            updated_at: 0,
+            identity_key: None,
+            via_alias: None,
+            found_alias: None,
+            found_alias_name: None,
+            trust_origin: None,
+        };
+        assert!(!serde_json::to_string(&none).unwrap().contains("trust_origin"));
+    }
+
     #[test]
     fn every_record_names_its_logical_id() {
         let peer = Record::Conversation {
@@ -1156,6 +1264,7 @@ mod tests {
             pinned: false,
             disappearing_seconds: 0,
             accepted: true,
+            screenshot_notices: true,
         };
         assert_eq!(lid_of(&peer), "conv:peer:p");
         assert_eq!(lid_of(&Record::Deleted { lid: "msg:x".into() }), "msg:x");

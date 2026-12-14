@@ -1235,7 +1235,8 @@ async fn media_at_rest() {
 }
 
 /// New passwords must meet the rules; a verified phone number makes the account findable by
-/// search and by phone-contact import, unless hidden.
+/// search and by phone-contact import only once its owner turns that on, and no longer when
+/// they turn it off.
 /// The SMS code is read from the dev server log (CHATAPP_E2E_SERVER_LOG, log SMS provider).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn password_rules_and_phone_search() {
@@ -1271,14 +1272,25 @@ async fn password_rules_and_phone_search() {
     let p = phone.clone();
     ana.core.run(move |i| async move { i.verify_phone(&p, &code).await }).await.unwrap();
 
+    // Verified, not made findable: neither search nor an imported address book finds it.
+    let details = ana.core.run(|i| async move { i.account_details().await }).await.unwrap();
+    assert!(details.phone_verified && !details.discoverable_by_phone, "findable only once the owner turns it on");
+    let p = phone.clone();
+    assert!(bob.core.run(move |i| async move { i.find_account(&p).await }).await.unwrap().is_none(), "not findable by default");
+    let dir = tempfile::tempdir().unwrap();
+    let vcf = dir.path().join("contacts.vcf");
+    // With a placeholder and a short code that are never sent.
+    std::fs::write(&vcf, format!("BEGIN:VCARD\nVERSION:3.0\nFN:Ana Phone\nTEL:{phone}\nTEL:112\nTEL:+40000000000\nEND:VCARD\n")).unwrap();
+    let path = vcf.to_string_lossy().to_string();
+    let res = bob.core.run(move |i| async move { i.import_contacts(&path).await }).await.unwrap();
+    assert_eq!((res.matched, res.unchecked), (0, 0), "{res:?}");
+    ana.core.run(|i| async move { i.set_discoverable(true).await }).await.unwrap();
+
     // Found by the international number, with spaces, by Bob.
     let spaced = format!("{} {} {}", &phone[..3], &phone[3..7], &phone[7..]);
     let found = bob.core.run(move |i| async move { i.find_account(&spaced).await }).await.unwrap().expect("found by phone");
     assert_eq!(found.account_id, acc[0].account_id);
     // And through an imported address book.
-    let dir = tempfile::tempdir().unwrap();
-    let vcf = dir.path().join("contacts.vcf");
-    std::fs::write(&vcf, format!("BEGIN:VCARD\nVERSION:3.0\nFN:Ana Phone\nTEL:{phone}\nEND:VCARD\n")).unwrap();
     let path = vcf.to_string_lossy().to_string();
     let res = bob.core.run(move |i| async move { i.import_contacts(&path).await }).await.unwrap();
     assert_eq!(res.matched, 1, "{res:?}");
@@ -1581,6 +1593,116 @@ async fn group_invite_links() {
     assert!(erin.core.run(move |i| async move { i.preview_group_invite(&l).await }).await.is_err());
 }
 
+/// Public groups: an admin gives the group a name, anyone finds it by that name and joins with
+/// the link behind it. The name shares one namespace with usernames, follows the link when it
+/// is replaced, and goes away when the group is made private or the link is turned off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn public_groups() {
+    use chat_core::engine::invites::SetInviteRequest;
+    if server().is_empty() {
+        return;
+    }
+    let url = server();
+    let (ana, bob, cris, dan) = (Client::new("ana"), Client::new("bob"), Client::new("cris"), Client::new("dan"));
+    let acc = register_all(&url, &[&ana, &bob, &cris, &dan]).await;
+    let tag: String = acc[0].account_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect::<String>().to_ascii_lowercase();
+    let name = format!("club{tag}");
+    let req: CreateGroupRequest =
+        serde_json::from_value(serde_json::json!({ "name": "Open club", "description": "for everyone", "member_account_ids": [acc[1].account_id] })).unwrap();
+    let g = ana.core.run(move |i| async move { i.create_group(req).await }).await.unwrap();
+    let public = |c: &Client, conv: &str, name: Option<String>| {
+        let (core, conv) = (c.core.clone(), conv.to_string());
+        async move { core.run(move |i| async move { i.set_group_public(&conv, name).await }).await }
+    };
+    let find = |c: &Client, name: &str| {
+        let (core, name) = (c.core.clone(), name.to_string());
+        async move { core.run(move |i| async move { i.find_public_group(&name).await }).await.unwrap() }
+    };
+
+    // Nothing under that name yet; a member who is not an admin cannot publish.
+    assert!(find(&cris, &name).await.is_none());
+    let bm = bob.wait_event("bob in group", |n, v| n == "conversation_updated" && v["title"] == "Open club").await;
+    let bg = bm["id"].as_str().unwrap().to_string();
+    assert_eq!(public(&bob, &bg, Some(name.clone())).await.unwrap_err().code.as_str(), "forbidden");
+
+    // A name someone uses as a username is not available, and the other way round.
+    let taken = format!("user{tag}");
+    let t = taken.clone();
+    dan.core.run(move |i| async move { i.set_username(Some(t)).await }).await.unwrap();
+    assert_eq!(public(&ana, &g.id, Some(taken.clone())).await.unwrap_err().code.as_str(), "conflict");
+    assert_eq!(public(&ana, &g.id, Some("1bad".into())).await.unwrap_err().code.as_str(), "invalid_input");
+
+    // Making it public turns the link on by itself.
+    let info = public(&ana, &g.id, Some(format!("@{}", name.to_uppercase()))).await.unwrap();
+    assert_eq!(info.public_name.as_deref(), Some(name.as_str()));
+    let link = info.invite_link.clone().expect("the link is on");
+    let n = name.clone();
+    assert_eq!(dan.core.run(move |i| async move { i.set_username(Some(n)).await }).await.unwrap_err().code.as_str(), "conflict");
+
+    // Anyone finds it by name and joins.
+    let found = find(&cris, &format!("@{name}")).await.expect("found by name");
+    assert_eq!((found.name.as_str(), found.member_count, found.link.as_str()), (name.as_str(), 2, link.as_str()));
+    let l = found.link.clone();
+    let p = cris.core.run(move |i| async move { i.preview_group_invite(&l).await }).await.unwrap();
+    assert_eq!((p.name.as_str(), p.approval), ("Open club", false));
+    let l = found.link.clone();
+    let j = cris.core.run(move |i| async move { i.join_group_by_link(&l).await }).await.unwrap();
+    assert_eq!(j.status, "joined");
+    let cg = j.conversation_id.unwrap();
+    send_text(&cris, &cg, "hello, found you by name").await;
+    bob.wait_message("hello, found you by name").await;
+    // Members see the name too.
+    let c2 = cg.clone();
+    let ci = cris.core.run(move |i| async move { i.group_info(&c2) }).await.unwrap();
+    assert_eq!(ci.public_name.as_deref(), Some(name.as_str()));
+
+    // A new link: the name leads to the new one.
+    let req = SetInviteRequest { conversation_id: g.id.clone(), enabled: true, approval: None, reset: true };
+    let info = ana.core.run(move |i| async move { i.set_group_invite(req).await }).await.unwrap();
+    let new_link = info.invite_link.clone().unwrap();
+    assert_ne!(new_link, link);
+    assert_eq!(info.public_name.as_deref(), Some(name.as_str()));
+    assert_eq!(find(&dan, &name).await.expect("still public").link, new_link);
+    let l = new_link.clone();
+    assert_eq!(dan.core.run(move |i| async move { i.join_group_by_link(&l).await }).await.unwrap().status, "joined");
+
+    // With approval the group is still found by name, but joining is a request an admin answers.
+    let req = SetInviteRequest { conversation_id: g.id.clone(), enabled: true, approval: Some(true), reset: false };
+    let info = ana.core.run(move |i| async move { i.set_group_invite(req).await }).await.unwrap();
+    assert_eq!((info.public_name.as_deref(), info.invite_approval), (Some(name.as_str()), true));
+    let erin = Client::new("erin");
+    let erin_acc = register_all(&url, &[&erin]).await;
+    let found = find(&erin, &name).await.expect("public with approval");
+    assert_eq!(found.link, new_link, "turning approval on keeps the link");
+    let l = found.link.clone();
+    assert!(erin.core.run(move |i| async move { i.preview_group_invite(&l).await }).await.unwrap().approval);
+    let l = found.link.clone();
+    assert_eq!(erin.core.run(move |i| async move { i.join_group_by_link(&l).await }).await.unwrap().status, "requested");
+    let (a2, e) = (g.id.clone(), erin_acc[0].account_id.clone());
+    ana.core.run(move |i| async move { i.approve_join_request(&a2, &e).await }).await.unwrap();
+    erin.wait_event("erin in group", |n, v| n == "group_updated" && v["name"] == "Open club" && v["member_count"] == 5).await;
+    // The name gives nothing away about a group to someone who types it wrong.
+    assert!(find(&erin, &format!("{name}x")).await.is_none());
+    assert!(find(&erin, "a").await.is_none());
+    assert!(find(&erin, "not a name!").await.is_none());
+
+    // Private again: the name is gone and free, the link stays.
+    let info = public(&ana, &g.id, None).await.unwrap();
+    assert!(info.public_name.is_none());
+    assert_eq!(info.invite_link.as_deref(), Some(new_link.as_str()));
+    assert!(find(&cris, &name).await.is_none());
+
+    // Public again, then the link is turned off: no link, no name.
+    public(&ana, &g.id, Some(name.clone())).await.unwrap();
+    assert!(find(&cris, &name).await.is_some());
+    let req = SetInviteRequest { conversation_id: g.id.clone(), enabled: false, approval: None, reset: false };
+    let info = ana.core.run(move |i| async move { i.set_group_invite(req).await }).await.unwrap();
+    assert!(info.invite_link.is_none() && info.public_name.is_none());
+    assert!(find(&cris, &name).await.is_none());
+    let n = name.clone();
+    dan.core.run(move |i| async move { i.set_username(Some(n)).await }).await.unwrap();
+}
+
 /// A malicious server adds an account of its own to a group (simulated by writing to the
 /// server's database). The members must not hand it their keys: it receives the group
 /// ciphertext but cannot read it, and the members see it flagged as unverified.
@@ -1723,8 +1845,8 @@ fn saw_call(c: &Client, call_id: &str, kind: &str) -> bool {
 }
 
 /// Message requests (engine/requests.rs): what a stranger sends is stored and shown, but
-/// nothing is downloaded, acknowledged or rung until the user accepts, and strangers cannot
-/// watch anyone's presence.
+/// nothing is downloaded or acknowledged until the user accepts, only the stranger's first
+/// three calls ring, and strangers cannot watch anyone's presence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn message_requests() {
     if server().is_empty() {
@@ -1776,7 +1898,38 @@ async fn message_requests() {
     let watched = |c: &Client, who: &str| c.events.0.lock().unwrap().iter().any(|(n, v)| n == "presence" && v["account_id"] == who);
     assert!(!watched(&eve, &b), "a stranger must not see Bob's presence");
 
-    // Her call does not ring: a missed call for Bob, "need_permission" for her.
+    // Her first three calls ring, relayed, so that someone new can reach Bob by calling.
+    for i in 1..=5 {
+        call_offer(&eve, &b, &format!("req-ring-{i}")).await;
+    }
+    for i in 1..=3 {
+        let id = format!("req-ring-{i}");
+        let offer = bob.wait_event(&format!("stranger call {i}"), move |n, v| n == "call_signal" && v["call_id"] == id.as_str() && v["kind"] == "offer").await;
+        assert_eq!(offer["relay"], true, "a stranger's call goes through the relay");
+    }
+    // A flood is cut short all the same: more than 3 calls a minute leave no trace.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for i in 4..=5 {
+        let id = format!("req-ring-{i}");
+        assert!(!saw_call(&bob, &id, "offer") && !saw_call(&eve, &id, "hangup"), "stranger offer {i} must be dropped");
+    }
+    let call_entries = |ms: &[Message]| ms.iter().filter(|m| m.system.as_ref().is_some_and(|s| s.kind == "call")).count();
+    assert_eq!(call_entries(&messages(&bob, &bc).await), 0, "rung calls are recorded by the UI, dropped ones not at all");
+    // The signals of a call that rang reach Bob (she hangs up), those of any other do not.
+    for id in ["req-ring-1", "req-unknown"] {
+        let (bb, id) = (b.clone(), id.to_string());
+        let req: chat_core::engine::CallSignalRequest =
+            serde_json::from_value(serde_json::json!({ "account_id": bb, "call_id": id, "kind": "hangup", "data": { "reason": "cancelled" } })).unwrap();
+        eve.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
+    }
+    bob.wait_event("stranger hangs up", |n, v| n == "call_signal" && v["call_id"] == "req-ring-1" && v["kind"] == "hangup").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!saw_call(&bob, "req-unknown", "hangup"));
+
+    // After the three, later (the minute of the flood limit over), her call does not ring any
+    // more: a missed call for Bob, "need_permission" for her. Restarting the app does not
+    // give her three more: the count is kept.
+    bob.core.run(|i| async move { i.call_offers.borrow_mut().clear(); Ok(()) }).await.unwrap();
     call_offer(&eve, &b, "req-call-1").await;
     let hangup = eve.wait_event("need_permission", |n, v| n == "call_signal" && v["call_id"] == "req-call-1" && v["kind"] == "hangup").await;
     assert_eq!(hangup["data"]["reason"], "need_permission");
@@ -1785,19 +1938,8 @@ async fn message_requests() {
         n == "message" && v["conversation_id"].as_str() == Some(c.as_str()) && v["message"]["system"]["type"] == "call"
     })
     .await;
-    assert!(!saw_call(&bob, "req-call-1", "offer"), "a stranger's call must not reach the UI");
-
-    // A stranger's flood is cut short: 3 calls a minute, the rest leave no trace.
-    for i in 2..=5 {
-        call_offer(&eve, &b, &format!("req-flood-{i}")).await;
-    }
-    eve.wait_event("third stranger call", |n, v| n == "call_signal" && v["call_id"] == "req-flood-3" && v["kind"] == "hangup").await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    for i in 4..=5 {
-        assert!(!saw_call(&eve, &format!("req-flood-{i}"), "hangup"), "stranger offer {i} must be dropped");
-    }
-    let call_entries = |ms: &[Message]| ms.iter().filter(|m| m.system.as_ref().is_some_and(|s| s.kind == "call")).count();
-    assert_eq!(call_entries(&messages(&bob, &bc).await), 3, "dropped offers leave no history");
+    assert!(!saw_call(&bob, "req-call-1", "offer"), "the fourth call of a stranger must not reach the UI");
+    assert_eq!(call_entries(&messages(&bob, &bc).await), 1);
 
     // Accepting: the held receipt goes out, the picture downloads, Eve gets Bob's profile key
     // (and with it his presence).
@@ -1824,7 +1966,7 @@ async fn message_requests() {
         let id = format!("req-call-{i}");
         bob.wait_event(&format!("accepted call {i}"), move |n, v| n == "call_signal" && v["call_id"] == id.as_str() && v["kind"] == "offer").await;
     }
-    assert_eq!(call_entries(&messages(&bob, &bc).await), 3, "rung calls are recorded by the UI, not the core");
+    assert_eq!(call_entries(&messages(&bob, &bc).await), 1, "rung calls are recorded by the UI, not the core");
 
     // A contact's call rings directly (no relay needed).
     let an = acc[2].number.clone();

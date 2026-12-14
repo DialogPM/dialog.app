@@ -28,6 +28,10 @@ class Notifications {
 
   static final Notifications instance = Notifications._();
 
+  /// Disguised icon with neutral notifications (services/app_icon.dart): every notification
+  /// gets this title and text instead of its own. Null: as given.
+  static (String, String)? neutral;
+
   final _plugin = FlutterLocalNotificationsPlugin();
   bool _ready = false;
 
@@ -149,8 +153,8 @@ class Notifications {
     try {
       await _plugin.show(
         id: _idFor(conversationId),
-        title: title,
-        body: body,
+        title: (neutral ?? (title, body)).$1,
+        body: (neutral ?? (title, body)).$2,
         payload: conversationId,
         notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
@@ -179,8 +183,8 @@ class Notifications {
     try {
       await _plugin.show(
         id: _noticeNotificationId,
-        title: title,
-        body: body,
+        title: (neutral ?? (title, body)).$1,
+        body: (neutral ?? (title, body)).$2,
         payload: kNoticesPayload,
         notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
@@ -215,8 +219,8 @@ class Notifications {
     try {
       await _plugin.show(
         id: _conferenceIdFor(conversationId),
-        title: title,
-        body: body,
+        title: (neutral ?? (title, body)).$1,
+        body: (neutral ?? (title, body)).$2,
         payload: conversationId,
         notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
@@ -252,8 +256,8 @@ class Notifications {
     try {
       await _plugin.show(
         id: 1,
-        title: title,
-        body: body,
+        title: (neutral ?? (title, body)).$1,
+        body: (neutral ?? (title, body)).$2,
         payload: payload,
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(_channelId, 'Messages',
@@ -278,8 +282,8 @@ class Notifications {
     try {
       await _plugin.show(
         id: _callNotificationId,
-        title: title,
-        body: body,
+        title: (neutral ?? (title, body)).$1,
+        body: (neutral ?? (title, body)).$2,
         payload: '$kCallPayload$callId',
         notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(

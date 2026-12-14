@@ -182,7 +182,7 @@ impl Inner {
     /// Runs the device check in the background (after devices_changed or a reconnect).
     pub(super) fn spawn_device_check(self: &Rc<Self>) {
         let me = self.clone();
-        tokio::task::spawn_local(async move {
+        crate::platform::rt::spawn_local(async move {
             if let Err(e) = me.check_devices().await {
                 log::warn!("device check: {e}");
             }
@@ -239,7 +239,7 @@ impl Inner {
                 }
                 Err(ApiErrorOrNet::Net(e)) => {
                     log::info!("login approval poll: {e}");
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    crate::platform::rt::sleep(Duration::from_secs(3)).await;
                 }
             }
         }
@@ -283,7 +283,7 @@ impl Inner {
 
     pub(super) fn spawn_login_requests_refresh(self: &Rc<Self>) {
         let me = self.clone();
-        tokio::task::spawn_local(async move { me.refresh_login_requests().await });
+        crate::platform::rt::spawn_local(async move { me.refresh_login_requests().await });
     }
 
     /// Turns "require approval for new logins" on or off.
@@ -334,7 +334,7 @@ impl Inner {
         }
         let challenge = unb64(&challenge_b64)?;
         let bits = ch.difficulty;
-        let nonce = tokio::task::spawn_blocking(move || crypto::solve_pow(&challenge, bits))
+        let nonce = crate::platform::rt::spawn_blocking(move || crypto::solve_pow(&challenge, bits))
             .await
             .map_err(|e| CoreError::internal(format!("proof-of-work task: {e}")))?;
         Ok(Some(json!({ "challenge": challenge_b64, "nonce": nonce })))

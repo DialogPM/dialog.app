@@ -24,8 +24,8 @@ const KYBER_BATCH: u32 = 50;
 const PREKEY_LOW: i64 = 20;
 const SIGNED_PREKEY_ROTATION_MS: i64 = 7 * 24 * 3600 * 1000;
 
-async fn derive_password(password: String, kdf: KdfParams) -> Result<crypto::PasswordKeys> {
-    tokio::task::spawn_blocking(move || crypto::derive_password_keys(&password, &kdf))
+pub(super) async fn derive_password(password: String, kdf: KdfParams) -> Result<crypto::PasswordKeys> {
+    crate::platform::rt::spawn_blocking(move || crypto::derive_password_keys(&password, &kdf))
         .await
         .ctx("password derivation task")?
 }
@@ -39,7 +39,7 @@ async fn derive_seed_secret(entropy: AccountSecret, passphrase: String) -> Resul
         return Ok(entropy);
     }
     let passphrase = zeroize::Zeroizing::new(passphrase);
-    tokio::task::spawn_blocking(move || crypto::apply_seed_passphrase(&entropy, &passphrase))
+    crate::platform::rt::spawn_blocking(move || crypto::apply_seed_passphrase(&entropy, &passphrase))
         .await
         .ctx("seed passphrase derivation task")?
 }
@@ -109,7 +109,7 @@ impl Inner {
         })
     }
 
-    fn ensure_logged_out(&self) -> Result<()> {
+    pub(super) fn ensure_logged_out(&self) -> Result<()> {
         if self.session().is_ok() {
             return Err(CoreError::invalid("already logged in"));
         }
@@ -290,12 +290,28 @@ impl Inner {
     ) -> Result<AccountInfo> {
         self.ensure_logged_out()?;
         validate_password(new_password)?;
-        let url = normalize_server_url(server_url).ok_or_else(|| CoreError::invalid("invalid server URL"))?;
-        let number = normalize_number(number).ok_or_else(|| CoreError::invalid("invalid account number"))?;
         let entropy = crypto::parse_mnemonic(mnemonic)?;
         let secret = derive_seed_secret(entropy.clone(), seed_passphrase.to_string()).await?;
         let seed = (!seed_passphrase.is_empty()).then_some(&entropy);
-        let keys = AccountKeys::derive(&secret)?;
+        self.recover_with_secret(server_url, number, &secret, seed, new_password, device_name).await
+    }
+
+    /// The recovery itself, for whoever holds the account secret: the 24 words give it, and
+    /// so does a passkey added to the account (engine/passkey.rs).
+    pub(super) async fn recover_with_secret(
+        self: &Rc<Self>,
+        server_url: &str,
+        number: &str,
+        secret: &AccountSecret,
+        seed: Option<&AccountSecret>,
+        new_password: &str,
+        device_name: &str,
+    ) -> Result<AccountInfo> {
+        self.ensure_logged_out()?;
+        validate_password(new_password)?;
+        let url = normalize_server_url(server_url).ok_or_else(|| CoreError::invalid("invalid server URL"))?;
+        let number = normalize_number(number).ok_or_else(|| CoreError::invalid("invalid account number"))?;
+        let keys = AccountKeys::derive(secret)?;
         let api = ApiClient::new(&url, None);
         #[derive(Deserialize)]
         struct Challenge {
@@ -306,7 +322,7 @@ impl Inner {
         let kdf = KdfParams::new_random();
         let pw = derive_password(new_password.to_string(), kdf.clone()).await?;
         let registration_id = new_registration_id();
-        let wrapped = crypto::wrap_account_secret(&pw.wrap_key, &secret, seed)?;
+        let wrapped = crypto::wrap_account_secret(&pw.wrap_key, secret, seed)?;
         let req = RecoverReq {
             number,
             challenge: ch.challenge.clone(),
@@ -330,7 +346,7 @@ impl Inner {
             server_url: url,
         };
         self.remember_device_name(device_name);
-        self.finish_login(account.clone(), resp.token, &secret, registration_id, &kdf, &wrapped, true).await?;
+        self.finish_login(account.clone(), resp.token, secret, registration_id, &kdf, &wrapped, true).await?;
         self.remember_seed(seed)?;
         self.lock_after_login(new_password).await;
         Ok(account)
@@ -412,7 +428,7 @@ impl Inner {
         self.wipe_local("logout")
     }
 
-    fn stored_kdf(&self) -> Result<KdfParams> {
+    pub(super) fn stored_kdf(&self) -> Result<KdfParams> {
         self.db.borrow().kv_get_json("kdf")?.ok_or_else(|| CoreError::internal("kdf parameters missing"))
     }
 
@@ -548,8 +564,19 @@ impl Inner {
     fn new_kyber_prekey(&self, last_resort: bool) -> Result<SignedKeyDto> {
         let s = self.session()?;
         let id = self.db.borrow().next_counter("next_kyber_prekey_id", rand::rng().random_range(1..1_000_000))? as u32;
+        #[cfg(not(target_arch = "wasm32"))]
         let record =
             KyberPreKeyRecord::generate(kem::KeyType::Kyber1024, KyberPreKeyId::from(id), s.keys.identity.private_key())?;
+        // `generate` reads `SystemTime::now()`, which panics in the browser: the same steps with
+        // the platform clock.
+        #[cfg(target_arch = "wasm32")]
+        let record = {
+            let mut rng = rand::TryRngCore::unwrap_err(rand::rngs::OsRng);
+            let key_pair = kem::KeyPair::generate(kem::KeyType::Kyber1024, &mut rng);
+            let signature = s.keys.identity.private_key().calculate_signature(&key_pair.public_key.serialize(), &mut rng)?.into_vec();
+            let ts = libsignal_protocol::Timestamp::from_epoch_millis(now_ms() as u64);
+            KyberPreKeyRecord::new(KyberPreKeyId::from(id), ts, &key_pair, &signature)
+        };
         self.db.borrow().conn.execute(
             "INSERT OR REPLACE INTO kyber_prekeys (id, record, last_resort, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![id, record.serialize()?, last_resort as i64, now_ms()],

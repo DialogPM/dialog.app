@@ -32,6 +32,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../l10n/i18n.dart';
 import 'callkit.dart';
+import 'app_icon.dart' show applyNotificationDisguise;
 import 'notifications.dart';
 
 /// Name of the main isolate's port for pushes and notification actions handled elsewhere.
@@ -42,11 +43,15 @@ const kCallActionsFile = 'call_actions.json';
 
 /// App-wide preferences the background code needs (mirrored in prefs.json by state/prefs.dart).
 class PushPrefs {
-  const PushPrefs({required this.language, required this.notifications, required this.dndUntil});
+  const PushPrefs({required this.language, required this.notifications, required this.dndUntil, this.appIcon = 'default', this.neutral = false});
 
   final String language;
   final bool notifications;
   final int dndUntil;
+
+  /// Disguised icon and "neutral notifications" (services/app_icon.dart).
+  final String appIcon;
+  final bool neutral;
 
   bool get dnd => dndUntil > DateTime.now().millisecondsSinceEpoch;
 
@@ -54,6 +59,8 @@ class PushPrefs {
     var lang = systemLanguage();
     var notifications = true;
     var dnd = 0;
+    var icon = 'default';
+    var neutral = false;
     try {
       final dir = await getApplicationSupportDirectory();
       final f = File('${dir.path}/prefs.json');
@@ -63,10 +70,12 @@ class PushPrefs {
           if (j['language'] is String) lang = j['language'] as String;
           if (j['notifications'] == false) notifications = false;
           if (j['dndUntil'] is int) dnd = j['dndUntil'] as int;
+          if (j['appIcon'] is String) icon = j['appIcon'] as String;
+          neutral = j['neutralNotifications'] == true;
         }
       }
     } catch (_) {}
-    return PushPrefs(language: lang, notifications: notifications, dndUntil: dnd);
+    return PushPrefs(language: lang, notifications: notifications, dndUntil: dnd, appIcon: icon, neutral: neutral);
   }
 }
 
@@ -80,6 +89,7 @@ Future<void> showGenericPush(Map<String, dynamic> data, PushPrefs p, {bool other
     channelName: translate(lang, 'settings.notifications.title'),
     callChannelName: translate(lang, 'call.incomingTitle'),
   );
+  applyNotificationDisguise(lang, p.appIcon, p.neutral);
   if (data['type'] == 'call') {
     final callId = data['call_id'] as String? ?? '';
     if (otherAccount) {
@@ -148,6 +158,47 @@ Future<void> notificationActionBackground(NotificationResponse r) async {
   } catch (_) {}
 }
 
+/// Waits between the tries of [registerPushToken].
+const kPushTokenRetries = [
+  Duration(seconds: 2),
+  Duration(seconds: 5),
+  Duration(seconds: 15),
+  Duration(minutes: 1),
+  Duration(minutes: 5),
+];
+
+/// Gets the device's push token and gives it to [send], trying again for a while. On iOS the
+/// token exists only after Apple answered the registration, which at the first start (right
+/// after the person allowed notifications) can be later than this call: one try alone left
+/// the device without message notifications until the account was opened again, while calls
+/// (another token) worked. A [send] that fails (no connection yet) is tried again too.
+/// True when the token reached [send].
+Future<bool> registerPushToken({
+  required bool needsApns,
+  required Future<String?> Function() apnsToken,
+  required Future<String?> Function() fcmToken,
+  required Future<void> Function(String token) send,
+  required bool Function() cancelled,
+  List<Duration> delays = kPushTokenRetries,
+}) async {
+  for (var i = 0;; i++) {
+    if (cancelled()) return false;
+    try {
+      if (!needsApns || await apnsToken() != null) {
+        final token = await fcmToken();
+        if (token != null) {
+          await send(token);
+          return true;
+        }
+      }
+    } catch (e) {
+      debugPrint('push registration failed: $e');
+    }
+    if (i >= delays.length) return false;
+    await Future<void>.delayed(delays[i]);
+  }
+}
+
 class Push {
   Push._();
 
@@ -155,6 +206,7 @@ class Push {
 
   bool _available = false;
   StreamSubscription<String>? _refreshSub;
+  int _registration = 0;
   final _subs = <StreamSubscription<dynamic>>[];
   ReceivePort? _port;
   Map<String, dynamic>? _launchData;
@@ -219,17 +271,23 @@ class Push {
       if (voip != null && voip.isNotEmpty) unawaited(send('apns_voip', voip).catchError((_) {}));
     }
     if (!_available) return;
+    final attempt = ++_registration;
+    final m = FirebaseMessaging.instance;
     try {
-      final m = FirebaseMessaging.instance;
       await m.requestPermission(alert: true, badge: true, sound: true);
-      if (Platform.isIOS) await m.getAPNSToken();
-      final token = await m.getToken();
-      if (token != null) await send('fcm', token);
-      await _refreshSub?.cancel();
-      _refreshSub = m.onTokenRefresh.listen((t) => unawaited(send('fcm', t).catchError((_) {})));
     } catch (e) {
-      debugPrint('push registration failed: $e');
+      debugPrint('push permission: $e');
     }
+    // Listening before the first try: a token that comes later is still sent.
+    await _refreshSub?.cancel();
+    _refreshSub = m.onTokenRefresh.listen((t) => unawaited(send('fcm', t).catchError((_) {})));
+    await registerPushToken(
+      needsApns: Platform.isIOS,
+      apnsToken: m.getAPNSToken,
+      fcmToken: m.getToken,
+      send: (t) => send('fcm', t),
+      cancelled: () => attempt != _registration,
+    );
   }
 
   @visibleForTesting

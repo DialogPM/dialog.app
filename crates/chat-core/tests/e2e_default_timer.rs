@@ -148,4 +148,9 @@ async fn new_chats_and_groups_start_with_the_default_timer() {
     assert_eq!(alice.conversation(&alice_dave).await.disappearing_seconds, 0, "chats started by others are not affected");
     // Alice opening it afterwards does not change it either.
     assert_eq!(alice.open(&acc[3]).await.disappearing_seconds, 0);
+    // Stop the cores before the process exits: threads of theirs still at work while the
+    // process tears down crashed it now and then (after the test itself had passed).
+    for c in [&alice, &bob, &carol, &dave] {
+        c.core.shutdown().await;
+    }
 }

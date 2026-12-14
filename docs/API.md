@@ -58,6 +58,9 @@ version.
 `kt_public_key` (server-rs) signs the key transparency tree heads (§19); clients pin it on first
 contact and refuse a change.
 
+`tiles` (server-rs), `{"max_zoom": 17, "attribution": "© OpenStreetMap contributors"}`: map
+tiles are served by this server (§23); absent when they are turned off.
+
 ---
 
 ## 2. Accounts & authentication
@@ -194,6 +197,45 @@ the same `account_id` and the same identity key, the password material of the re
 one device. Nothing else comes back. An account deleted with `DELETE /v1/account` cannot be
 restored: for its number the requests fail like for an unknown one.
 
+### Recovery with a passkey (optional, server-rs only)
+
+A user may add passkeys to their account as a second way to recover it, next to the 24 words
+(which stay valid). A passkey (WebAuthn, relying party `CHATAPP_PASSKEY_RP_ID`, default
+`dialog.pm`: the domain the apps are associated with, not the server's address) derives a
+secret of its own through the PRF extension, asked with the salt
+`SHA-256("chatapp/passkey-prf/v1")`. The client wraps the account secret under it:
+
+```
+key         = HKDF-SHA256(prf_output, salt "ChatApp key derivation v1", info "chatapp/passkey-wrap")
+wrapped_key = nonce(12) || AES-256-GCM(key, account_secret, AAD "chatapp-passkey-key-v1" || credential_id)
+```
+
+The server keeps `wrapped_key` and the passkey's public key; it never sees the PRF output
+and cannot open the copy. Accounts with a seed passphrase are not offered passkeys by the
+clients (a passkey would open them without the passphrase).
+
+| Method | Path | Auth | Body → result |
+|---|---|---|---|
+| GET | `/v1/account/passkeys` | device | → `{passkeys: [{id, platform, created_at}], rp_id, max}` (`id` = credential id, base64) |
+| POST | `/v1/account/passkeys` | device | `{auth_key, attestation_object, wrapped_key, platform}` → 201 `{id, platform, created_at}` |
+| DELETE | `/v1/account/passkeys/{id}` | device | `id` = credential id, base64url without padding → 204 |
+| POST | `/v1/auth/passkey/challenge` | none | → `{challenge, rp_id}` (32 bytes, valid 5 minutes) |
+| POST | `/v1/auth/passkey` | none | `{challenge, credential_id, authenticator_data, client_data_json, signature}` → `{number, wrapped_key}` |
+
+* Adding asks for the password again (`auth_key`, as `DELETE /v1/account`): a passkey can take
+  the account over, so a session token alone must not add one. `platform` is `ios`, `android`
+  or `macos`. The credential id and its ES256 public key are read from `attestation_object`
+  (its relying party must be ours; the attestation statement is not checked). At most 5
+  passkeys per account; 409 when the passkey is already in use or the limit is reached.
+* `POST /v1/auth/passkey` checks a WebAuthn assertion: the challenge, the relying party, that
+  the user was verified (UV), and the signature. The origin in the client data is not checked
+  (apps report their own). 401 `passkey not accepted` otherwise, whatever the reason. It
+  changes nothing: with the account secret the client then recovers through
+  `POST /v1/auth/recover` exactly as with the 24 words (new password, every other device
+  removed, two-step verification off). Both paths share the recovery rate limit.
+* Passkeys survive a recovery and a password change. They are deleted with the account,
+  including an account deleted for inactivity: that one is restored only with the 24 words.
+
 ### Account
 
 `GET /v1/account` (auth)
@@ -244,7 +286,12 @@ another account had the same verified phone, it is removed from that account.
 
 `DELETE /v1/account/phone` (auth)
 
-`PUT /v1/account/discoverable` (auth) — `{ "discoverable": true }`
+`PUT /v1/account/discoverable` (auth) — `{ "discoverable": true }`. Being findable by phone
+number (search box and other people's address book imports) is **off** until the account owner
+turns it on here: verifying a number does not turn it on (server migration 29, December 2026,
+turned it off for every account, as the server cannot tell who had chosen it). What the server
+keeps for it: the verified number in plain (`phone`, needed to send the verification SMS and
+shown to the owner) and `phone_hash = sha256(phone)`, which lookups are compared with.
 
 ### Inactive account deletion (server-rs only)
 
@@ -373,13 +420,58 @@ unknown/deleted.
 ```
 
 → `{ "matches": [ { "hash": "...", "account_id": "...", "number": "..." } ] }` —
-only accounts with a **verified** phone and `discoverable_by_phone = true`. Verifying a phone
-number turns `discoverable_by_phone` on (the user can turn it off with
-`PUT /v1/account/discoverable`).
+only accounts with a **verified** phone and `discoverable_by_phone = true` (off unless the owner
+turned it on, see `PUT /v1/account/discoverable`). Rate limited per account: 10 requests an
+hour and 3 000 hashes a day (all requests together; `429` past either). The hashes are only
+compared: never stored, never logged.
 
-`GET /v1/directory/phone/{hash}` (auth, rate limited 60/min per account, shared with the
-number lookup) — search box: `hash` is the base64url (no padding) SHA-256 of the E.164 number.
-Same response as the number lookup, or `404` (also for numbers that are not findable).
+Apps send it only when the user imports an address book and confirms a notice saying what is
+sent; only numbers that look valid (E.164, 8–15 digits, not a run of one digit), in requests of
+500, at most 3 000 per import; never names. **What this protects and what not:** a SHA-256 of a
+phone number is not secret. Phone numbers are few (around 10^10 worldwide, far fewer per
+country), so whoever runs the server can recover every number it receives by hashing them all,
+in minutes. The opt-in, the limits and the "not stored" rule bound what an honest server keeps
+and what one account can test; they do not hide the numbers from a server that chooses to look.
+
+`POST /v1/directory/phone` (auth, rate limited 60/min per account, shared with the number lookup)
+— search box: `{ "hash": "<base64 SHA-256 of the E.164 number>" }` (standard or URL alphabet).
+Same response as the number lookup, or `404` (also for numbers that are not findable). The hash
+is in the body so that it never appears in a URL a proxy or an access log keeps.
+
+`GET /v1/directory/phone/{hash}` — the same for apps from before December 2026: `hash` is the
+base64url (no padding) SHA-256 in the path. The server's request log writes such paths as
+`/v1/directory/phone/<hash>`; a reverse proxy in front of it may still log them. Apps fall back
+to it only when the server answers `404 "no such endpoint"` to the POST.
+
+### Contact link and QR code (client side, informative)
+
+The "add me" QR code and link: `chatapp://add?n=<number>&s=<server URL, percent-encoded>&k=<fp>`.
+`k` (added December 2026) is the fingerprint of the account's identity key:
+`base64url_nopad(SHA-256("dialog-contact-key-v1" || 0x00 || identity_key)[0..16])`, 22 characters,
+`identity_key` being the 33-byte serialized key of the directory entry. Released apps read only
+`n` and `s` and ignore every other parameter, so they accept links with `k`; links without `k`
+(from older apps) are added as before, on the directory's word.
+
+With `k`, the app compares it with the key it has pinned for the account, or else with the
+directory's key (which must also be in the key transparency log, §19). A mismatch adds nobody
+(error `key_mismatch`); a match pins the key. Only when the interface says it read the code
+with the camera (`add_contact_from_link { link, source: "camera" }`; any other source, and
+anything inside the link, counts as "other") is the contact also marked verified, with the
+trust origin `scanned`. A link that was pasted or came from a picture or a message may have
+been changed on the way, `k` with it, so it never makes a contact verified.
+
+Contact cards in messages (`DataMessage.contacts[]`: `account_id`, `number`, `name`) may carry
+`key_fp`, the same fingerprint of the key the sender has pinned for that person (left out when
+the sender has none pinned). Adding the person from the card (`add_shared_contact`) checks it
+like `k`, and that the number still belongs to the card's account; a match records the trust
+origin `introduced` by the sender. Being introduced is shown as its own state, not as verified.
+
+**Trust origin** of a contact (`Contact.trust_origin`), also in the contact's vault record
+(§11) as `"trust_origin": {"kind", "by"?, "at"}`: `scanned`, `compared` (marked verified after
+comparing safety numbers), `introduced` (`by`: the account that sent the card) or `server`
+(nothing beyond the directory; written when a verification is taken back). Vault records
+from older apps have no `trust_origin`; applying one keeps the origin the device has.
+`scanned` and `compared` count only while the contact is also `verified`.
 
 Passwords: the server never sees them. Clients refuse new passwords (register, recover,
 change) unless they have at least 12 characters, three of lowercase / uppercase / digits /
@@ -476,6 +568,116 @@ expire after 30 days (configurable).
 
 * `GET /v1/messages?limit=100` (auth) → `{ "envelopes": [...], "more": false }` (oldest first)
 * `DELETE /v1/messages/{id}` (auth) → acknowledge
+
+### Live locations (client side, informative)
+
+End-to-end encrypted like any message (`DataMessage`, crates/chat-core content.rs); the server
+sees ordinary 1:1 or group envelopes. Rules in crates/chat-core/src/engine/live_location.rs.
+
+* The start: an ordinary location message, `DataMessage.location = {"lat","lng"}` (the first
+  position, no name or address) with `live_location = {"until": <ms>, "accuracy": <m>?}`;
+  `until` is 15 min, 1 h or 8 h after `sent_at` (receivers refuse more than 8 h, and anything
+  that is not a lone location). `body` is a note for apps from before live locations
+  (`"📍 Live location (this app shows only where it started; update the app to follow it)"`):
+  those apps show the first position as an ordinary location with that note. Apps that know
+  live locations drop the note. Never forwarded; not editable; never to a bot.
+* A position: `DataMessage.live_update = {"target_id": "<live location message id>", "lat",
+  "lng", "accuracy"?}`, no `body` (apps from before live locations drop it). A stop:
+  `live_update = {"target_id", "stop": true, "keep_last": bool}`.
+* Only the author of the live location moves or stops it (from any of their devices); in groups
+  updates from accounts that are not attested members are dropped. The position shown is the
+  one with the highest `sent_at` (then message id); only that one is stored, in the message
+  itself. Nothing changes it after the end: positions stamped after `until`, or arriving after
+  a stop, are ignored. At the end (stop or `until`) the position is removed on every device,
+  unless the stop says `keep_last` (the last position stays as an ordinary location). A stop
+  that arrives before its live location is held for a day.
+* Only the device that started it sends positions; the core throttles them (10 s apart and
+  30 m moved, or one every 5 minutes) and replaces a queued, unsent position with the newer
+  one. Per recipient device that is at most one small message every 10 s while moving.
+* The backup (vault) never holds a position of a live location, except the last one its
+  author chose to leave: a device linked later sees that there was one, not where.
+* Phones send positions only while the app is in the foreground (it pauses in the
+  background; receivers see "updated N min ago" age). Sending in the background is not built:
+  on Android it would need a foreground service of type `location` (the
+  `FOREGROUND_SERVICE_LOCATION` permission, which mobile/android's manifest removes today), a
+  persistent notification, and the Play Console declaration of that foreground service type
+  (with a video of the feature); started while the app is visible, such a service keeps the
+  "while in use" access, so `ACCESS_BACKGROUND_LOCATION` (and its stricter Play review) would
+  not be needed; on iOS the `location` value in
+  `UIBackgroundModes` (Info.plist), the "always" permission prompt or the blue background
+  indicator, and an App Store review justification. The desktop app shows live locations and
+  stops ours, but never starts one (no position source).
+
+### Polls, votes and deletes by an admin (client side, informative)
+
+These travel inside the end-to-end encrypted content (`DataMessage`, crates/chat-core
+content.rs); the server sees ordinary 1:1 or group envelopes and learns nothing of the question,
+the options or the votes. Rules in crates/chat-core/src/engine/polls.rs.
+
+* A poll: `DataMessage.poll = {"question", "options": [{"id","label"}], "multi": bool}`,
+  2–12 options with unique ids (`[A-Za-z0-9_.-]{1,32}`; apps send `"1"`, `"2"`…), question up
+  to 300 characters, labels up to 100. `body` holds the same as text
+  (`"📊 <question>\n\n1. <label>\n2. <label>"`), which is what apps from before polls show.
+  Direct chats and groups; never to a bot. Not editable.
+* A vote: `DataMessage.poll_vote = {"target_id": "<poll message id>", "options": ["1"]}`, no
+  `body` (apps from before polls drop it). It replaces every earlier vote of the same account
+  (any of its devices); `options: []` withdraws the vote. A single-choice poll takes one id.
+* A close: `DataMessage.poll_close = "<poll message id>"`, no `body`; counted only from the
+  poll's author.
+* Order: a voter's current vote is their vote with the highest `sent_at` (then the highest
+  message id). A poll closed at `sent_at` T (the earliest close of its author) counts only votes
+  with `sent_at` ≤ T. Receivers work the result out from all votes and closes they hold, so
+  late and out-of-order messages give the same result everywhere. Votes for a poll not yet
+  received wait for it (a week at most, or the chat's disappearing timer if shorter). In
+  groups, votes from accounts that are not attested members are dropped.
+* Votes are visible to every member (there are no anonymous polls). In a group where only
+  admins may send (`only_admins_send`), members cannot vote: the server refuses their group
+  sends, as for reactions.
+* With disappearing messages the poll disappears with its votes; deleting the poll message
+  deletes its votes. Forwarding sends a new poll with the same question and options.
+* Delete for everyone (`DataMessage.delete = "<message id>"`): honoured from the author within
+  2 days (+1 hour of clock slack), and in groups from an admin of the group at any time. The
+  receiver decides whether the sender is an admin from its own end-to-end attested member list
+  (the snapshots admins send pairwise, engine/attest.rs), never from the message (it carries no
+  such claim) nor from the server's member list. Apps from before admin deletes ignore an
+  admin's delete of someone else's message and keep showing it.
+
+### View-once texts, "visible for" and screenshot notices (client side, informative)
+
+End-to-end encrypted content like the above; rules in crates/chat-core/src/engine/view_once.rs
+and engine/screen_capture.rs. A courtesy between cooperating apps, not protection against a
+modified one: nothing stops a recipient from photographing the screen or running an app that
+keeps everything.
+
+* A view-once text: `DataMessage.once_text = "<the text>"`, with `body` =
+  `"🔒 View-once message. Update Dialog to open it."` and `view_once` false. Apps from before
+  view-once texts ignore `once_text` and show only that notice; they drop a message with
+  `view_once` true and no media, so the flag stays off on the wire. Receivers that know it
+  require the text alone: no attachments, location, contacts, poll, request, edit, reaction or
+  delete, not forwarded; otherwise the whole message is dropped. Mentions are dropped. It cannot
+  be edited, quoted or forwarded; it is never in search, exports, the chat list, notifications or
+  the vault (so a device linked later never gets it). The sender's apps keep no text once it is
+  sent (a resend request after that is not answered). Opening is the same as for view-once media:
+  `Viewed` receipt to the sender (when read receipts are on) and `SyncMessage::ViewOnceOpened` to
+  the recipient's other devices, which erase it unopened.
+* `DataMessage.visible_for` (seconds, one of 5, 10, 30, 60, 300; absent = until closed): on a
+  view-once message (text or media) only. Once opened it stays visible at most that long; the
+  apps count down and close the viewer, and the receiving core erases the content then whatever
+  the app does. Any other value, or the field on an ordinary message, drops the message. It never
+  lengthens a message's life: an unopened one still goes with the chat's disappearing timer and
+  after 30 days.
+* A screenshot notice: `DataMessage.screen_capture = "screenshot" | "recording"`, no body (apps
+  from before it drop it). Shown as a system line "X took a screenshot" / "X recorded the
+  screen"; at most one per person, kind and chat every 10 seconds; in groups only from attested
+  members. Sent by an app that saw the capture while a view-once message of the chat was open
+  (always), or while the chat was on screen with disappearing messages and the chat's notices on.
+  What can be seen: iOS (screenshots after the fact; recording, mirroring, AirPlay), Android 14+
+  (screenshots only; none while the window is FLAG_SECURE, which blocks them), nothing on older
+  Android or on desktop systems.
+* The chat's setting: `DataMessage.screenshot_notices = true | false`, no body; either person of
+  a direct chat, in groups an attested admin (others are ignored). Shown as a system line "X turned
+  screenshot notices off". On by default; kept per device and in the conversation's vault record
+  (members who join a group later start from on).
 
 ---
 
@@ -591,6 +793,17 @@ Every mutation increments `revision` and pushes
 
 When `only_admins_send` is true, non-admin members get `403` on group sends.
 
+The apps offer group types as presets of these rules (nothing new is stored, so every app
+version shows the same rules): Standard (`only_admins_send` and `only_admins_edit` off),
+Controlled (`only_admins_edit` on: only admins change the name, picture and description),
+Announcements (both on: only admins write), and Custom (any other combination, with the other
+rules: member list hidden, first names only, disappearing timer). Adding members is always
+for admins (the server enforces it for v1 groups, and only admins vouch for new members end to
+end); a member can still bring people in with the invite link when an admin shares it. A
+group can be copied ("clone", core command `clone_group`): a new group with the attested
+members and the same rules, of the same kind (v1 or v2), without history, invite link or
+avatar.
+
 ### Invite links
 
 The link holds a 16-byte secret that never reaches the server. Clients derive from it a
@@ -623,6 +836,29 @@ requester withdraws their own request.
 `GET /v1/groups/{group_id}` also returns `"invite": { "approval": bool } | null` and
 `"join_requests": N` (the number of pending requests; 0 for non-admins). Joining and requests
 bump the revision, so admins learn about new requests through `group_updated`.
+
+### Public groups
+
+A group with an invite link can be given a public name. The name shares the namespace of
+usernames (accounts, aliases, bots, reserved and blocked names). For a public group the server
+keeps the link's secret, so that it can hand it to whoever looks the name up: a public group is
+open to everyone, the server included. Not available for v2 groups.
+
+`PUT /v1/groups/{group_id}/public` (auth, admins) — `{ "name": "club", "secret": "<base64 16 bytes>" }`.
+Needs an invite link; `409` when the name is in use. Sent again with the new secret when the
+link is replaced.
+
+`DELETE /v1/groups/{group_id}/public` (auth, admins) — the group is private again and the name
+is free. Turning the invite link off does the same.
+
+`GET /v1/directory/group/{name}` (auth, the directory's rate limit)
+→ `{ "name", "group_id", "secret", "member_count" }`; `404` when no public group has that name.
+
+`GET /v1/groups/{group_id}` also returns `"public_name": "club" | null`.
+
+In the apps the invite link of the official server is written `https://dialog.pm/join/#<secret>`
+(the secret is in the fragment, which the website never receives) and a public group's address
+`https://dialog.pm/@name`; `chatapp://join/<secret>` stays valid everywhere.
 
 ---
 
@@ -672,6 +908,10 @@ Response `{ "seq": 12345 }` (highest assigned).
 
 Records with `seq > since`, ordered by `seq`.
 
+The content of a record is the client's business (JSON, encrypted before upload). Fields are
+only ever added, with defaults, and every app ignores the fields it does not know: e.g. the
+contact record's `trust_origin` (§5, "Contact link and QR code").
+
 ---
 
 ## 12. Rate limits (defaults, in-memory token buckets)
@@ -682,7 +922,7 @@ Records with `seq > since`, ordered by `seq`.
 | prelogin, login | 20 / 10 min / IP and 10 / 10 min / number |
 | recover (challenge + recover) | 10 / hour / IP |
 | directory lookups (by number, by username, by account id) | 60 / min / account, one shared budget |
-| directory phones | 10 / hour / account |
+| directory phones | 10 / hour / account and 3 000 hashes / day / account |
 | phone code send | 5 / hour / account and 3 / hour / destination number |
 | two-step codes (login, enable, disable) | 10 / 10 min and 30 / day / account |
 | password checks of a logged-in account (change password, delete account) | 10 / 10 min / account |
@@ -698,6 +938,7 @@ Records with `seq > since`, ordered by `seq`.
 | device-linking sessions | 20 / 10 min / IP, at most 10 000 open at once |
 | device revocation checks | 60 / 10 min / IP |
 | attachment uploads | `CHATAPP_ATTACHMENT_DAILY_BYTES` per account and 24 h (`429 quota_exceeded`) |
+| map tiles (`GET /v1/tiles/…`, §23) | 600 / min / IP (`CHATAPP_TILES_PER_IP_PER_MINUTE`); upstream fetches 300 / min for the whole server |
 | everything else (authenticated) | 600 / min / device |
 
 ---
@@ -770,6 +1011,10 @@ v1; iOS devices are reached through FCM's APNs integration) and, for incoming ca
 optionally as an APNs VoIP (PushKit) push. A push never contains message data, the sender or
 the conversation: only "new messages" or "incoming call" with the call id, plus the device's
 opaque push tag. The app then connects, fetches and decrypts locally. Setup: docs/PUSH-SETUP.md.
+
+A server without FCM credentials (one used with the published apps, whose credentials belong
+to their publisher) can ask a push gateway to send the same pushes, the VoIP pushes of
+iPhone calls included: docs/PUSH-GATEWAY.md.
 
 `PUT /v1/devices/current/push` (auth)
 
@@ -851,6 +1096,51 @@ docs/ADMIN-API.md), `400` when invalid.
 as the number lookup. Every directory entry and `GET /v1/account` now include
 `"username": "..." | null`.
 
+### Aliases
+
+More names that lead to the same account (one per product the owner gives support for, say).
+An alias obeys the rules of a username and shares its namespace: it never equals a username,
+another alias, a bot's name, a blocked name or a name reserved for someone else. An account
+holds at most `CHATAPP_USERNAME_ALIAS_LIMIT` (default 3); an account with the operator's badge
+(§ Operator statements) any number. All authenticated, rate limited like `PUT /v1/account/username`.
+
+- `GET /v1/account/aliases` → `{ "aliases": [{ "alias", "name": string | null, "created_at", "link_handle": uuid | null }], "limit": 3 | null }`.
+- `POST /v1/account/aliases` `{ "alias": "myapp", "name"?: "Ana from MyApp" }` → `{ "alias", "name", "created_at" }`
+  (idempotent for an alias the account already has; a `name` in the request then replaces its
+  name). `400` invalid, `409` with `"reason": "username_taken"` or `"reason": "alias_limit"` (+ `"limit"`).
+- `PUT /v1/account/aliases/{alias}` `{ "name": "…" | null }` → `{ "alias", "name" }`: sets, changes or
+  (null / empty) removes the alias' display name. `404` when the alias is not the account's.
+- `DELETE /v1/account/aliases/{alias}` → 204. The name stays reserved for the account like a
+  released username (`CHATAPP_USERNAME_RESERVATION_DAYS`).
+- `PUT /v1/account/aliases/{alias}/link` `{ "encrypted_username": b64 }` → `{ "handle": uuid }`: the
+  alias' own link, same scheme as the username link; `GET /v1/username/link/{handle}` resolves
+  both kinds.
+
+`GET /v1/directory/username/{name}` also resolves aliases. The entry then has
+`"username": <the alias>` (not the account's username) and `"via_alias": <the alias>`; number
+and identity key are the account's, so aliases are not separate or unlinkable identities.
+Older apps ignore `via_alias` and simply find the account.
+
+**Display name of an alias** (migration 0025). Optional, at most 64 characters, stored cleaned
+(no control or invisible formatting characters, white space runs as one space). It is public
+like the alias: the directory entry of a lookup through the alias carries it as `"alias_name"`.
+The app that looked up keeps alias and name on the contact (`Contact.found_alias`,
+`found_alias_name`, also in its vault record) and names the person by them: `display_name` is
+the user's own name for the contact, else the alias' name, else the profile name, else `@alias`,
+else the number. A later lookup by number or main username does not undo that; a lookup through
+another alias replaces it.
+
+**Found through an alias.** The server does not tell the account which name a stranger looked
+up. The stranger's app does, inside the encrypted message: after a lookup that answered with
+`via_alias`, its data messages to that account carry `DataMessage.via_alias` until the account
+answers (a message of theirs counts as the answer only after one of ours carried the alias).
+The receiving app shows it ("found you through @alias", `Contact.via_alias` /
+`Conversation.via_alias`, with its own name for the alias in `via_alias_name`) only when the
+name is one of its own aliases, on message requests and on accepted conversations alike; a
+later message through another alias replaces it. Core commands: `list_aliases`, `add_alias`
+(`{alias, name?}`), `set_alias_name` (`{alias, name}`), `remove_alias`, `get_alias_link` (error
+code `alias_limit`).
+
 ## 16. Voice calls
 
 Media is WebRTC between the devices (DTLS-SRTP). Signaling uses the normal encrypted message
@@ -862,14 +1152,138 @@ first device that answers is the target of every later signal and tells its sibl
 (`to_own_devices`) to stop ringing. The server never sees call content or metadata beyond
 normal message envelopes.
 
+A call from someone whose conversation is not accepted yet (a message request) rings for its
+first three calls, through the relay only, so that a person who only wants to talk can reach
+the other by calling; the receiving app counts them for good, per caller. From the fourth on
+the call does not ring: it is recorded as missed and the caller gets `hangup` with reason
+`need_permission`. Answering a call accepts the conversation, as calling back does. More than
+three new calls a minute from such a caller are dropped without a trace.
+
 `GET /v1/calls/ice` (auth) → `{ "ice_servers": [RTCIceServer...], "ttl": 43200 }`. TURN
 entries carry short-lived coturn REST credentials (see server/README.md). Empty when the
 server has no TURN/STUN configured.
 
+`POST /v1/calls/feedback` (auth) `{ "stars": 1..5, "video": false, "issues": ["echo"], "version": "0.2.18" }`
+→ 204. How a call was, as the person answered when the app asked (the apps ask after a 1:1
+call that connected and lasted at least 10 seconds: after the first one, then at most once
+in four such calls and once a day). `issues` (optional) are what went wrong, each one of
+`cut` (the sound cut out), `echo`, `silent` (one side could not hear the other), `delay`,
+`noise`, `frozen` (the picture froze), `blurry`, `dropped` (the call ended by itself), `slow`
+(it took long to connect); an unknown one is refused (400). `version` (optional) is the
+app's version; anything that is not a plain version number is left out. The server adds the
+rating to the day's totals (table `daily_stats`: by audio or video, by the system of the
+device that sent it, by version, by stars, and the issues ticked) and keeps nothing else:
+not the account, not the call, not who was in it. The request is authenticated only so
+that the totals cannot be filled from outside; 12 ratings an hour per device.
+
 Client commands (core): `call_signal`, `record_call` (call history entry in the
-conversation, system event `call` with value `{"status", "duration_ms"}`), `get_ice_servers`;
+conversation, system event `call` with value `{"status", "duration_ms"}`), `get_ice_servers`,
+`call_feedback`;
 event `call_signal`. An offer older than 60 s on arrival is recorded as a missed call instead
 of ringing.
+
+### Direct file transfers (client side, informative)
+
+Files of any size go from one device straight to the other over a WebRTC data channel
+(DTLS); the server takes no part beyond delivering the signaling as ordinary encrypted
+messages, and stores nothing about a transfer once those are delivered. Available on the
+desktop apps and on Android, in accepted one-to-one conversations only.
+
+The signaling reuses `Content::Call` with the transfer's id as `call_id` and `kind` one of:
+
+| kind | from | data | meaning |
+|---|---|---|---|
+| `file_offer` | sender, to every device of the peer | `{ "files": [{ "name", "size" }], "key" }` (1 to 200 files; `key`: base64 of 32 random bytes) | offers the files |
+| `file_accept` | receiver | — | this device takes the transfer |
+| `file_resume` | receiver | — | asks for a new connection, after one dropped or after either app was restarted; delivered only to a sender that is connected (not stored), and repeated by the receiver while its app is open |
+| `file_decline` | receiver | — | refused |
+| `file_sdp` | either | `{ "type": "offer" \| "answer", "sdp" }` | the connection; the sender offers |
+| `file_ice` | either | `{ "candidates": [...] }` | ICE candidates |
+| `file_done` | receiver | — | every file arrived whole |
+| `file_cancel` | either | — | stopped |
+
+Every kind but `file_offer` names the one device it is for (`target_device`); the one
+exception is the sender's `file_cancel` of an offer, which names none and goes to every device
+of the peer, so that an offer nobody took yet closes everywhere. An app that
+does not know these kinds drops them (they are not call signals to it). The cores enforce,
+when sending and when receiving: the conversation is accepted and the other account is not
+blocked; an answer or a connection signal is about a transfer this device has an open entry
+for, in the conversation with that account, and once a device of the peer took the transfer
+only that device is listened to; a session description holds exactly one section, a data
+channel (`UDP/DTLS/SCTP webrtc-datachannel`), with a SHA-256 fingerprint; **relay candidates
+are dropped**: a transfer never goes through the TURN relay (its bytes would cost the
+operator what attachments cost), so between two networks that cannot reach each other
+directly it fails, and the apps say so. While "calls only through the relay" is on
+(`relay_only`, section 16) nothing direct is offered, accepted or set up from that device
+unless its user agreed to this one transfer (`direct_ok` on the offer, or on the accept or
+resume): without it the commands answer `forbidden` with a message starting `relay_only`,
+and the apps ask on the spot instead of sending the person to the settings. The two devices learn
+each other's IP address, as in a call that is not relayed; the apps say this before the
+first transfer.
+
+Each side keeps the transfer as one entry of the conversation: a system message with id
+`sys-ft-<transfer id>`, event `file_transfer`, value
+`{ "id", "files", "status", "from_me", "device" }`, `status` one of `offered`, `active`,
+`done`, `declined`, `cancelled`, `failed` (the last four are final), `device` the other
+side's device once known. An accept of an offer that is over (taken back, failed) is
+answered with `file_cancel`.
+
+**A second layer under the channel.** DTLS agrees its keys with classic elliptic curves, so
+the channel alone would leave recorded traffic open to whoever breaks those later. The
+offer therefore carries a key for the transfer, which travels only inside the Signal
+messages (post-quantum key agreement) and is kept on the two devices apart from the entry
+(never in the conversation's history or its backup, and forgotten when the transfer is
+over; an offer without a key is dropped). Every piece of a file is a record sealed with it:
+`nonce (12 random bytes) || AES-256-GCM(file bytes) || tag (16)`, at most 65 536 bytes,
+where the associated data is `"dialog-file-transfer-v1" || 0x00 || transfer id || file index
+(u32, big-endian) || offset of the record's first byte in the file (u64, big-endian)`. A
+record is thus only good as the next piece of that file of that transfer: one that was
+changed, replayed, reordered or taken from elsewhere is refused and the transfer fails.
+Both sides also keep a SHA-256 of each file as it goes (below). Sealing, opening and
+hashing are done by the native side of each app (`chat_core::transfer_crypto` on the
+desktop, `TransferCipher.kt` on Android, held to one known record).
+
+**After a restart.** Each app has its core keep (in the account's encrypted database,
+`file_transfer_local_set`) what it needs to go on: the sender which files it offered, the
+receiver which folder it writes into. When the account connects, the app picks its open
+transfers up again (`file_transfers_resumable`): a sender waits for its receiver, a receiver
+sends `file_resume` until the sender answers with a new connection. A sender whose files
+changed or are gone ends the transfer with `file_cancel`.
+
+On the data channel (label `files`, ordered, reliable) the receiver leads, so that a
+transfer continues after an interruption from what is already on its disk (a file being
+received is `<name>.part` in the folder the user chose until it is whole):
+
+- text frames, JSON: receiver → sender
+  `{"t":"get","i":<file index>,"o":<offset>,"h":<fingerprint of the o bytes it holds>}`,
+  `{"t":"ack","n":<bytes of this file written>}`, `{"t":"done"}`; sender → receiver
+  `{"t":"end","i":<file index>,"h":<fingerprint of the whole file>}`,
+  `{"t":"redo","i":<file index>}`; either `{"t":"cancel"}`. Fingerprints are SHA-256 in
+  lowercase hex; offsets and counts are bytes of the file, not of the records;
+- binary frames, sender → receiver: the sealed records of the file asked for, in order,
+  one per frame. The sender never runs more than 32 MiB ahead of the last `ack`.
+
+Either side may say `{"t":"rate","r":<bytes per second>}` when the channel opens and whenever
+its person changes the choice: the speed it wants the transfer held to (0: no limit). The
+sender paces itself to the lower of the two limits; nothing enforces it on a sender that
+does not.
+
+Before it sends from an offset, the sender compares the receiver's fingerprint with that of
+the same first bytes of its own file; if they differ (a `.part` of some other file, or the
+file changed) it answers `redo` and the receiver starts that file over with
+`get` from 0. At `end` the receiver gives the file its name only if its own fingerprint of
+everything it wrote is the sender's; otherwise the file is removed and the transfer fails.
+
+Client commands (core): `file_transfer_offer` (`{ conversation_id, files }` →
+`{ transfer_id, message_id }`), `file_transfer_signal`
+(`{ account_id, transfer_id, kind, data, target_device }`), `file_transfer_status`
+(`{ transfer_id, status, device? }`: the app reports how the bytes went),
+`file_transfer_key` (`{ transfer_id }` → `{ key }`; the desktop shell asks for it itself and
+does not forward the command to its UI), `file_transfer_local_set`
+(`{ transfer_id, local? }`), `file_transfers_resumable`
+(→ `[{ conversation_id, account_id, entry, local }]`); event
+`file_transfer_signal` (`{ account_id, device_id, conversation_id, transfer_id, kind, data }`).
+Only `file_offer` and `file_accept` wake the other side with a push notification.
 
 ## 17. Sealed sender
 
@@ -1217,3 +1631,90 @@ message attachments.
 `sendMessage`: `400` with `"reason": "chat_not_found"` for a chat id that is not this bot's,
 `403` with `"reason": "bot_stopped"` after a stop. Limits: 30 messages per second per bot and
 60 per minute per chat (`429`).
+
+---
+
+## 23. Map tiles (server-rs only)
+
+Clients that show a shared location draw a map. Its tiles come through this server instead of
+straight from a public tile server, which would otherwise learn the user's IP address together
+with the area on screen, i.e. where the shared location is.
+
+`GET /v1/tiles/{z}/{x}/{y}.png` (no auth)
+
+* **No authentication.** Clients send no token, and the server ignores an `Authorization`
+  header and never looks up an account for this route. Clients fetch tiles over a connection
+  pool of their own, not the one of their authenticated requests.
+* **Paths.** `z`, `x` and `y` are decimal integers written without sign or leading zeros
+  (`0` itself is fine), `0 ≤ z ≤ max_zoom`, `0 ≤ x, y < 2^z`, and the name ends in exactly
+  `.png`. Anything else (other suffixes, extra segments, `+1`, `01`, percent-encoded dots,
+  overlong numbers) is `404 not_found` and never reaches the upstream. The upstream URL is only
+  ever the configured template with these three integers put in: the route is not a proxy.
+* `200`: the tile. `Content-Type: image/png` (the upstream's own image type if a self-hosted
+  upstream serves `image/jpeg` or `image/webp`), `Cache-Control: public, max-age=N` with `N`
+  the time left before the cached copy expires, between one day and 604800 (7 days),
+  `X-Content-Type-Options: nosniff`, `Access-Control-Allow-Origin: *`,
+  `Cross-Origin-Resource-Policy: cross-origin`. No cookie.
+* `404 not_found`: tiles are turned off on this server, or the path is not a tile.
+* `429 rate_limited` (with `Retry-After`): more than `CHATAPP_TILES_PER_IP_PER_MINUTE` tile
+  requests per minute from one address (cached tiles included).
+* `502 upstream_unavailable`: the upstream failed (unreachable, an error status, something
+  that is not an image or larger than 1 MiB) and no copy is cached.
+* `503 unavailable` (with `Retry-After`): the tile is not cached and the server's upstream
+  budget is spent (see below). Clients show the map without that tile and try later.
+* When the upstream fails or the budget is spent but an expired copy is cached, that copy is
+  served (`200`).
+
+Clients draw zooms above `max_zoom` by enlarging tiles of `max_zoom`, and show `attribution`
+under the map; both come from `GET /v1/info` (`"tiles"`, §1).
+
+**What each side learns.** The upstream sees only this server: its address and its
+User-Agent (`CHATAPP_TILES_USER_AGENT`), never a client's address, User-Agent, cookies,
+Referer or any other client header; and only tiles that were not cached yet, mixed with
+everyone else's. This server sees the client's address and the tiles it asks for, but not the
+account (no token). An operator could still match addresses and times against other requests,
+so the server keeps nothing about these requests: the request log writes the path as
+`/v1/tiles/<tile>`, errors are logged without the tile or the upstream URL, and the cache holds
+tiles by `z/x/y` only, with no client information and no access log. The per-address rate limit
+is an in-memory counter that is forgotten within minutes.
+
+**Caching.** A tile is kept on disk (`CHATAPP_TILES_CACHE_DIR/z/x/y.tile`, written atomically)
+and is fresh for the longer of the upstream's lifetime (`Cache-Control: s-maxage`/`max-age`,
+otherwise `Expires`) and `CHATAPP_TILES_MIN_TTL_DAYS`, at most a year. An expired tile is
+revalidated with `If-None-Match` / `If-Modified-Since` when the upstream gave an `ETag` /
+`Last-Modified` (`304` renews it). The server never asks the upstream for `no-cache`. When the
+cache grows beyond `CHATAPP_TILES_CACHE_MAX_MB`, the least recently used tiles are removed (in
+the background, down to 90 % of the cap); the order of use survives restarts through the files'
+modification times.
+
+**Upstream usage policy.** The default upstream is the OpenStreetMap Foundation's tile server,
+whose [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) asks for a valid
+identifying User-Agent, honouring the caching headers, at most 2 download connections and no
+bulk downloading. The server follows it: its own User-Agent, at most 2 upstream fetches at once,
+one fetch per tile at a time (concurrent requests for the same tile wait for it), at most
+`CHATAPP_TILES_UPSTREAM_PER_MINUTE` fetches per minute (then `503` for uncached tiles; cached
+tiles are served regardless), no redirects followed, and no prefetching of any kind. A server
+with many users should point `CHATAPP_TILES_UPSTREAM` at a tile service it has an agreement
+with, or at its own tile server.
+
+**Settings.**
+
+| Variable | Default | |
+|---|---|---|
+| `CHATAPP_TILES_UPSTREAM` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | URL template with `{z}`, `{x}`, `{y}` (no other placeholder); `https://` (`http://` only for `localhost`, `127.0.0.1`, `[::1]`). Set and empty: tiles off. |
+| `CHATAPP_TILES_CACHE_DIR` | `data/tiles` (relative to the working directory) | Must be writable; if it cannot be created the server warns and uses a temporary directory. |
+| `CHATAPP_TILES_CACHE_MAX_MB` | `1024` | Disk cache cap in MiB. |
+| `CHATAPP_TILES_MAX_ZOOM` | `17` | Clamped to 0..19. |
+| `CHATAPP_TILES_ATTRIBUTION` | `© OpenStreetMap contributors` | Shown by clients. |
+| `CHATAPP_TILES_USER_AGENT` | `Dialog-tile-cache/<version> (+https://dialog.pm)` | Sent upstream; name your own contact URL. |
+| `CHATAPP_TILES_MIN_TTL_DAYS` | `7` | Minimum freshness of a cached tile (1..365). |
+| `CHATAPP_TILES_PER_IP_PER_MINUTE` | `600` | Per client address, burst of the same size; 0 disables (as does `CHATAPP_DISABLE_RATE_LIMITS`). |
+| `CHATAPP_TILES_UPSTREAM_PER_MINUTE` | `300` | Upstream fetches per minute for the whole server. |
+
+**Deployment.** Give the cache a persistent, writable volume and point
+`CHATAPP_TILES_CACHE_DIR` at it (the container runs as UID 65532 with a read-only working
+directory; without a volume the cache ends up in the container's `/tmp` and is lost with it),
+with room for `CHATAPP_TILES_CACHE_MAX_MB` (1 GiB by default). The route is under `/v1/`, so a
+reverse proxy that forwards `/v1/*` to the server needs nothing new for it; but its access log
+must not record the paths of `/v1/tiles/` (in Caddy, e.g. a `log_skip` for that path, or no
+access log for the site), or the proxy would keep what the server does not.

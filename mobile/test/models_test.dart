@@ -204,5 +204,20 @@ void main() {
       final p = MessagePreview.fromJson(const {'id': 'x', 'kind': 'voice', 'media_expired': true});
       expect(p.mediaExpired, true);
     });
+
+    test('trust origin and the key of a contact card parse', () {
+      final c = Contact.fromJson(const {
+        'account_id': 'a', 'number': '1234567812345678', 'display_name': 'Ana', 'blocked': false, 'verified': false,
+        'trust_origin': {'kind': 'introduced', 'by_account_id': 'b', 'by_name': 'Bob', 'at': 7},
+      });
+      expect(c.trustOrigin?.kind, 'introduced');
+      expect(c.trustOrigin?.byName, 'Bob');
+      // An older core: no field; the server's word only: null.
+      expect(Contact.fromJson(const {'account_id': 'a', 'display_name': 'A', 'trust_origin': null}).trustOrigin, isNull);
+      expect(Contact.fromJson(const {'account_id': 'a', 'display_name': 'A'}).trustOrigin, isNull);
+      final card = SharedContact.fromJson(const {'account_id': 'a', 'number': '1', 'name': 'A', 'key_fp': 'bW9ja2tleWZpbmdlcnByaW'});
+      expect(card.keyFp, 'bW9ja2tleWZpbmdlcnByaW');
+      expect(SharedContact.fromJson(const {'account_id': 'a', 'number': '1', 'name': 'A'}).keyFp, isNull);
+    });
   });
 }

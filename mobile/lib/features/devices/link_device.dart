@@ -292,7 +292,7 @@ class _LinkFlowState extends State<_LinkFlow> {
               pasteLabel: context.t('link.orPaste'),
               placeholder: 'chatapp://link?…',
               submitLabel: context.t('common.continue'),
-              onResult: _onScanned,
+              onResult: (link, _) => _onScanned(link),
             );
     }
 

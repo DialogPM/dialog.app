@@ -17,6 +17,8 @@ const _maxSdpMid = 32;
 const _maxUfrag = 256;
 const _maxMLines = 2;
 const _proto = 'UDP/TLS/RTP/SAVPF';
+/// The one section of a direct file transfer (state/transfers.dart): a data channel.
+const _dataProto = 'UDP/DTLS/SCTP';
 const _iceOptions = {'trickle', 'renomination', 'ice2'};
 const _setup = {'actpass', 'active', 'passive'};
 final _lineStart = RegExp(r'^[a-z]=');
@@ -37,8 +39,20 @@ String? _sha256Fingerprint(String v) {
   return value.toUpperCase();
 }
 
-/// Whether a remote session description is one our clients would produce.
-bool validSdp(String sdp) {
+/// Whether a remote session description is one our clients would produce for a call.
+bool validSdp(String sdp) => _checkSdp(sdp, false);
+
+/// The same for a direct file transfer: a single data channel section and no media.
+bool validDataSdp(String sdp) => _checkSdp(sdp, true);
+
+/// Whether an ICE candidate line goes through a relay (a file transfer never does).
+bool isRelayCandidate(String candidate) {
+  final t = candidate.split(' ');
+  final i = t.indexOf('typ');
+  return i < 0 || i + 1 >= t.length || t[i + 1] == 'relay';
+}
+
+bool _checkSdp(String sdp, bool data) {
   if (sdp.isEmpty || utf8.encode(sdp).length > maxSdpBytes) return false;
   final session = _Section();
   final media = <_Section>[];
@@ -57,9 +71,13 @@ bool validSdp(String sdp) {
     final value = line.substring(2);
     if (type == 'm') {
       final parts = value.split(' ');
-      if (parts.length < 4 || !_digits.hasMatch(parts[1]) || int.parse(parts[1]) > 65535 || parts[2] != _proto) {
-        return false;
+      if (parts.length < 4 || !_digits.hasMatch(parts[1]) || int.parse(parts[1]) > 65535) return false;
+      if (data) {
+        if (parts[0] != 'application' || parts[2] != _dataProto || parts[3] != 'webrtc-datachannel' || media.isNotEmpty) return false;
+        media.add(_Section());
+        continue;
       }
+      if (parts[2] != _proto) return false;
       switch (parts[0]) {
         case 'audio':
           audio++;
@@ -90,6 +108,7 @@ bool validSdp(String sdp) {
       case 'candidate':
         if (++candidates > _maxSdpCandidates) return false;
       case 'sctp-port':
+        if (!data || !_digits.hasMatch(arg) || arg.length > 5 || int.parse(arg) > 65535) return false;
       case 'sctpmap':
         return false;
     }

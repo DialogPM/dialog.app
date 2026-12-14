@@ -8,7 +8,11 @@ use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc;
+#[cfg(target_arch = "wasm32")]
+use crate::platform::web::ws::WsMessage;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::{self, Message as WsMessage};
 
 use super::Inner;
@@ -105,7 +109,7 @@ impl Inner {
     pub fn set_background(&self, background: bool) {
         if background {
             if self.bg_deadline.get().is_none() {
-                self.bg_deadline.set(Some(tokio::time::Instant::now() + BG_GRACE));
+                self.bg_deadline.set(Some(crate::platform::rt::Instant::now() + BG_GRACE));
             }
         } else {
             self.bg_deadline.set(None);
@@ -129,14 +133,14 @@ impl Inner {
     /// In the background, keeps the socket open at least `window` from now.
     fn extend_background(&self, window: Duration) {
         if let Some(d) = self.bg_deadline.get() {
-            self.bg_deadline.set(Some(d.max(tokio::time::Instant::now() + window)));
+            self.bg_deadline.set(Some(d.max(crate::platform::rt::Instant::now() + window)));
             self.bg_changed.notify_one();
         }
     }
 
     /// True while in the background past the deadline: the socket must stay closed.
     fn suspended(&self) -> bool {
-        self.bg_deadline.get().is_some_and(|d| tokio::time::Instant::now() >= d)
+        self.bg_deadline.get().is_some_and(|d| crate::platform::rt::Instant::now() >= d)
     }
 
     /// Sends a JSON frame on the socket if connected. Returns false when offline.
@@ -162,7 +166,7 @@ impl Inner {
                 continue;
             }
             self.set_conn_state(ConnState::Connecting);
-            let started = std::time::Instant::now();
+            let started = crate::platform::rt::Instant::now();
             match self.clone().run_socket().await {
                 Ok(SocketEnd::Closed) => {}
                 Ok(SocketEnd::Suspended) => continue,
@@ -183,7 +187,7 @@ impl Inner {
                 backoff = Duration::from_secs(1);
             }
             tokio::select! {
-                _ = tokio::time::sleep(backoff) => {
+                _ = crate::platform::rt::sleep(backoff) => {
                     backoff = (backoff * 2).min(Duration::from_secs(60));
                 }
                 // A push arrived: messages wait on the server, try right away.
@@ -206,26 +210,47 @@ impl Inner {
             url.push_str(if url.contains('?') { "&os=" } else { "?os=" });
             url.push_str(os);
         }
-        let mut req = url
-            .into_client_request()
-            .map_err(|e| CoreError::network(e.to_string()))?;
-        let token = s.api.token().unwrap_or_default().to_string();
-        req.headers_mut().insert(
-            "Authorization",
-            format!("Bearer {token}").parse().map_err(|_| CoreError::internal("bad token"))?,
-        );
-        let connect = tokio::time::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req));
-        let ws = match connect.await {
-            Ok(Ok((ws, _))) => ws,
-            Ok(Err(tungstenite::Error::Http(resp))) if resp.status() == 401 => return Ok(SocketEnd::Unauthorized),
-            Ok(Err(e)) => return Err(CoreError::network(e.to_string())),
-            Err(_) => return Err(CoreError::network("websocket connect timed out")),
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mut sink, mut stream) = {
+            let mut req = url
+                .into_client_request()
+                .map_err(|e| CoreError::network(e.to_string()))?;
+            let token = s.api.token().unwrap_or_default().to_string();
+            req.headers_mut().insert(
+                "Authorization",
+                format!("Bearer {token}").parse().map_err(|_| CoreError::internal("bad token"))?,
+            );
+            let connect = crate::platform::rt::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req));
+            let ws = match connect.await {
+                Ok(Ok((ws, _))) => ws,
+                Ok(Err(tungstenite::Error::Http(resp))) if resp.status() == 401 => return Ok(SocketEnd::Unauthorized),
+                Ok(Err(e)) => return Err(CoreError::network(e.to_string())),
+                Err(_) => return Err(CoreError::network("websocket connect timed out")),
+            };
+            ws.split()
         };
-        let (mut sink, mut stream) = ws.split();
+        // A browser cannot set headers on a WebSocket: the token goes in the query (accepted
+        // on /v1/ws only), and a failure says nothing about why (platform/web/ws.rs).
+        #[cfg(target_arch = "wasm32")]
+        let (mut sink, mut stream) = {
+            let token: String = url::form_urlencoded::byte_serialize(s.api.token().unwrap_or_default().as_bytes()).collect();
+            let url = format!("{url}{}token={token}", if url.contains('?') { "&" } else { "?" });
+            match crate::platform::web::ws::connect(&url, WS_CONNECT_TIMEOUT).await {
+                Ok(halves) => halves,
+                Err(e) => {
+                    if let Err(e) = s.api.get::<serde_json::Value>("/v1/account").await {
+                        if e.code == ErrorCode::Unauthorized {
+                            return Ok(SocketEnd::Unauthorized);
+                        }
+                    }
+                    return Err(CoreError::network(e));
+                }
+            }
+        };
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         *self.ws_out.borrow_mut() = Some(tx.clone());
 
-        let writer = tokio::task::spawn_local(async move {
+        let writer = crate::platform::rt::spawn_local(async move {
             while let Some(frame) = rx.recv().await {
                 if sink.send(WsMessage::Text(frame.into())).await.is_err() {
                     break;
@@ -235,9 +260,9 @@ impl Inner {
         });
         let pinger = {
             let tx = tx.clone();
-            tokio::task::spawn_local(async move {
+            crate::platform::rt::spawn_local(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_secs(25)).await;
+                    crate::platform::rt::sleep(Duration::from_secs(25)).await;
                     if tx.send(json!({ "type": "ping" }).to_string()).is_err() {
                         break;
                     }
@@ -248,15 +273,15 @@ impl Inner {
 
         let mut end = SocketEnd::Closed;
         // Set while checking that the socket still lives after a push (see push_wake).
-        let mut probe: Option<tokio::time::Instant> = None;
+        let mut probe: Option<crate::platform::rt::Instant> = None;
         loop {
             // A server that stops talking (no pong for 60 s) is treated as dead.
-            let limit = probe.map_or(Duration::from_secs(60), |d| d.saturating_duration_since(tokio::time::Instant::now()));
+            let limit = probe.map_or(Duration::from_secs(60), |d| d.saturating_duration_since(crate::platform::rt::Instant::now()));
             let bg_close = self.bg_deadline.get();
             let next = tokio::select! {
-                n = tokio::time::timeout(limit, stream.next()) => n,
+                n = crate::platform::rt::timeout(limit, stream.next()) => n,
                 // Background deadline reached (it may move: pushes and messages extend it).
-                _ = async { tokio::time::sleep_until(bg_close.unwrap()).await }, if bg_close.is_some() => {
+                _ = async { crate::platform::rt::sleep_until(bg_close.unwrap()).await }, if bg_close.is_some() => {
                     if self.suspended() {
                         end = SocketEnd::Suspended;
                         break;
@@ -268,7 +293,7 @@ impl Inner {
                     // The server pushed because it could not reach this socket: a phone that
                     // slept may hold a dead connection. Without an answer within 5 s, reconnect.
                     if probe.is_none() && tx.send(json!({ "type": "ping" }).to_string()).is_ok() {
-                        probe = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                        probe = Some(crate::platform::rt::Instant::now() + Duration::from_secs(5));
                     }
                     continue;
                 }
@@ -328,7 +353,7 @@ impl Inner {
                     // Bots started or stopped on our other devices meanwhile.
                     self.spawn_bot_chats_sync();
                     let me = self.clone();
-                    tokio::task::spawn_local(async move {
+                    crate::platform::rt::spawn_local(async move {
                         if let Err(e) = me.refresh_keys().await {
                             log::warn!("key refresh: {e}");
                         }
@@ -352,13 +377,13 @@ impl Inner {
                     ServerEvent::LoginRequest => self.spawn_login_requests_refresh(),
                     ServerEvent::KeysLow => {
                         let me = self.clone();
-                        tokio::task::spawn_local(async move {
+                        crate::platform::rt::spawn_local(async move {
                             let _ = me.refresh_keys().await;
                         });
                     }
                     ServerEvent::GroupUpdated { group_id, revision } => {
                         let me = self.clone();
-                        tokio::task::spawn_local(async move {
+                        crate::platform::rt::spawn_local(async move {
                             if let Err(e) = me.sync_group(&group_id, Some(revision)).await {
                                 log::warn!("group sync {group_id}: {e}");
                             }
@@ -430,7 +455,7 @@ impl Inner {
 
     pub(super) async fn maintenance_loop(self: Rc<Self>) {
         loop {
-            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+            crate::platform::rt::sleep(Duration::from_secs(6 * 3600)).await;
             if let Err(e) = self.refresh_keys().await {
                 log::warn!("key refresh: {e}");
             }

@@ -73,7 +73,7 @@ impl Inner {
             if !req.media.is_empty() {
                 return Err(CoreError::invalid("media needs an archive"));
             }
-            tokio::fs::write(&dest, req.text.as_bytes()).await?;
+            crate::platform::afs::write(&dest, req.text.as_bytes()).await?;
             return Ok(ExportResult { media_exported: 0, media_skipped: 0 });
         }
         let text_name = req.text_name.as_deref().unwrap_or(DEFAULT_TEXT_NAME);
@@ -90,7 +90,7 @@ impl Inner {
         let result = self.write_archive(&dest, text_name, &req).await;
         if result.is_err() {
             // Half an archive is of no use to anyone.
-            let _ = tokio::fs::remove_file(&dest).await;
+            let _ = crate::platform::afs::remove_file(&dest).await;
         }
         result
     }
@@ -113,7 +113,7 @@ impl Inner {
             zip = add_entry(zip, format!("{MEDIA_DIR}/{}", m.name), plain, sent_at).await?;
             exported += 1;
         }
-        tokio::task::spawn_blocking(move || zip.finish()).await.ctx("export task")??;
+        crate::platform::rt::spawn_blocking(move || zip.finish()).await.ctx("export task")??;
         Ok(ExportResult { media_exported: exported, media_skipped: skipped })
     }
 
@@ -138,7 +138,7 @@ impl Inner {
 }
 
 async fn add_entry(mut zip: ZipWriter, name: String, data: Vec<u8>, time_ms: i64) -> Result<ZipWriter> {
-    tokio::task::spawn_blocking(move || {
+    crate::platform::rt::spawn_blocking(move || {
         zip.add(&name, &data, time_ms)?;
         Ok(zip)
     })
@@ -161,7 +161,7 @@ struct ZipEntry {
 }
 
 struct ZipWriter {
-    file: std::io::BufWriter<std::fs::File>,
+    file: std::io::BufWriter<crate::platform::fs::File>,
     entries: Vec<ZipEntry>,
     offset: u64,
 }
@@ -176,7 +176,7 @@ fn too_large() -> CoreError {
 
 impl ZipWriter {
     fn create(dest: &Path) -> Result<Self> {
-        Ok(Self { file: std::io::BufWriter::new(std::fs::File::create(dest)?), entries: Vec::new(), offset: 0 })
+        Ok(Self { file: std::io::BufWriter::new(crate::platform::fs::File::create(dest)?), entries: Vec::new(), offset: 0 })
     }
 
     fn add(&mut self, name: &str, data: &[u8], time_ms: i64) -> Result<()> {
@@ -342,7 +342,7 @@ mod tests {
         zip.add("media/0001-poză.jpg", &photo, 1_795_874_638_000).unwrap();
         zip.add("media/0002-empty.bin", &[], 1_795_874_638_000).unwrap();
         zip.finish().unwrap();
-        let files = read_zip(&std::fs::read(&path).unwrap());
+        let files = read_zip(&crate::platform::fs::read(&path).unwrap());
         assert_eq!(files.len(), 3);
         assert_eq!(files[0].0, "Conversație.txt");
         assert_eq!(String::from_utf8(files[0].1.clone()).unwrap(), "[2026-11-28 14:03] Ana: salut 👋\n");

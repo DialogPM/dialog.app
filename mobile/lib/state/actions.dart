@@ -11,6 +11,7 @@ import '../l10n/i18n.dart';
 import '../widgets/toast.dart';
 import 'call_settings.dart';
 import 'default_timer.dart';
+import 'hidden_close.dart';
 import 'media_retention.dart';
 import 'dnd.dart';
 import 'notices.dart';
@@ -92,6 +93,7 @@ Future<void> loadSession() async {
   unawaited(loadDnd());
   unawaited(loadCallSettings());
   unawaited(loadDefaultTimer());
+  unawaited(loadHiddenClose());
   unawaited(loadNotices());
   startMediaChecks();
   onSessionStarted?.call();
@@ -138,16 +140,27 @@ void unlockApp() => store.set((d) => d.copyWith(locked: false));
 DateTime? _hiddenAt;
 
 /// Called by the lifecycle observer.
-void onAppHidden() => _hiddenAt ??= DateTime.now();
+void onAppHidden() {
+  _hiddenAt ??= DateTime.now();
+  hiddenCloseOnHidden();
+}
 
 void onAppVisible() {
   final at = _hiddenAt;
   _hiddenAt = null;
   final id = appData.appState?.account?.accountId;
+  // An open hidden account whose time in the background is up goes back to the start screen.
+  final closing = hiddenCloseOnVisible();
   // Default (0): the app lock only asks at app start (cold start), never while the app runs.
   final relockMinutes = prefs.relockAfterMinutes;
-  if (at != null && relockMinutes > 0 && isLockEnabled(id) && DateTime.now().difference(at) > Duration(minutes: relockMinutes)) {
-    store.set((d) => d.copyWith(locked: true));
+  if (!closing && at != null && relockMinutes > 0 && isLockEnabled(id) && DateTime.now().difference(at) > Duration(minutes: relockMinutes)) {
+    final h = hiddenClose.value;
+    // "When the app lock comes on": a hidden account closes instead of being locked.
+    if (closesOnLock(h.hidden, h.policy)) {
+      unawaited(closeHiddenNow());
+    } else {
+      store.set((d) => d.copyWith(locked: true));
+    }
   }
   markActiveRead();
   unawaited(checkRemoteWipe());

@@ -20,7 +20,7 @@ import java.util.UUID
  *
  * Scheduling: a one-shot inexact AlarmManager alarm (setAndAllowWhileIdle, ELAPSED_REALTIME_WAKEUP)
  * delivers [ClipboardClearReceiver] (manifest-registered, exported=false). While the activity is
- * alive, MainActivity also posts an in-process Runnable for punctual clearing; both call [clearIfOurs],
+ * alive, DialogActivity also posts an in-process Runnable for punctual clearing; both call [clearIfOurs],
  * which is idempotent (the pending token is consumed by the first run).
  *
  * "Is the clip still ours?" — no plaintext is stored anywhere:
@@ -75,7 +75,7 @@ object SensitiveClipboard {
             // Same request code: a newer copy replaces the previous pending alarm.
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pendingIntent(app, token, hash))
         } catch (_: Exception) {
-            // The in-process Runnable in MainActivity still covers the foreground case.
+            // The in-process Runnable in DialogActivity still covers the foreground case.
         }
         return Pair(token, hash)
     }

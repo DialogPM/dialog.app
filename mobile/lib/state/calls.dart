@@ -43,6 +43,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../app/globals.dart';
 import '../core/backend.dart';
 import '../core/models.dart';
+import '../features/calls/call_rating_sheet.dart' show callEndedForRating;
 import '../l10n/i18n.dart';
 import '../services/call_sounds.dart';
 import '../services/callkit.dart';
@@ -53,6 +54,7 @@ import '../widgets/toast.dart';
 import 'call_audio.dart';
 import 'call_camera.dart';
 import 'call_checks.dart';
+import 'call_rating.dart';
 import 'call_settings.dart';
 import 'group_calls.dart'
     show GroupCallPhase, groupCallState, groupCallsOngoing, joinGroupCall, leaveGroupCall, refreshGroupCall, startGroupCall;
@@ -616,6 +618,12 @@ Future<void> _endCall(String status, {required bool notifyPeer, String? reason, 
   final duration = call.connectedAt != null ? now - call.connectedAt! : 0;
   final finalStatus = call.connectedAt != null ? 'answered' : status;
   _cleanup(local: notifyPeer && status != 'failed', failed: status == 'failed', moved: moved);
+  // Every connected call ends here, whichever side hung up: now and then ask how it went. Not
+  // when it continues as a group call (the conversation is not over).
+  if (!moved && callCanBeRated(connected: call.connectedAt != null, durationMs: duration)) {
+    // Video if a camera was on at the end, also when it was turned on during a voice call.
+    callEndedForRating(video: call.video || call.cameraOn || call.remoteCameraOn);
+  }
   try {
     await backend.recordCall(
       conversationId: call.conversationId,
@@ -1385,6 +1393,11 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
         showToast(tr('call.callsDisabledBy', args: {'name': current.peerName}));
         await _endCall('unavailable', notifyPeer: false);
         return;
+      }
+      if (current.outgoing && reason == 'need_permission') {
+        // The peer has not accepted our conversation and our first calls are used up: the
+        // call did not ring there. Say why, or it looks like nobody answered.
+        showToast(tr('call.needPermissionBy', args: {'name': current.peerName}));
       }
       final status = current.outgoing
           ? (reason == 'declined' ? 'declined' : 'missed')

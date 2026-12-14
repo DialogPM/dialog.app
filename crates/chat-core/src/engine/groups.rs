@@ -50,6 +50,8 @@ pub(super) struct GroupRow {
     join_requests: i64,
     /// The group is a scheduled conference (engine/conferences.rs).
     pub(super) conference: Option<crate::content::ConferenceMeta>,
+    /// The name under which the group is public (engine/invites.rs), if any.
+    pub(super) public_name: Option<String>,
 }
 
 impl GroupRow {
@@ -81,7 +83,7 @@ impl Inner {
             .query_row(
                 "SELECT group_key, revision, name, description, avatar_path, avatar_id, only_admins_send, only_admins_edit,
                         members_json, left_group, created_by, created_at, disappearing_seconds, hide_members, member_names,
-                        invite_secret, invite_on, invite_approval, join_requests, conference_json
+                        invite_secret, invite_on, invite_approval, join_requests, conference_json, public_name
                  FROM groups WHERE group_id = ?1",
                 [group_id],
                 |r| {
@@ -107,6 +109,7 @@ impl Inner {
                         invite_approval: r.get(17)?,
                         join_requests: r.get(18)?,
                         conference: r.get::<_, Option<String>>(19)?.and_then(|j| serde_json::from_str(&j).ok()),
+                        public_name: r.get(20)?,
                     })
                 },
             )
@@ -266,7 +269,7 @@ impl Inner {
             db.conn.execute(
                 "UPDATE groups SET revision = ?2, members_json = ?3, only_admins_send = ?4, only_admins_edit = ?5,
                     left_group = ?6, created_by = ?7, created_at = ?8, disappearing_seconds = ?9, hide_members = ?10,
-                    member_names = ?11, invite_on = ?12, invite_approval = ?13, join_requests = ?14 WHERE group_id = ?1",
+                    member_names = ?11, invite_on = ?12, invite_approval = ?13, join_requests = ?14, public_name = ?15 WHERE group_id = ?1",
                 params![
                     group_id,
                     dto.revision,
@@ -282,6 +285,7 @@ impl Inner {
                     dto.invite.is_some(),
                     dto.invite.as_ref().is_some_and(|i| i.approval),
                     dto.join_requests,
+                    dto.public_name,
                 ],
             )?;
         }
@@ -711,6 +715,44 @@ impl Inner {
         self.get_conversation(&conv)
     }
 
+    /// A new group with the members and rules of an existing one ("clone"): we are its only
+    /// admin, the members are the ones this device's attested list confirms (anyone the server
+    /// alone lists is left out), and it is a group of the same kind (private or not). The
+    /// history, the invite link and the avatar are not copied.
+    pub async fn clone_group(&self, conv_id: &str, name: Option<String>) -> Result<Conversation> {
+        let gid = self.require_group_conv(conv_id)?;
+        let g = self.group_row(&gid)?.ok_or_else(|| CoreError::not_found("group"))?;
+        if g.left {
+            return Err(CoreError::new(ErrorCode::Forbidden, "you are no longer a member of this group"));
+        }
+        if g.conference.is_some() {
+            return Err(CoreError::invalid("a conference cannot be copied"));
+        }
+        let me = self.me()?;
+        let admin = self.my_group_role(&gid)?.as_deref() == Some("admin");
+        if g.hide_members && !admin {
+            // The copy would show the members to each other.
+            return Err(CoreError::new(ErrorCode::Forbidden, "only admins can copy a group whose member list is hidden"));
+        }
+        let members: Vec<String> = g
+            .members
+            .iter()
+            .map(|m| m.account_id.clone())
+            .filter(|a| *a != me && self.is_attested_member(&gid, a) && !self.is_blocked(a))
+            .collect();
+        let settings = GroupSettingsPatch {
+            only_admins_send: Some(g.only_admins_send),
+            only_admins_edit: Some(g.only_admins_edit),
+            disappearing_seconds: Some(g.disappearing_seconds),
+            hide_members: Some(g.hide_members),
+            member_names: Some(g.member_names.clone()),
+        };
+        let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(g.name.clone());
+        let req = CreateGroupRequest { name, description: Some(g.description.clone()), member_account_ids: members, avatar_path: None, settings: Some(settings) };
+        let version = if self.is_group_v2(&gid) { 2 } else { 1 };
+        self.create_group_with(req, Some(version)).await
+    }
+
     pub(super) fn require_group_conv(&self, conv_id: &str) -> Result<String> {
         self.conversation_row(conv_id)?.group_id.ok_or_else(|| CoreError::invalid("not a group"))
     }
@@ -1025,8 +1067,10 @@ impl Inner {
             },
             created_by: g.created_by,
             created_at: g.created_at,
+            public_link: g.public_name.as_deref().and_then(|n| self.public_group_link(n)),
+            public_name: g.public_name.clone(),
             invite_link: if is_admin && g.invite_on {
-                g.invite_secret.as_deref().map(super::invites::invite_link)
+                g.invite_secret.as_deref().map(|s| self.invite_link_of(s))
             } else {
                 None
             },

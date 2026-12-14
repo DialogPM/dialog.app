@@ -39,7 +39,7 @@ class CallService : Service() {
         private const val ACTION_START = "pm.dialog.chat.call.START"
         internal const val ACTION_HANGUP = "pm.dialog.chat.call.HANGUP"
 
-        /** Set by MainActivity: the user tapped "Hang up" on the notification. */
+        /** Set by DialogActivity: the user tapped "Hang up" on the notification. */
         @Volatile
         var onHangUp: (() -> Unit)? = null
 
@@ -201,7 +201,7 @@ private fun buildNotification(context: Context, intent: Intent, alert: Boolean):
     val channelName = intent.getStringExtra("channelName") ?: "Calls"
     val immutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
 
-    val open = Intent(context, MainActivity::class.java).apply {
+    val open = Intent(context, DialogActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
     }
     val openPending = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or immutable)

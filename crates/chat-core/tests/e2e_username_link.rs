@@ -117,7 +117,7 @@ async fn discriminators_and_username_links() {
     assert_eq!(found.account_id, ana_acc.account_id);
     assert_eq!(found.username.as_deref(), Some(full.as_str()));
     let l = link.link.clone();
-    let c = bob.core.run(move |i| async move { i.add_contact_from_link(&l).await }).await.unwrap();
+    let c = bob.core.run(move |i| async move { i.add_contact_from_link(&l, chat_core::engine::trust::LinkSource::Other).await }).await.unwrap();
     assert_eq!(c.account_id, ana_acc.account_id);
 
     // A tampered key does not decrypt.

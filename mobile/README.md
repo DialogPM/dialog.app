@@ -54,8 +54,9 @@ which allows clear-text HTTP only to `localhost`, `127.0.0.1` and `10.0.2.2` (th
 for a development server. The Rust core does its own networking, so a custom `http://` server
 (self-hosted on a LAN) still connects; the welcome screen shows a warning when one is selected.
 
-Map tiles default to the public OpenStreetMap servers; production builds should use their own tile
-server: `--dart-define=CHATAPP_TILE_URL=https://tiles.example.org/{z}/{x}/{y}.png`.
+Map tiles come through the account's own server (the core's `map_tile`, docs/API.md "Map tiles");
+the app never contacts a tile server itself. Which tile server the server uses is a server setting
+(`CHATAPP_TILES_UPSTREAM`).
 
 ### Android release signing
 

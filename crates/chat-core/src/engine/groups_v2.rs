@@ -363,6 +363,7 @@ impl Inner {
             group_id: group_id.to_string(),
             revision: state.revision,
             metadata: String::new(),
+            public_name: None,
             avatar_id: state.attributes.as_ref().and_then(|a| a.avatar.as_ref().map(|a| a.cdn_id.clone())),
             created_by: state.settings.created_by.clone(),
             created_at: state.settings.created_at,

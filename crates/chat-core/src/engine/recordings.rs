@@ -126,7 +126,7 @@ impl Inner {
         if self.temporary_mode() {
             return Err(CoreError::new(ErrorCode::Forbidden, "nothing is kept in temporary mode"));
         }
-        std::fs::create_dir_all(self.recordings_dir())?;
+        crate::platform::fs::create_dir_all(self.recordings_dir())?;
         let (ext, mime) = container(&req.mime, req.video);
         let id = new_id();
         let title = self.group_row(&gid)?.map(|g| g.name).unwrap_or_default();
@@ -278,12 +278,12 @@ impl Inner {
             }
         }
         let known: std::collections::HashSet<String> = self.load_recordings()?.into_iter().map(|r| r.id).collect();
-        if let Ok(entries) = std::fs::read_dir(self.recordings_dir()) {
+        if let Ok(entries) = crate::platform::fs::read_dir(self.recordings_dir()) {
             for e in entries.flatten() {
                 let p = e.path();
                 let id = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
                 let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= super::media::SWEEP_MIN_AGE);
-                if p.is_file() && old && !known.contains(&id) {
+                if crate::platform::fs::is_file(&p) && old && !known.contains(&id) {
                     super::view_once::secure_remove(&p);
                 }
             }

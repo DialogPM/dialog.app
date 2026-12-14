@@ -188,6 +188,9 @@ class Contact {
   final String? foundAlias;
   final String? foundAliasName;
 
+  /// How their key came to be trusted (core engine/trust.rs); null: only the server's word.
+  final TrustOrigin? trustOrigin;
+
   const Contact({
     required this.accountId,
     required this.number,
@@ -204,6 +207,7 @@ class Contact {
     this.viaAliasName,
     this.foundAlias,
     this.foundAliasName,
+    this.trustOrigin,
   });
 
   factory Contact.fromJson(Json j) => Contact(
@@ -222,6 +226,26 @@ class Contact {
         viaAliasName: _alias(j['via_alias']) == null ? null : _alias(j['via_alias_name']),
         foundAlias: _alias(j['found_alias']),
         foundAliasName: _alias(j['found_alias']) == null ? null : _alias(j['found_alias_name']),
+        trustOrigin: j['trust_origin'] is Map ? TrustOrigin.fromJson((j['trust_origin'] as Map).cast<String, dynamic>()) : null,
+      );
+}
+
+/// How a contact's key came to be trusted. [kind]: "scanned" (their code read with the camera,
+/// key matched: verified), "compared" (safety numbers compared: verified), "introduced" (added
+/// from a contact card [byName] sent, key matched: not verified).
+class TrustOrigin {
+  final String kind;
+  final String? byAccountId;
+  final String? byName;
+  final int at;
+
+  const TrustOrigin({required this.kind, this.byAccountId, this.byName, this.at = 0});
+
+  factory TrustOrigin.fromJson(Json j) => TrustOrigin(
+        kind: _str(j['kind']) ?? '',
+        byAccountId: _str(j['by_account_id']),
+        byName: _str(j['by_name']),
+        at: _intOrNull(j['at']) ?? 0,
       );
 }
 
@@ -254,6 +278,9 @@ class MessagePreview {
   /// [text] is then the question alone.
   final String? prompt;
 
+  /// A poll (features/polls): [text] is then its question alone.
+  final bool poll;
+
   const MessagePreview({
     required this.id,
     required this.kind,
@@ -267,6 +294,7 @@ class MessagePreview {
     this.viewOnce = false,
     this.mediaExpired = false,
     this.prompt,
+    this.poll = false,
   });
 
   factory MessagePreview.fromJson(Json j) => MessagePreview(
@@ -282,6 +310,7 @@ class MessagePreview {
         viewOnce: _bool(j['view_once']),
         mediaExpired: _bool(j['media_expired']),
         prompt: _str(j['prompt']),
+        poll: _bool(j['poll']),
       );
 }
 
@@ -309,6 +338,11 @@ class Conversation {
   final bool archived;
   final bool pinned;
   final int disappearingSeconds;
+
+  /// Screenshot notices (a chat setting, crates/chat-core/src/engine/screen_capture.rs): a
+  /// screenshot of disappearing messages here is announced in the chat where the device can
+  /// tell. View-once messages are announced whatever this says.
+  final bool screenshotNotices;
   final bool blocked;
   final String? draft;
   final int updatedAt;
@@ -374,6 +408,7 @@ class Conversation {
     required this.archived,
     required this.pinned,
     required this.disappearingSeconds,
+    this.screenshotNotices = true,
     required this.blocked,
     this.draft,
     required this.updatedAt,
@@ -435,6 +470,7 @@ class Conversation {
         archived: _bool(j['archived']),
         pinned: _bool(j['pinned']),
         disappearingSeconds: _int(j['disappearing_seconds']),
+        screenshotNotices: j['screenshot_notices'] != false,
         blocked: _bool(j['blocked']),
         draft: _str(j['draft']),
         updatedAt: _int(j['updated_at']),
@@ -582,10 +618,13 @@ class SharedContact {
   final String number;
   final String name;
 
-  const SharedContact({required this.accountId, required this.number, required this.name});
+  /// Fingerprint of the key the sender has for this person; null from older senders.
+  final String? keyFp;
 
-  factory SharedContact.fromJson(Json j) =>
-      SharedContact(accountId: _str(j['account_id']) ?? '', number: _str(j['number']) ?? '', name: _str(j['name']) ?? '');
+  const SharedContact({required this.accountId, required this.number, required this.name, this.keyFp});
+
+  factory SharedContact.fromJson(Json j) => SharedContact(
+      accountId: _str(j['account_id']) ?? '', number: _str(j['number']) ?? '', name: _str(j['name']) ?? '', keyFp: _str(j['key_fp']));
 }
 
 class Location {
@@ -694,9 +733,13 @@ class Message {
   /// Starred (this device only, for a week).
   final bool starred;
 
-  /// View-once media: "unopened" | "opened" | "expired"; null for ordinary messages.
-  /// Such messages never carry a local path or thumbnail (see [Backend.openViewOnce]).
+  /// View-once message: "unopened" | "opened" | "expired"; null for ordinary messages.
+  /// View-once media never carries a local path or thumbnail (see [Backend.openViewOnce]); a
+  /// view-once text (no attachments) never carries [text] (see [Backend.openViewOnceText]).
   final String? viewOnce;
+
+  /// View-once only: once opened it is visible for at most this many seconds; null: until closed.
+  final int? visibleFor;
 
   /// A bot's message: the rows of buttons under it (empty for everything else).
   final List<List<BotButton>> buttons;
@@ -715,6 +758,17 @@ class Message {
   /// The session it belongs to (features/sessions); null: none (with sessions on, such
   /// messages belong to the "Earlier conversation" session).
   final String? sessionId;
+
+  /// A poll (features/polls): shown as a card with its options and votes; [text] holds the
+  /// question and options as plain text. Null for everything else.
+  final Poll? poll;
+
+  /// Deleted for everyone by a group admin, not by its author: the admin's name ("You" for us).
+  final String? deletedBy;
+
+  /// A live location (features/conversation/live_location.dart): [location] is its latest
+  /// position, null once it ended without the sender leaving the last one. Null otherwise.
+  final LiveLocationView? liveLocation;
 
   bool get isAssistantReply => assistant == 'reply';
   bool get isAssistantNotice => assistant == 'notice';
@@ -748,11 +802,15 @@ class Message {
     this.pinnedUntil,
     this.starred = false,
     this.viewOnce,
+    this.visibleFor,
     this.buttons = const [],
     this.assistant,
     this.wantsHuman = false,
     this.prompt,
     this.sessionId,
+    this.poll,
+    this.deletedBy,
+    this.liveLocation,
   });
 
   factory Message.fromJson(Json j) => Message(
@@ -782,12 +840,149 @@ class Message {
         pinnedUntil: _intOrNull(j['pinned_until']),
         starred: _bool(j['starred']),
         viewOnce: _str(j['view_once']),
+        visibleFor: _intOrNull(j['visible_for']),
         buttons: _botButtons(j['buttons']),
         assistant: switch (_str(j['assistant'])) { final a? when a == 'reply' || a == 'notice' => a, _ => null },
         wantsHuman: _bool(j['wants_human']),
         prompt: Prompt.fromJson(_map(j['prompt'])),
         sessionId: switch (_str(j['session_id'])) { final s? when s.isNotEmpty => s, _ => null },
+        poll: Poll.fromJson(_map(j['poll'])),
+        deletedBy: _str(j['deleted_by']),
+        liveLocation: LiveLocationView.fromJson(_map(j['live_location'])),
       );
+}
+
+/// A live location as shown (crates/chat-core/src/engine/live_location.rs).
+class LiveLocationView {
+  /// When it ends by itself (ms).
+  final int until;
+
+  /// When the position shown was taken (the sender's clock, ms).
+  final int updatedAt;
+
+  /// Accuracy of that position in metres, when known.
+  final double? accuracy;
+  final bool active;
+
+  /// When it ended (stopped or expired); null while active.
+  final int? endedAt;
+
+  /// Ended with the last position left in the chat.
+  final bool kept;
+
+  /// Ours, and this device sends its positions.
+  final bool thisDevice;
+
+  const LiveLocationView({required this.until, required this.updatedAt, this.accuracy, required this.active, this.endedAt, this.kept = false, this.thisDevice = false});
+
+  /// Still running now (its end may have passed since the core said so).
+  bool get running => active && until > DateTime.now().millisecondsSinceEpoch;
+
+  static LiveLocationView? fromJson(Json? j) => j == null
+      ? null
+      : LiveLocationView(
+          until: _int(j['until']),
+          updatedAt: _int(j['updated_at']),
+          accuracy: j['accuracy'] is num ? (j['accuracy'] as num).toDouble() : null,
+          active: _bool(j['active']),
+          endedAt: _intOrNull(j['ended_at']),
+          kept: _bool(j['kept']),
+          thisDevice: _bool(j['this_device']),
+        );
+}
+
+/// One of our live locations still running, on any of our devices.
+class ActiveLiveLocation {
+  final String messageId;
+  final String conversationId;
+  final String conversationName;
+  final int until;
+
+  /// Started on this device: it sends the positions. Otherwise another of our devices does,
+  /// and this one can only stop it.
+  final bool thisDevice;
+
+  const ActiveLiveLocation({required this.messageId, required this.conversationId, required this.conversationName, required this.until, required this.thisDevice});
+
+  factory ActiveLiveLocation.fromJson(Json j) => ActiveLiveLocation(
+        messageId: _str(j['message_id']) ?? '',
+        conversationId: _str(j['conversation_id']) ?? '',
+        conversationName: _str(j['conversation_name']) ?? '',
+        until: _int(j['until']),
+        thisDevice: _bool(j['this_device']),
+      );
+}
+
+/// Map tiles through our own server (docs/API.md "Map tiles").
+class MapInfo {
+  /// Without tiles the app shows no map, only the coordinates.
+  final bool available;
+  final int maxZoom;
+  final String attribution;
+
+  const MapInfo({required this.available, required this.maxZoom, required this.attribution});
+
+  factory MapInfo.fromJson(Json j) =>
+      MapInfo(available: _bool(j['available']), maxZoom: _int(j['max_zoom']), attribution: _str(j['attribution']) ?? '');
+}
+
+class PollVoter {
+  final String accountId;
+  final String name;
+
+  const PollVoter({required this.accountId, required this.name});
+}
+
+class PollOption {
+  final String id;
+  final String label;
+  final int votes;
+
+  /// Who chose it (votes are visible to everyone in the chat).
+  final List<PollVoter> voters;
+
+  const PollOption({required this.id, required this.label, this.votes = 0, this.voters = const []});
+}
+
+/// A poll (crates/chat-core/src/engine/polls.rs): one current vote per person, changed or
+/// withdrawn while it is open; only its author closes it.
+class Poll {
+  final String question;
+  final bool multi;
+  final List<PollOption> options;
+  final bool closed;
+
+  /// People with a current vote.
+  final int voters;
+
+  /// Ids of the options we chose (empty: we have not voted).
+  final List<String> myChoice;
+
+  /// We wrote it (only the author closes it).
+  final bool mine;
+
+  const Poll({required this.question, this.multi = false, this.options = const [], this.closed = false, this.voters = 0, this.myChoice = const [], this.mine = false});
+
+  static Poll? fromJson(Json? j) {
+    if (j == null) return null;
+    final question = _str(j['question']) ?? '';
+    final options = _list(j['options'], (o) => PollOption(
+          id: _str(o['id']) ?? '',
+          label: _str(o['label']) ?? '',
+          votes: _int(o['votes']),
+          voters: _list(o['voters'], (v) => PollVoter(accountId: _str(v['account_id']) ?? '', name: _str(v['name']) ?? '')),
+        )).where((o) => o.id.isNotEmpty).toList();
+    if (question.isEmpty || options.length < 2) return null;
+    return Poll(
+      question: question,
+      multi: _bool(j['multi']),
+      options: options,
+      closed: _bool(j['closed']),
+      voters: _int(j['voters']),
+      myChoice: _strings(j['my_choice']),
+      mine: _bool(j['mine']),
+    );
+  }
 }
 
 class PromptOption {
@@ -1365,6 +1560,45 @@ class CurrentProfile {
   factory CurrentProfile.fromJson(Json j) => CurrentProfile(registered: _bool(j['registered']), visible: j['visible'] != false);
 }
 
+/// The device's guard as the settings show it (chat-core guard.rs): never whether an emergency
+/// password is set.
+class GuardSettings {
+  /// Delete after this many wrong passwords in a row; 0 = off.
+  final int maxAttempts;
+
+  /// "hidden" | "all"
+  final String wipe;
+  final List<int> options;
+  const GuardSettings({required this.maxAttempts, required this.wipe, required this.options});
+
+  factory GuardSettings.fromJson(Json j) => GuardSettings(
+        maxAttempts: (j['max_attempts'] as num?)?.toInt() ?? 0,
+        wipe: j['wipe'] == 'all' ? 'all' : 'hidden',
+        options: (j['options'] as List? ?? const [0]).whereType<num>().map((n) => n.toInt()).toList(),
+      );
+}
+
+/// Answer of the app lock (`app_lock_unlock`). [closed]: the open (hidden) account was deleted,
+/// the app is back on the start screen.
+class AppUnlock {
+  final bool unlocked;
+  final bool closed;
+  const AppUnlock({required this.unlocked, required this.closed});
+
+  factory AppUnlock.fromJson(Json j) => AppUnlock(unlocked: j['unlocked'] == true, closed: j['closed'] == true);
+}
+
+/// When an open hidden account closes by itself (chat-core engine/sensitive.rs):
+/// "bg0" | "bg60" | "bg300" | "lock" | "manual".
+class HiddenClose {
+  final String policy;
+  final List<String> options;
+  const HiddenClose({required this.policy, required this.options});
+
+  factory HiddenClose.fromJson(Json j) =>
+      HiddenClose(policy: '${j['policy'] ?? 'bg60'}', options: (j['options'] as List? ?? const []).map((e) => '$e').toList());
+}
+
 class PrivacySettings {
   /// "everyone" | "nobody" (server-enforced)
   final String lastSeen;
@@ -1601,10 +1835,25 @@ class ContactImportResult {
   final int withPhone;
   final int matched;
 
-  const ContactImportResult({required this.total, required this.withPhone, required this.matched});
+  /// Phone numbers not checked (past the most one import checks, or the server's daily limit).
+  final int unchecked;
 
-  factory ContactImportResult.fromJson(Json j) =>
-      ContactImportResult(total: _int(j['total']), withPhone: _int(j['with_phone']), matched: _int(j['matched']));
+  const ContactImportResult({required this.total, required this.withPhone, required this.matched, this.unchecked = 0});
+
+  factory ContactImportResult.fromJson(Json j) => ContactImportResult(
+      total: _int(j['total']), withPhone: _int(j['with_phone']), matched: _int(j['matched']), unchecked: _int(j['unchecked']));
+}
+
+/// An opened view-once text ([Backend.openViewOnceText]).
+class ViewOnceText {
+  final String text;
+
+  /// Seconds it stays visible (the viewer counts down); null: until it is closed.
+  final int? visibleFor;
+
+  const ViewOnceText({required this.text, this.visibleFor});
+
+  factory ViewOnceText.fromJson(Json j) => ViewOnceText(text: _str(j['text']) ?? '', visibleFor: _intOrNull(j['visible_for']));
 }
 
 class Presence {
@@ -1709,12 +1958,16 @@ class ConversationSettingsPatch {
   final bool? pinned;
   final int? disappearingSeconds;
 
+  /// Screenshot notices (direct chats: either side; groups: admins).
+  final bool? screenshotNotices;
+
   const ConversationSettingsPatch({
     this.setMuted = false,
     this.mutedUntil,
     this.archived,
     this.pinned,
     this.disappearingSeconds,
+    this.screenshotNotices,
   });
 
   Json toJson() => {
@@ -1722,6 +1975,7 @@ class ConversationSettingsPatch {
         'archived': ?archived,
         'pinned': ?pinned,
         'disappearing_seconds': ?disappearingSeconds,
+        'screenshot_notices': ?screenshotNotices,
       };
 }
 

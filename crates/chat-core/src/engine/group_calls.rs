@@ -618,7 +618,7 @@ impl Inner {
                     }
                     let reply = group_signal(&gid, &s.call_id, "group_join", data, Some(device));
                     let (inner, to) = (self.clone(), from.to_string());
-                    tokio::task::spawn_local(async move {
+                    crate::platform::rt::spawn_local(async move {
                         if let Err(e) = inner.send_to_account(&to, &reply, false).await {
                             log::warn!("group call presence to {to}: {e}");
                         }
@@ -725,7 +725,7 @@ impl Inner {
     /// Expires rings, silent participants and our own presence; sends our heartbeats.
     pub(super) async fn group_call_loop(self: Rc<Self>) {
         loop {
-            tokio::time::sleep(SWEEP_EVERY).await;
+            crate::platform::rt::sleep(SWEEP_EVERY).await;
             self.sweep_group_calls().await;
         }
     }

@@ -1,8 +1,11 @@
 package pm.dialog.chat
 
+import android.app.Activity
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -13,10 +16,60 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 // FlutterFragmentActivity is required by local_auth (biometric app lock).
-class MainActivity : FlutterFragmentActivity() {
+//
+// The launcher does not open this activity by its own name but through one of the
+// activity-aliases of the manifest (the standard icon, ".MainActivity" — the name this activity
+// had before, so home-screen shortcuts made by older versions keep working — or a disguised
+// icon; mobile/lib/services/app_icon.dart). Exactly one alias is enabled at a time.
+class DialogActivity : FlutterFragmentActivity() {
     companion object {
         /** Id of the incoming-call notification (mobile/lib/services/notifications.dart). */
         const val CALL_NOTIFICATION_ID = 2
+
+        /** Launcher aliases of the manifest, by the names Dart uses (services/app_icon.dart). */
+        val LAUNCHER_ALIASES = linkedMapOf(
+            "default" to "MainActivity",
+            "weather" to "LauncherWeather",
+            "notes" to "LauncherNotes",
+            "calc" to "LauncherCalc",
+        )
+    }
+
+    private fun aliasComponent(alias: String) = ComponentName(packageName, "${DialogActivity::class.java.`package`!!.name}.$alias")
+
+    /** The icon in use: the enabled launcher alias ("default" when none is, which the manifest
+     *  never leaves). */
+    private fun currentLauncherIcon(): String {
+        for ((name, alias) in LAUNCHER_ALIASES) {
+            val state = packageManager.getComponentEnabledSetting(aliasComponent(alias))
+            val enabled = when (state) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> name == "default"
+                else -> false
+            }
+            if (enabled) return name
+        }
+        return "default"
+    }
+
+    /** Enables the alias of [name] first, then disables the others (the app never has no
+     *  launcher entry). DONT_KILL_APP: the process keeps running; the launcher picks the change
+     *  up by itself, usually within seconds. The manifest's own value is used where it already
+     *  says the right thing (DEFAULT), so a fresh install and "default" look the same. */
+    private fun setLauncherIcon(name: String) {
+        require(LAUNCHER_ALIASES.containsKey(name)) { "unknown icon $name" }
+        val flags = PackageManager.DONT_KILL_APP
+        fun set(alias: String, on: Boolean) {
+            val isDefault = alias == LAUNCHER_ALIASES["default"]
+            val state = when {
+                on == isDefault -> PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                on -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                else -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            packageManager.setComponentEnabledSetting(aliasComponent(alias), state, flags)
+        }
+        set(LAUNCHER_ALIASES.getValue(name), true)
+        for ((other, alias) in LAUNCHER_ALIASES) if (other != name) set(alias, false)
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -27,6 +80,14 @@ class MainActivity : FlutterFragmentActivity() {
     private var linksChannel: MethodChannel? = null
     private var launchLink: String? = null
 
+    private var transferFiles: TransferFiles? = null
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (transferFiles?.onActivityResult(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     private fun linkOf(intent: Intent?): String? =
         if (intent?.action == Intent.ACTION_VIEW) intent.dataString else null
 
@@ -34,6 +95,7 @@ class MainActivity : FlutterFragmentActivity() {
         // Screen security is on by default (like Signal): set before the first frame so the
         // recent-apps thumbnail never shows content. Dart turns it off if the user disabled it.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        secureWindow = true
         super.onCreate(savedInstanceState)
         showOverLockScreenForCall(intent)
         // Not when Android recreates the activity: the link was handled the first time.
@@ -75,8 +137,41 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    // --- screenshot notices (mobile/lib/services/screen_capture.dart) --------------------------
+
+    /** FLAG_SECURE is on: Android refuses screenshots of the window, nothing to report. */
+    private var secureWindow = false
+    private var screenCaptureChannel: MethodChannel? = null
+
+    /** Android 14+: told after the user takes a screenshot while this activity is visible
+     *  (not screen recordings, not `adb screencap`). Needs DETECT_SCREEN_CAPTURE, a normal
+     *  permission. Older versions have no reliable signal. */
+    private val screenCaptureCallback: Any? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Activity.ScreenCaptureCallback {
+                if (!secureWindow) screenCaptureChannel?.invokeMethod("captured", "screenshot")
+            }
+        } else {
+            null
+        }
+
+    override fun onStart() {
+        super.onStart()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            registerScreenCaptureCallback(mainExecutor, screenCaptureCallback as Activity.ScreenCaptureCallback)
+        }
+    }
+
+    override fun onStop() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            unregisterScreenCaptureCallback(screenCaptureCallback as Activity.ScreenCaptureCallback)
+        }
+        super.onStop()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        screenCaptureChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/screen_capture")
         linksChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/links").also {
             it.setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -88,6 +183,11 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
+        // Direct file transfers: reading and writing in place, and their foreground service
+        // (TransferFiles.kt, mobile/lib/services/transfer_files.dart).
+        val files = TransferFiles(this)
+        transferFiles = files
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/transfers").setMethodCallHandler(files::handle)
         // Ongoing call: foreground service + proximity wake lock (CallService.kt,
         // mobile/lib/services/ongoing_call.dart).
         val callChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/call_service")
@@ -138,6 +238,21 @@ class MainActivity : FlutterFragmentActivity() {
                 result.error("voicefx", e.message, null)
             }
         }
+        // Disguised launcher icon (mobile/lib/services/app_icon.dart).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/icon").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "get" -> result.success(currentLauncherIcon())
+                "set" -> {
+                    try {
+                        setLauncherIcon(call.arguments as? String ?: "default")
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("icon", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
         // Battery optimization exemption (mobile/lib/services/battery.dart).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/battery").setMethodCallHandler { call, result ->
             val power = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
@@ -169,6 +284,11 @@ class MainActivity : FlutterFragmentActivity() {
                     } else {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     }
+                    secureWindow = call.arguments == true
+                    result.success(null)
+                }
+                "setOverlayProtection" -> {
+                    setOverlayProtection(call.arguments == true)
                     result.success(null)
                 }
                 "setShowWhenLocked" -> {
@@ -186,11 +306,22 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    /** Sensitive screens (mobile/lib/services/security.dart, holdSensitiveScreen): touches are
+     *  dropped while a window of another app covers ours where the finger lands (tapjacking),
+     *  and on Android 12+ the overlay windows of other apps are hidden while the screen shows
+     *  (HIDE_OVERLAY_WINDOWS, a normal permission). System windows (status bar, keyboard,
+     *  accessibility) are not affected. */
+    private fun setOverlayProtection(on: Boolean) {
+        window.decorView.filterTouchesWhenObscured = on
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(on)
+    }
+
     override fun onDestroy() {
         // The engine (and any call) goes with the activity.
         if (isFinishing) {
             CallService.onHangUp = null
             CallService.stop(applicationContext)
+            transferFiles?.dispose()
         }
         super.onDestroy()
     }

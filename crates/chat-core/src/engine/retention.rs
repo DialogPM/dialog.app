@@ -35,7 +35,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::SystemTime;
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -300,9 +299,9 @@ impl Inner {
                 params![d.id, serde_json::to_string(&expired)?],
             )?;
         }
-        let files: Vec<PathBuf> = files.into_iter().filter(|f| f.exists()).collect();
+        let files: Vec<PathBuf> = files.into_iter().filter(|f| crate::platform::fs::exists(f)).collect();
         let n_files = files.len();
-        tokio::task::spawn_blocking(move || {
+        crate::platform::rt::spawn_blocking(move || {
             for f in files {
                 super::view_once::secure_remove(&f);
             }
@@ -342,14 +341,14 @@ impl Inner {
         let limit = std::time::Duration::from_millis(self.media_retention_limit_ms().max(0) as u64);
         let messages = self.referenced_message_media()?;
         let avatars = self.referenced_avatars()?;
-        let now = SystemTime::now();
+        let now = crate::platform::time::now();
         let mut stray = Vec::new();
         let mut too_old = Vec::new();
         for dir in [self.media_dir(), self.temp_media_dir()] {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = crate::platform::fs::read_dir(&dir) else { continue };
             for e in entries.flatten() {
                 let p = e.path();
-                if !p.is_file() || avatars.contains(&p) {
+                if !crate::platform::fs::is_file(&p) || avatars.contains(&p) {
                     continue;
                 }
                 let age = e.metadata().and_then(|m| m.modified()).map(|t| now.duration_since(t).unwrap_or_default()).unwrap_or_default();
@@ -363,7 +362,7 @@ impl Inner {
             }
         }
         let mut removed = stray.len();
-        tokio::task::spawn_blocking(move || {
+        crate::platform::rt::spawn_blocking(move || {
             for f in stray {
                 super::view_once::secure_remove(&f);
             }
@@ -573,12 +572,12 @@ mod tests {
         })
         .unwrap();
         let media = dir.path().join("media");
-        let old = SystemTime::now() - std::time::Duration::from_secs(600);
-        let plant = |name: &str, age: Option<SystemTime>| {
+        let old = crate::platform::time::now() - std::time::Duration::from_secs(600);
+        let plant = |name: &str, age: Option<std::time::SystemTime>| {
             let p = media.join(name);
-            std::fs::write(&p, b"x").unwrap();
+            crate::platform::fs::write(&p, b"x").unwrap();
             if let Some(t) = age {
-                std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+                crate::platform::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
             }
             p
         };

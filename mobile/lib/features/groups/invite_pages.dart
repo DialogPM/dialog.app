@@ -21,7 +21,12 @@ import '../../widgets/dialogs.dart';
 import '../../widgets/ui.dart';
 
 /// An invite link inside some text.
-final inviteLinkRe = RegExp(r'chatapp://join/[A-Za-z0-9_-]{22}');
+/// An invite link in any of its forms (chat-core engine/invites.rs): the web address admins
+/// share on the official server, what its page hands to the app, and the older app-only form.
+final inviteLinkRe = RegExp(r'(?:chatapp://join/|dialog://join/|https://dialog\.pm/join/#)[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])');
+
+/// Whether [href] is an invite link and nothing else.
+bool isInviteLink(String href) => inviteLinkRe.matchAsPrefix(href)?.end == href.length;
 
 void _push(BuildContext context, Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
 
@@ -434,7 +439,7 @@ class _JoinLinkPageState extends State<JoinLinkPage> {
         AppField(
           controller: _text,
           label: context.t('invite.linkLabel'),
-          hint: 'chatapp://join/…',
+          hint: 'https://dialog.pm/join/#…',
           mono: true,
           autofocus: widget.initial.isEmpty,
           error: _text.text.isNotEmpty && _link == null ? context.t('invite.notALink') : _error,

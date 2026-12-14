@@ -98,6 +98,22 @@ pub struct Contact {
     /// other way.
     pub found_alias: Option<String>,
     pub found_alias_name: Option<String>,
+    /// How their key came to be trusted (engine/trust.rs); None: only the server's directory.
+    pub trust_origin: Option<TrustOriginView>,
+}
+
+/// How a contact's key came to be trusted, as shown in the contact's info.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TrustOriginView {
+    /// "scanned": their code was scanned with the camera and the key matched (verified).
+    /// "compared": verified by comparing safety numbers (also: verified before origins existed).
+    /// "introduced": added from a contact card someone sent, whose key matched (not verified).
+    pub kind: String,
+    /// Who introduced them ("introduced" only), and that person's name here.
+    pub by_account_id: Option<String>,
+    pub by_name: Option<String>,
+    /// When (ms); 0 when not known.
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +139,9 @@ pub struct MessagePreview {
     /// "cancelled" | "expired"); `text` is then the question alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// A poll (engine/polls.rs): `text` is then its question alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub poll: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -145,6 +164,10 @@ pub struct Conversation {
     pub archived: bool,
     pub pinned: bool,
     pub disappearing_seconds: i64,
+    /// Screenshot notices are on (engine/screen_capture.rs): a screenshot of disappearing
+    /// messages here is announced in the chat, where the device can tell. View-once messages
+    /// are announced whatever this says.
+    pub screenshot_notices: bool,
     pub blocked: bool,
     pub draft: Option<String>,
     pub updated_at: i64,
@@ -342,6 +365,11 @@ pub struct SharedContact {
     /// 16-digit account number.
     pub number: String,
     pub name: String,
+    /// Fingerprint of the identity key the sender has pinned for this person (engine/trust.rs),
+    /// so that the receiver can tell when the server gives another key. Absent in cards from
+    /// older versions, and when the sender has no key of theirs pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_fp: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -422,10 +450,14 @@ pub struct Message {
     pub pinned_until: Option<i64>,
     /// Starred (this device only, for a week).
     pub starred: bool,
-    /// View-once media (engine/view_once.rs): "unopened", "opened" or "expired"; null for
+    /// View-once message (engine/view_once.rs): "unopened", "opened" or "expired"; null for
     /// ordinary messages. The media of such a message is never in `attachments[].local_path`
-    /// or `thumbnail`: it is shown only through `open_view_once`.
+    /// or `thumbnail`: it is shown only through `open_view_once`. A view-once text (no
+    /// attachments) never has `text`: it is shown only through `open_view_once_text`.
     pub view_once: Option<String>,
+    /// View-once only: once opened it is visible for at most this many seconds (the viewer
+    /// counts down and closes); null: until the viewer is closed.
+    pub visible_for: Option<i64>,
     /// A bot's message: the rows of buttons under it (engine/bots.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Vec<BotButton>>,
@@ -443,6 +475,106 @@ pub struct Message {
     /// The session this message belongs to (engine/sessions.rs); null: none (with sessions
     /// on, it belongs to the legacy session).
     pub session_id: Option<String>,
+    /// A poll (engine/polls.rs): shown as a card with the options and the votes; `text`
+    /// holds the question and options as plain text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll: Option<PollView>,
+    /// Deleted for everyone by a group admin rather than by its author: the admin's name
+    /// ("You" when it was us). Null otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_by: Option<String>,
+    /// A live location (engine/live_location.rs): `location` is its latest position, null once
+    /// it ended without the sender leaving the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_location: Option<LiveLocationView>,
+}
+
+/// A live location as the UI sees it (engine/live_location.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiveLocationView {
+    /// When it ends by itself (ms).
+    pub until: i64,
+    /// When the position shown was taken (the sender's clock, ms).
+    pub updated_at: i64,
+    /// Accuracy of that position (metres), when known.
+    pub accuracy: Option<f64>,
+    /// Still being shared.
+    pub active: bool,
+    /// When it ended (stopped or expired); null while active.
+    pub ended_at: Option<i64>,
+    /// Ended with the last position left in the chat.
+    pub kept: bool,
+    /// Ours, and started on this device: only this device sends its positions.
+    pub this_device: bool,
+}
+
+/// An active live location of ours (engine/live_location.rs `live_locations_active`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ActiveLiveLocation {
+    pub message_id: String,
+    pub conversation_id: String,
+    pub conversation_name: String,
+    pub until: i64,
+    /// Started on this device (it sends the positions); otherwise another device of ours does,
+    /// and this one can only stop it.
+    pub this_device: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LiveLocationStartRequest {
+    pub conversation_id: String,
+    pub lat: f64,
+    pub lng: f64,
+    #[serde(default)]
+    pub accuracy: Option<f64>,
+    /// One of `live_location::DURATION_CHOICES` (seconds).
+    pub duration_secs: i64,
+}
+
+/// A poll as the UI sees it (engine/polls.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PollView {
+    pub question: String,
+    pub multi: bool,
+    pub options: Vec<PollOptionView>,
+    /// Closed by its author: no more votes.
+    pub closed: bool,
+    pub closed_at: Option<i64>,
+    /// People with a current vote.
+    pub voters: usize,
+    /// Ids of the options we chose (empty: we have not voted).
+    pub my_choice: Vec<String>,
+    /// We wrote the poll (only the author closes it).
+    pub mine: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PollOptionView {
+    pub id: String,
+    pub label: String,
+    pub votes: usize,
+    /// Who chose it (names as shown in the conversation; "You" for us). Votes are not secret
+    /// from the other members (see engine/polls.rs).
+    pub voters: Vec<PollVoter>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PollVoter {
+    pub account_id: String,
+    pub name: String,
+}
+
+/// `poll_send`: a poll in a conversation (direct or group).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PollSendRequest {
+    pub conversation_id: String,
+    pub question: String,
+    /// The options' labels, in order (2-12).
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub multi: bool,
+    #[serde(default)]
+    pub reply_to: Option<String>,
 }
 
 /// A structured request as the UI and the agent SDK see it.
@@ -629,6 +761,11 @@ pub struct GroupInfo {
     pub invite_link: Option<String>,
     /// Joining with the link needs an admin's approval.
     pub invite_approval: bool,
+    /// The name under which the group is public: anyone finds it by `@name` and joins (or asks
+    /// to, with approval). Null for a private group. Every member sees it.
+    pub public_name: Option<String>,
+    /// The web address of a public group (https://dialog.pm/@name), on the official server.
+    pub public_link: Option<String>,
     /// Pending join requests (admins only).
     pub join_requests: i64,
     /// Set when the group is a scheduled conference (engine/conferences.rs).
@@ -694,6 +831,9 @@ pub struct ContactImportResult {
     pub total: usize,
     pub with_phone: usize,
     pub matched: usize,
+    /// Phone numbers not checked: past the most one import checks
+    /// (`contacts::IMPORT_MAX_NUMBERS`), or the server's daily limit was reached.
+    pub unchecked: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -734,9 +874,14 @@ pub struct SendMessageRequest {
     /// Account ids of contacts to share as contact cards.
     #[serde(default)]
     pub contact_ids: Vec<String>,
-    /// View-once media: exactly one image or video, no text (engine/view_once.rs).
+    /// View-once: exactly one image, video or voice note and no text, or text alone (a
+    /// view-once text) (engine/view_once.rs).
     #[serde(default)]
     pub view_once: bool,
+    /// View-once only: seconds it stays visible once opened, one of
+    /// `view_once::VISIBLE_FOR_CHOICES` (absent or 0: until it is closed).
+    #[serde(default)]
+    pub visible_for: Option<i64>,
     /// "I want to talk to a human": tells the peer's virtual assistant to hand over
     /// (engine/assistant). The assistant label itself can never be set from here.
     #[serde(default)]
@@ -765,6 +910,10 @@ pub struct ConversationSettingsPatch {
     pub archived: Option<bool>,
     pub pinned: Option<bool>,
     pub disappearing_seconds: Option<i64>,
+    /// Screenshot notices of the chat (engine/screen_capture.rs): direct chats, either side;
+    /// groups, admins.
+    #[serde(default)]
+    pub screenshot_notices: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

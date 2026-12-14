@@ -25,9 +25,11 @@ import '../../widgets/ui.dart';
 import 'chat_actions.dart';
 import 'starred_page.dart';
 import '../conversation/assistant.dart' show AssistantModePill;
+import '../conversation/transfer_bar.dart';
 import '../conversation/view_once_bubble.dart' show viewOnceLabel;
 import '../groups/invite_pages.dart';
 import '../prompts/prompt_card.dart' show promptPreview;
+import '../polls/poll_card.dart' show pollPreview;
 
 List<Conversation> sortConversations(Iterable<Conversation> list) => list.toList()
   ..sort((a, b) {
@@ -188,6 +190,7 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
                         : ChatListItem(key: ValueKey(list[i].id), conv: list[i]),
                   ),
       ),
+      const TransferBar(),
     ]);
   }
 }
@@ -391,7 +394,9 @@ class ChatListItem extends ConsumerWidget {
                   ? viewOnceLabel(last.kind, lang)
                   : last.prompt != null
                       ? promptPreview(last.text)
-                      : previewText(last.kind, last.text, lang, mediaExpired: last.mediaExpired);
+                      : last.poll
+                          ? pollPreview(last.text)
+                          : previewText(last.kind, last.text, lang, mediaExpired: last.mediaExpired);
       final prefix = conv.isGroup && !last.deleted && last.kind != 'system' && !last.outgoing && (last.senderName?.isNotEmpty ?? false)
           ? '${last.senderName!.split(' ').first}: '
           : '';

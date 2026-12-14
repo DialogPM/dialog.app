@@ -111,10 +111,7 @@ pub fn endpoint(kind: &str, base_url: Option<&str>, key: &str) -> Result<Endpoin
 }
 
 fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(TOTAL_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+    crate::platform::http::client_builder(CONNECT_TIMEOUT, TOTAL_TIMEOUT)
         .build()
         .map_err(|e| CoreError::internal(format!("http client: {e}")))
 }
@@ -162,10 +159,11 @@ fn request(ep: &Endpoint, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilde
 /// non-JSON body becomes a string).
 async fn send(ep: &Endpoint, rb: reqwest::RequestBuilder) -> Result<(u16, Value)> {
     let net = |e: reqwest::Error| unreachable(scrub(&format!("cannot reach the provider: {e}"), &ep.key));
-    let mut resp = request(ep, rb).send().await.map_err(net)?;
+    let resp = request(ep, rb).send().await.map_err(net)?;
     let status = resp.status().as_u16();
+    let mut body = crate::platform::http::Chunks::new(resp);
     let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(net)? {
+    while let Some(chunk) = body.next().await.map_err(net)? {
         if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
             return Err(unreachable("the provider's answer is too large"));
         }
@@ -637,11 +635,11 @@ pub(crate) mod fake {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        tokio::spawn(async move {
+        crate::platform::rt::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else { return };
                 let (handler, log) = (handler.clone(), log.clone());
-                tokio::spawn(async move {
+                crate::platform::rt::spawn(async move {
                     let mut buf = Vec::new();
                     let mut tmp = [0u8; 8192];
                     let (head_end, content_len) = loop {

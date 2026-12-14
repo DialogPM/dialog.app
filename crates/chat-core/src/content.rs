@@ -116,6 +116,26 @@ pub struct DataMessage {
     /// View-once media (one image or video, no text): see engine/view_once.rs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub view_once: bool,
+    /// A view-once text (engine/view_once.rs): the text itself, alone in its message. It is
+    /// carried here and not in `body` so that older apps, which ignore this field, never show
+    /// it as an ordinary message: their `body` is a notice to update. With this field `body`
+    /// is that notice and `view_once` is false on the wire (older apps drop a view-once
+    /// message without media).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once_text: Option<String>,
+    /// View-once messages only: once opened, the message is visible for at most this many
+    /// seconds (one of `view_once::VISIBLE_FOR_CHOICES`); 0: until the viewer is closed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub visible_for: i64,
+    /// The sender took a screenshot ("screenshot") or started recording the screen
+    /// ("recording") while a view-once or disappearing message was on screen
+    /// (engine/screen_capture.rs). A notice, no body: older apps drop it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_capture: Option<String>,
+    /// The sender turned the chat's screenshot notices on or off (engine/screen_capture.rs; a
+    /// modification, no body).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_notices: Option<bool>,
     /// Sender's profile key (base64), so recipients can decrypt the sender's profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_key: Option<String>,
@@ -160,6 +180,26 @@ pub struct DataMessage {
     /// list clears them (a modification, no body; engine/agent_control.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<Vec<AgentCommand>>,
+    /// A poll (engine/polls.rs): a question with options that the members of the conversation
+    /// vote on. `body` carries the question and options as text for older apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
+    /// The sender's vote on a poll (a modification, like a reaction; no body, so older apps
+    /// drop it). It replaces the sender's earlier votes on that poll; no options withdraws it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_vote: Option<PollVote>,
+    /// The author of the poll with this message id closes it (a modification, no body).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_close: Option<String>,
+    /// Live location (engine/live_location.rs): this location message is shared live until the
+    /// given time; `location` is the first position. `body` is a note for older apps, which
+    /// show the first position as an ordinary location with that note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_location: Option<LiveLocation>,
+    /// A new position of the sender's live location, or its end (a modification, no body:
+    /// older apps drop it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_update: Option<LiveUpdate>,
     /// Sender's latest verified key transparency tree head (gossip, engine/keytrans.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kt: Option<crate::keytrans::TreeHead>,
@@ -206,6 +246,62 @@ pub struct PromptAnswer {
     pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+/// A poll: see engine/polls.rs for the rules.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Poll {
+    pub question: String,
+    /// 2-12 options, ids unique in the poll.
+    pub options: Vec<PollOption>,
+    /// Several options may be chosen at once.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multi: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PollOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PollVote {
+    /// Message id of the poll.
+    pub target_id: String,
+    /// Ids of the chosen options; empty withdraws the vote.
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// A live location (engine/live_location.rs), on the message that starts it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct LiveLocation {
+    /// When the sharing ends by itself (the sender's clock, ms since the epoch).
+    pub until: i64,
+    /// Accuracy of the first position (metres), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<f64>,
+}
+
+/// A change of a live location (engine/live_location.rs): a new position, or the end.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct LiveUpdate {
+    /// Message id of the live location.
+    pub target_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lng: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<f64>,
+    /// The sender stopped sharing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop: bool,
+    /// With `stop`: the last position stays in the chat as an ordinary location; otherwise it
+    /// is removed everywhere.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_last: bool,
 }
 
 /// A request to stop (engine/agent_control.rs): the sender's current session, if any.

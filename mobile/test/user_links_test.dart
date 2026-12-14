@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:chatapp/features/groups/invite_pages.dart';
 import 'package:chatapp/services/user_links.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -31,5 +34,45 @@ void main() {
     ]) {
       expect(usernameOfLink(link), isNull, reason: link);
     }
+  });
+
+  // Group invite links come the same way as username links (a web page, another app).
+  group('group invite links', () {
+    const s = 'AbCdEfGhIjKlMnOpQrStUv'; // 22 characters, like a real secret
+    const forms = ['https://dialog.pm/join/#$s', 'dialog://join/$s', 'chatapp://join/$s'];
+
+    test('the three forms are recognised, alone and inside text', () {
+      for (final link in forms) {
+        expect(isInviteLink(link), isTrue, reason: link);
+        expect(inviteLinkRe.firstMatch('Join us: $link !')?.group(0), link);
+        expect(inviteLinkRe.firstMatch('$link.')?.group(0), link);
+        expect(usernameOfLink(link), isNull, reason: 'not a username link: $link');
+      }
+    });
+
+    test('anything else is refused', () {
+      for (final bad in [
+        'https://dialog.pm/join/#${s.substring(1)}', // too short
+        'https://dialog.pm/join/#${s}x', // too long
+        'https://dialog.pm/join/$s', // the secret must be in the fragment
+        'http://dialog.pm/join/#$s',
+        'https://dialog.pm.evil.example/join/#$s',
+        'https://evil.example/join/#$s',
+        'https://dialogxpm/join/#$s',
+        'dialog://u/$s',
+        'see ${forms.first}', // not the link alone
+        '',
+      ]) {
+        expect(isInviteLink(bad), isFalse, reason: bad);
+      }
+      expect(inviteLinkRe.hasMatch('https://evil.example/join/#$s'), isFalse);
+      expect(inviteLinkRe.hasMatch('chatapp://join/${s}x'), isFalse);
+    });
+
+    test('Android hands dialog://join/ and dialog://u/ links to the app', () {
+      final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+      expect(manifest, contains('android:scheme="dialog" android:host="join"'));
+      expect(manifest, contains('android:scheme="dialog" android:host="u"'));
+    });
   });
 }

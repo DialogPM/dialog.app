@@ -73,4 +73,45 @@ void main() {
     expect((calls[3].$2 as Map).containsKey('view_once'), isFalse);
     unawaited(backend.dispose());
   });
+
+  test('view-once texts, visible for and screenshot notices', () async {
+    final m = Message.fromJson({
+      'id': 'm2',
+      'kind': 'text',
+      'text': null,
+      'outgoing': false,
+      'view_once': 'unopened',
+      'visible_for': 10,
+      'status': 'delivered',
+      'sent_at': 1,
+      'received_at': 2,
+    });
+    expect(m.isViewOnce, isTrue);
+    expect(m.attachments, isEmpty);
+    expect(m.visibleFor, 10);
+    expect(m.text, isNull);
+    final c = Conversation.fromJson({'id': 'c1', 'kind': 'direct', 'screenshot_notices': false});
+    expect(c.screenshotNotices, isFalse);
+    expect(Conversation.fromJson({'id': 'c2', 'kind': 'direct'}).screenshotNotices, isTrue, reason: 'older cores: on');
+    final calls = <(String, Object?)>[];
+    final backend = Backend((cmd, req) async {
+      calls.add((cmd, jsonDecode(req)));
+      return switch (cmd) {
+        'open_view_once_text' => jsonEncode({'text': 'secret', 'visible_for': 5}),
+        'report_screen_capture' => 'true',
+        'send_message' => jsonEncode({'id': 'm3', 'kind': 'text', 'outgoing': true, 'view_once': 'unopened', 'visible_for': 30}),
+        _ => '',
+      };
+    }, const Stream.empty());
+    final opened = await backend.openViewOnceText('m2');
+    expect((opened.text, opened.visibleFor), ('secret', 5));
+    expect(await backend.reportScreenCapture('c1', 'screenshot', viewOnce: true), isTrue);
+    final sent = await backend.sendMessage(conversationId: 'c1', text: 'x', viewOnce: true, visibleFor: 30);
+    expect(sent.visibleFor, 30);
+    expect(calls[1].$2, {'conversation_id': 'c1', 'kind': 'screenshot', 'view_once': true});
+    expect((calls[2].$2 as Map)['visible_for'], 30);
+    expect(const ConversationSettingsPatch(screenshotNotices: false).toJson(), {'screenshot_notices': false});
+    expect(const ContactImportResult(total: 1, withPhone: 1, matched: 0).unchecked, 0);
+    unawaited(backend.dispose());
+  });
 }

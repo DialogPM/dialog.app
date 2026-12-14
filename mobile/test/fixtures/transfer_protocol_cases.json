@@ -1,0 +1,564 @@
+{
+  "_": "Cases both apps must answer the same way: app/src/lib/transferProtocol.test.ts and mobile/test/transfer_protocol_test.dart.",
+  "frames": [
+    {
+      "text": "{\"t\":\"get\",\"i\":0,\"o\":0,\"h\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+      "frame": {
+        "t": "get",
+        "i": 0,
+        "o": 0,
+        "h": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":3,\"o\":51539607552,\"h\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}",
+      "frame": {
+        "t": "get",
+        "i": 3,
+        "o": 51539607552,
+        "h": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      }
+    },
+    {
+      "text": "{\"t\":\"ack\",\"n\":4194304}",
+      "frame": {
+        "t": "ack",
+        "n": 4194304
+      }
+    },
+    {
+      "text": "{\"t\":\"end\",\"i\":1,\"h\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}",
+      "frame": {
+        "t": "end",
+        "i": 1,
+        "h": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      }
+    },
+    {
+      "text": "{\"t\":\"redo\",\"i\":2}",
+      "frame": {
+        "t": "redo",
+        "i": 2
+      }
+    },
+    {
+      "text": "{\"t\":\"rate\",\"r\":0}",
+      "frame": {
+        "t": "rate",
+        "r": 0
+      }
+    },
+    {
+      "text": "{\"t\":\"rate\",\"r\":5242880}",
+      "frame": {
+        "t": "rate",
+        "r": 5242880
+      }
+    },
+    {
+      "text": "{\"t\":\"rate\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"rate\",\"r\":-1}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"rate\",\"r\":\"fast\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"done\"}",
+      "frame": {
+        "t": "done"
+      }
+    },
+    {
+      "text": "{\"t\":\"cancel\",\"why\":\"x\"}",
+      "frame": {
+        "t": "cancel"
+      }
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":0,\"o\":0}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":0,\"o\":0,\"h\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":0,\"o\":0,\"h\":\"E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":0,\"o\":0,\"h\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"end\",\"i\":1}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"end\",\"i\":1,\"h\":7}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"redo\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":-1,\"o\":0,\"h\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":0,\"h\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":0.5,\"o\":0,\"h\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"get\",\"i\":\"0\",\"o\":0,\"h\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"ack\"}",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"run\"}",
+      "frame": null
+    },
+    {
+      "text": "[\"get\"]",
+      "frame": null
+    },
+    {
+      "text": "null",
+      "frame": null
+    },
+    {
+      "text": "not json",
+      "frame": null
+    },
+    {
+      "text": "{\"t\":\"done\",\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+      "frame": null
+    }
+  ],
+  "entries": [
+    {
+      "value": "{\"id\": \"ee866c10-dc2d-4b84-bb56-8e6599eab4d5\", \"files\": [{\"name\": \"film.mkv\", \"size\": 51539607552}, {\"name\": \"poze.zip\", \"size\": 0}], \"status\": \"active\", \"from_me\": false, \"device\": 3}",
+      "entry": {
+        "id": "ee866c10-dc2d-4b84-bb56-8e6599eab4d5",
+        "files": [
+          {
+            "name": "film.mkv",
+            "size": 51539607552
+          },
+          {
+            "name": "poze.zip",
+            "size": 0
+          }
+        ],
+        "status": "active",
+        "from_me": false,
+        "device": 3
+      }
+    },
+    {
+      "value": "{\"id\": \"ee866c10-dc2d-4b84-bb56-8e6599eab4d5\", \"files\": [{\"name\": \"film.mkv\", \"size\": 51539607552}, {\"name\": \"poze.zip\", \"size\": 0}], \"status\": \"offered\", \"from_me\": true, \"device\": null}",
+      "entry": {
+        "id": "ee866c10-dc2d-4b84-bb56-8e6599eab4d5",
+        "files": [
+          {
+            "name": "film.mkv",
+            "size": 51539607552
+          },
+          {
+            "name": "poze.zip",
+            "size": 0
+          }
+        ],
+        "status": "offered",
+        "from_me": true,
+        "device": null
+      }
+    },
+    {
+      "value": "{\"id\": \"ee866c10-dc2d-4b84-bb56-8e6599eab4d5\", \"files\": [{\"name\": \"film.mkv\", \"size\": 51539607552}, {\"name\": \"poze.zip\", \"size\": 0}], \"status\": \"active\", \"from_me\": false}",
+      "entry": {
+        "id": "ee866c10-dc2d-4b84-bb56-8e6599eab4d5",
+        "files": [
+          {
+            "name": "film.mkv",
+            "size": 51539607552
+          },
+          {
+            "name": "poze.zip",
+            "size": 0
+          }
+        ],
+        "status": "active",
+        "from_me": false,
+        "device": null
+      }
+    },
+    {
+      "value": "{\"id\": \"ee866c10-dc2d-4b84-bb56-8e6599eab4d5\", \"files\": [], \"status\": \"active\", \"from_me\": false, \"device\": 3}",
+      "entry": null
+    },
+    {
+      "value": "{\"id\": \"ee866c10-dc2d-4b84-bb56-8e6599eab4d5\", \"files\": [{\"name\": \"a\", \"size\": -1}], \"status\": \"active\", \"from_me\": false, \"device\": 3}",
+      "entry": null
+    },
+    {
+      "value": "{\"id\": \"ee866c10-dc2d-4b84-bb56-8e6599eab4d5\", \"files\": [{\"name\": 7, \"size\": 1}], \"status\": \"active\", \"from_me\": false, \"device\": 3}",
+      "entry": null
+    },
+    {
+      "value": "{\"files\": [{\"name\": \"film.mkv\", \"size\": 51539607552}, {\"name\": \"poze.zip\", \"size\": 0}], \"status\": \"active\", \"from_me\": false, \"device\": 3}",
+      "entry": null
+    },
+    {
+      "value": "{\"status\":\"answered\",\"duration_ms\":10}",
+      "entry": null
+    },
+    {
+      "value": "",
+      "entry": null
+    },
+    {
+      "value": "nope",
+      "entry": null
+    }
+  ],
+  "gets": [
+    {
+      "sizes": [
+        10,
+        0
+      ],
+      "i": 0,
+      "o": 0,
+      "ok": true
+    },
+    {
+      "sizes": [
+        10,
+        0
+      ],
+      "i": 0,
+      "o": 10,
+      "ok": true
+    },
+    {
+      "sizes": [
+        10,
+        0
+      ],
+      "i": 0,
+      "o": 11,
+      "ok": false
+    },
+    {
+      "sizes": [
+        10,
+        0
+      ],
+      "i": 1,
+      "o": 0,
+      "ok": true
+    },
+    {
+      "sizes": [
+        10,
+        0
+      ],
+      "i": 2,
+      "o": 0,
+      "ok": false
+    }
+  ],
+  "done": [
+    {
+      "sizes": [
+        100,
+        200,
+        300
+      ],
+      "index": 0,
+      "position": 40,
+      "done": 40
+    },
+    {
+      "sizes": [
+        100,
+        200,
+        300
+      ],
+      "index": 2,
+      "position": 5,
+      "done": 305
+    },
+    {
+      "sizes": [
+        100,
+        200,
+        300
+      ],
+      "index": 3,
+      "position": 0,
+      "done": 600
+    }
+  ],
+  "timeLeft": [
+    {
+      "remaining": 1000,
+      "rate": 0,
+      "text": ""
+    },
+    {
+      "remaining": 0,
+      "rate": 10,
+      "text": "0:00"
+    },
+    {
+      "remaining": 59,
+      "rate": 1,
+      "text": "0:59"
+    },
+    {
+      "remaining": 61,
+      "rate": 1,
+      "text": "1:01"
+    },
+    {
+      "remaining": 3600,
+      "rate": 1,
+      "text": "1:00:00"
+    },
+    {
+      "remaining": 107374182400,
+      "rate": 2500000,
+      "text": "11:55:50"
+    },
+    {
+      "remaining": 1000000000000,
+      "rate": 1,
+      "text": ""
+    }
+  ],
+  "ice": [
+    {
+      "servers": [
+        {
+          "urls": [
+            "stun:chat.dialog.pm:3478",
+            "turn:chat.dialog.pm:3478?transport=udp",
+            "turn:chat.dialog.pm:3478?transport=tcp",
+            "turns:chat.dialog.pm:5349?transport=tcp"
+          ],
+          "username": "u",
+          "credential": "c"
+        }
+      ],
+      "urls": [
+        "stun:chat.dialog.pm:3478"
+      ]
+    },
+    {
+      "servers": [
+        {
+          "urls": "turn:relay.example:3478?transport=udp",
+          "username": "u",
+          "credential": "c"
+        }
+      ],
+      "urls": [
+        "stun:relay.example:3478"
+      ]
+    },
+    {
+      "servers": [
+        {
+          "urls": "turns:relay.example:5349"
+        }
+      ],
+      "urls": []
+    },
+    {
+      "servers": [],
+      "urls": []
+    }
+  ],
+  "sdp": [
+    {
+      "name": "a data channel offer (Chromium)",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n",
+      "data": true,
+      "call": false
+    },
+    {
+      "name": "its answer",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:active\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n",
+      "data": true,
+      "call": false
+    },
+    {
+      "name": "a call offer",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n",
+      "data": false,
+      "call": true
+    },
+    {
+      "name": "a data channel and a second section",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n",
+      "data": false,
+      "call": false
+    },
+    {
+      "name": "a data channel and audio",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\n",
+      "data": false,
+      "call": false
+    },
+    {
+      "name": "another transport",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 TCP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n",
+      "data": false,
+      "call": false
+    },
+    {
+      "name": "another protocol on the channel",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP 5000\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n",
+      "data": false,
+      "call": false
+    },
+    {
+      "name": "the old sctpmap form",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=sctpmap:5000 webrtc-datachannel 1024\r\na=max-message-size:262144\r\n",
+      "data": false,
+      "call": false
+    },
+    {
+      "name": "a port that is not a number",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-256 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=sctp-port:x\r\na=max-message-size:262144\r\n",
+      "data": false,
+      "call": false
+    },
+    {
+      "name": "no fingerprint",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=setup:actpass\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n",
+      "data": false,
+      "call": false
+    },
+    {
+      "name": "a fingerprint that is not SHA-256",
+      "sdp": "v=0\r\no=- 7127882444413948398 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:Za2X\r\na=ice-pwd:9muF3cIhtTMZpCTYVJqxU/z1\r\na=ice-options:trickle\r\na=fingerprint:sha-1 2C:7B:72:8D:93:16:F1:C1:85:E5:D1:3F:C6:74:A6:DC:C6:C5:69:DF:0A:A2:E5:8D:4A:80:50:07:A1:B5:1F:A9\r\na=setup:actpass\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n",
+      "data": false,
+      "call": false
+    },
+    {
+      "name": "empty",
+      "sdp": "",
+      "data": false,
+      "call": false
+    }
+  ],
+  "relay": [
+    {
+      "candidate": "candidate:1 1 udp 2122260223 192.168.1.20 50000 typ host generation 0",
+      "relay": false
+    },
+    {
+      "candidate": "candidate:2 1 udp 1686052607 203.0.113.7 51234 typ srflx raddr 192.168.1.20 rport 50000",
+      "relay": false
+    },
+    {
+      "candidate": "candidate:3 1 udp 41885439 198.51.100.9 3478 typ relay raddr 203.0.113.7 rport 51234",
+      "relay": true
+    },
+    {
+      "candidate": "candidate:4 1 udp 41885439 198.51.100.9 3478",
+      "relay": true
+    }
+  ],
+  "plain": [
+    {
+      "sealed": 0,
+      "plain": 0
+    },
+    {
+      "sealed": 29,
+      "plain": 1
+    },
+    {
+      "sealed": 65536,
+      "plain": 65508
+    },
+    {
+      "sealed": 65565,
+      "plain": 65509
+    },
+    {
+      "sealed": 1048576,
+      "plain": 1048128
+    },
+    {
+      "sealed": 1048676,
+      "plain": 1048200
+    }
+  ],
+  "rates": [
+    {
+      "mine": 0,
+      "theirs": 0,
+      "rate": 0
+    },
+    {
+      "mine": 5242880,
+      "theirs": 0,
+      "rate": 5242880
+    },
+    {
+      "mine": 0,
+      "theirs": 1048576,
+      "rate": 1048576
+    },
+    {
+      "mine": 5242880,
+      "theirs": 1048576,
+      "rate": 1048576
+    },
+    {
+      "mine": 1048576,
+      "theirs": 26214400,
+      "rate": 1048576
+    }
+  ],
+  "pace": [
+    {
+      "bytes": 1048576,
+      "rate": 0,
+      "ms": 0
+    },
+    {
+      "bytes": 1048576,
+      "rate": 1048576,
+      "ms": 1000
+    },
+    {
+      "bytes": 1048576,
+      "rate": 5242880,
+      "ms": 200
+    },
+    {
+      "bytes": 524288,
+      "rate": 1048576,
+      "ms": 500
+    }
+  ]
+}

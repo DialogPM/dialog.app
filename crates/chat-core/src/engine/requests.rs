@@ -180,7 +180,7 @@ impl Inner {
             if let Some(gid) = row.group_id.clone() {
                 // Fetch what was held back (the group's avatar).
                 let me = self.clone();
-                tokio::task::spawn_local(async move {
+                crate::platform::rt::spawn_local(async move {
                     if let Err(e) = me.sync_group(&gid, None).await {
                         log::warn!("group sync {gid}: {e}");
                     }
@@ -202,7 +202,7 @@ impl Inner {
             self.enqueue(&Job::Account { account_id: peer.to_string(), content: Content::ProfileUpdated { profile_key: key } })?;
             self.send_presence_subscription();
             let (me2, peer) = (self.clone(), peer.to_string());
-            tokio::task::spawn_local(async move {
+            crate::platform::rt::spawn_local(async move {
                 if let Err(e) = me2.fetch_profile(&peer).await {
                     log::debug!("profile {peer}: {e}");
                 }
@@ -271,7 +271,7 @@ impl Inner {
             let atts: Vec<StoredAttachment> = serde_json::from_str(&json).unwrap_or_default();
             for a in atts.into_iter().filter(|a| auto_downloadable(a) && a.download_state == "pending") {
                 let (me, mid, aid) = (self.clone(), mid.clone(), a.id);
-                tokio::task::spawn_local(async move {
+                crate::platform::rt::spawn_local(async move {
                     if let Err(e) = me.download_attachment(&mid, &aid).await {
                         log::warn!("download {aid}: {e}");
                     }

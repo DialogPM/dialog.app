@@ -146,12 +146,14 @@ abstract final class Events {
   static const conversationsReset = 'conversations_reset';
   static const pinsChanged = 'pins_changed';
   static const callSignal = 'call_signal';
+  static const fileTransferSignal = 'file_transfer_signal';
   static const groupCall = 'group_call';
   static const conferenceReminder = 'conference_reminder';
   static const groupCallSignal = 'group_call_signal';
   static const deviceAlerts = 'device_alerts';
   static const loginRequests = 'login_requests';
   static const ktAlerts = 'kt_alerts';
+  static const liveLocations = 'live_locations';
   static const dndChanged = 'dnd_changed';
   static const callSettingsChanged = 'call_settings_changed';
   static const mediaRetentionChanged = 'media_retention_changed';
@@ -371,6 +373,8 @@ class Backend {
       _on(Events.loginRequests, (e) => _jsonList(e.payload).map(LoginRequestInfo.fromJson).toList());
   /// Current key transparency alerts (empty after dismissing).
   Stream<List<KtAlert>> get onKtAlerts => _on(Events.ktAlerts, (e) => _jsonList(e.payload).map(KtAlert.fromJson).toList());
+  Stream<List<ActiveLiveLocation>> get onLiveLocations =>
+      _on(Events.liveLocations, (e) => _jsonList(e.payload).map(ActiveLiveLocation.fromJson).toList());
   Stream<GroupInfo> get onGroupUpdated => _on(Events.groupUpdated, (e) => GroupInfo.fromJson(e.json));
   Stream<HistorySyncEvent> get onHistorySync => _on(Events.historySync, (e) => HistorySyncEvent.fromJson(e.json));
   /// The conversation list was replaced wholesale (temporary mode toggled).
@@ -378,6 +382,8 @@ class Backend {
 
   /// The pinned messages of a conversation changed (payload: its id).
   Stream<String> get onPinsChanged => _on(Events.pinsChanged, (e) => '${e.json['conversation_id']}');
+  /// A signal of a direct file transfer from the peer's device (state/transfers.dart).
+  Stream<Json> get onFileTransferSignal => _on(Events.fileTransferSignal, (e) => e.json);
   Stream<CallSignalEvent> get onCallSignal => _on(Events.callSignal, (e) => CallSignalEvent.fromJson(e.json));
   /// State of a group call (also its end: `ended`).
   Stream<GroupCallInfo> get onGroupCall => _on(Events.groupCall, (e) => GroupCallInfo.fromJson(e.json));
@@ -487,6 +493,27 @@ class Backend {
         'to_own_devices': toOwnDevices,
       });
 
+  // --- direct file transfers (crates/chat-core/src/engine/file_transfers.rs) ------------
+  /// Offers files to the peer of a direct conversation; returns the transfer's id.
+  /// [directOk]: with relay-only calls on, the user agreed that this transfer shows their IP address.
+  Future<String> fileTransferOffer(String conversationId, List<Map<String, Object>> files, {bool directOk = false}) async =>
+      '${(await _obj('file_transfer_offer', {'conversation_id': conversationId, 'files': files, 'direct_ok': directOk}))['transfer_id']}';
+
+  Future<void> fileTransferSignal({required String accountId, required String transferId, required String kind, Object? data, required int? targetDevice, bool directOk = false}) =>
+      call('file_transfer_signal', {'account_id': accountId, 'transfer_id': transferId, 'kind': kind, 'data': data, 'target_device': targetDevice, 'direct_ok': directOk});
+
+  Future<void> fileTransferStatus(String transferId, String status, {int? device}) =>
+      call('file_transfer_status', {'transfer_id': transferId, 'status': status, 'device': device});
+
+  /// The key of an open transfer (base64), for the native side that seals and opens its files.
+  Future<String> fileTransferKey(String transferId) async => '${(await _obj('file_transfer_key', {'transfer_id': transferId}))['key']}';
+
+  /// Keeps (or forgets) what this device needs to go on with a transfer after a restart.
+  Future<void> fileTransferLocalSet(String transferId, String? local) => call('file_transfer_local_set', {'transfer_id': transferId, 'local': local});
+
+  /// The open transfers that can be picked up again: `{conversation_id, account_id, entry, local}`.
+  Future<List<Json>> fileTransfersResumable() => _list('file_transfers_resumable');
+
   // --- group calls (full mesh; see crates/chat-core/src/engine/group_calls.rs) ---------
   /// Starts a call in a group conversation and rings the members (joins the running one).
   Future<GroupCallInfo> groupCallStart(String conversationId, {bool video = false}) async =>
@@ -545,6 +572,13 @@ class Backend {
         'started_at': startedAt,
       });
 
+  /// Anonymous rating of a one-to-one call that just ended: 1..5 [stars], whether it was a
+  /// [video] call, what went wrong ([issues], the codes of kCallRatingIssues in
+  /// state/call_rating.dart; empty for a good call) and the app's [version]. Nothing about the
+  /// peer or the call itself is sent.
+  Future<void> callFeedback({required int stars, required bool video, required List<String> issues, required String version}) =>
+      call('call_feedback', {'stars': stars, 'video': video, 'issues': issues, 'version': version});
+
   /// STUN / TURN servers for WebRTC (`{urls, username?, credential?}` maps).
   Future<List<Json>> getIceServers() async {
     final r = await _obj('get_ice_servers');
@@ -583,6 +617,24 @@ class Backend {
       ((await _obj('profiles_check_revoked'))['wiped'] as List? ?? const []).map((e) => '$e').toList();
   Future<CurrentProfile> currentProfile() async => CurrentProfile.fromJson(await _obj('profile_current'));
   Future<void> setProfileVisible(bool visible) => call('profile_set_visible', {'visible': visible});
+
+  // --- protection under pressure (chat-core guard.rs) -------------------------
+  /// The app lock: checks the account password and, at the same time, the emergency password
+  /// (which unlocks too, after deleting the hidden accounts on this phone). Wrong passwords
+  /// count towards "delete after wrong passwords".
+  Future<AppUnlock> appLockUnlock(String password) async => AppUnlock.fromJson(await _obj('app_lock_unlock', {'password': password}));
+  /// The app lock was opened with biometrics: the count of wrong passwords starts again.
+  Future<void> appLockBiometricOk() => call('app_lock_biometric_ok');
+  Future<GuardSettings> guardGet() async => GuardSettings.fromJson(await _obj('guard_get'));
+  /// Sets or replaces the emergency password; [password] is the account password (proof).
+  Future<void> guardSetDuress({required String password, required String duress}) =>
+      call('guard_set_duress', {'password': password, 'duress': duress});
+  Future<void> guardClearDuress(String password) => call('guard_clear_duress', {'password': password});
+  Future<GuardSettings> guardSetAttempts({required String password, required int maxAttempts, required String wipe}) async =>
+      GuardSettings.fromJson(await _obj('guard_set_attempts', {'password': password, 'max_attempts': maxAttempts, 'wipe': wipe}));
+  /// When this account, if hidden, closes by itself (kept in its own encrypted data).
+  Future<HiddenClose> getHiddenClose() async => HiddenClose.fromJson(await _obj('get_hidden_close'));
+  Future<HiddenClose> setHiddenClose(String policy) async => HiddenClose.fromJson(await _obj('set_hidden_close', {'policy': policy}));
   /// Masks the voice in a WAV recording (base64); returns a 16 kHz mono WAV (base64).
   /// Runs in the core (crates/chat-core/src/voice_mask.rs), works without an account.
   Future<String> maskVoice(String wavBase64) async => '${(await _obj('voice_mask', {'data_base64': wavBase64}))['data_base64']}';
@@ -760,10 +812,19 @@ class Backend {
   Future<ContactImportResult> importContacts(String path) async =>
       ContactImportResult.fromJson(await _obj('import_contacts', {'path': path}));
 
-  /// Payload of the "add me" QR code: `chatapp://add?n=<number>&s=<server_url>`.
+  /// Payload of the "add me" QR code: `chatapp://add?n=<number>&s=<server_url>&k=<key fingerprint>`.
   Future<String> getMyContactLink() async => '${await call('get_my_contact_link')}';
   /// Adds a contact from a scanned/pasted link: number link or username link.
-  Future<Contact> addContactFromLink(String link) async => Contact.fromJson(await _obj('add_contact_from_link', {'link': link}));
+  /// Adds the contact of a contact link. [fromCamera]: the code was just read with the camera
+  /// (only then is the contact verified, when the key in the code matches); a pasted link or a
+  /// code read from a picture is not. Error `key_mismatch`: the key is wrong, nobody was added.
+  Future<Contact> addContactFromLink(String link, {bool fromCamera = false}) async =>
+      Contact.fromJson(await _obj('add_contact_from_link', {'link': link, 'source': fromCamera ? 'camera' : 'other'}));
+
+  /// Adds the person of a contact card in a message: the core checks the card's key
+  /// (`key_mismatch`) and notes who introduced them.
+  Future<Contact> addSharedContact(String messageId, String accountId) async =>
+      Contact.fromJson(await _obj('add_shared_contact', {'message_id': messageId, 'account_id': accountId}));
 
   /// Username link / QR (no account number inside); created on first use, null without a username.
   Future<UsernameLink?> getUsernameLink() async {
@@ -824,12 +885,13 @@ class Backend {
   Future<void> clearConversation(String conversationId) => call('clear_conversation', {'conversation_id': conversationId});
 
   /// Group admins only: clears the history for every member (the group stays).
-  /// Destructive "for everyone" actions and wiping require the account password (checked by the core).
+  /// Clearing for everyone and wiping require the account password (checked by the core).
   Future<void> clearGroupForEveryone(String conversationId, String password) =>
       call('clear_group_for_everyone', {'conversation_id': conversationId, 'password': password});
   /// Direct chat: deleted on both sides (the peer applies it when online). Group: our messages for everyone.
-  Future<void> deleteConversationForEveryone(String conversationId, String password) =>
-      call('delete_conversation_for_everyone', {'conversation_id': conversationId, 'password': password});
+  /// Confirmed by the app's own question, without the password.
+  Future<void> deleteConversationForEveryone(String conversationId) =>
+      call('delete_conversation_for_everyone', {'conversation_id': conversationId});
   /// Every conversation, here and for the other side of each one.
   /// Opens the password-locked local database (app start).
   Future<void> unlock(String password) => call('unlock', {'password': password});
@@ -853,6 +915,45 @@ class Backend {
   Future<Conversation> botStart(String botId) async => Conversation.fromJson(await _obj('bot_start', {'bot_id': botId}));
   Future<Conversation> botStop(String botId) async => Conversation.fromJson(await _obj('bot_stop', {'bot_id': botId}));
   Future<void> botPress(String messageId, String data) => call('bot_press', {'message_id': messageId, 'data': data});
+
+  /// Sends a poll (features/polls): a question with 2-12 options, in a direct chat or a group.
+  Future<Message> pollSend(String conversationId, String question, List<String> options, {bool multi = false, String? replyTo}) async =>
+      Message.fromJson(await _obj('poll_send', {'conversation_id': conversationId, 'question': question, 'options': options, 'multi': multi, 'reply_to': replyTo}));
+
+  /// Our vote on a poll (replaces the earlier one, on every device); [] withdraws it.
+  Future<Message> pollVote(String messageId, List<String> options) async =>
+      Message.fromJson(await _obj('poll_vote', {'message_id': messageId, 'options': options}));
+
+  /// Closes a poll of ours.
+  Future<Message> pollClose(String messageId) async => Message.fromJson(await _obj('poll_close', {'message_id': messageId}));
+
+  /// Starts sharing this device's position live with a chat for [durationSecs] (900, 3600 or
+  /// 28800); see features/conversation/live_location.dart.
+  Future<Message> liveLocationStart(String conversationId, double lat, double lng, {double? accuracy, required int durationSecs}) async =>
+      Message.fromJson(await _obj('live_location_start',
+          {'conversation_id': conversationId, 'lat': lat, 'lng': lng, 'accuracy': accuracy, 'duration_secs': durationSecs}));
+
+  /// This device's position for a live location it started; false: throttled by the core.
+  Future<bool> liveLocationUpdate(String messageId, double lat, double lng, {double? accuracy}) async =>
+      (await call('live_location_update', {'message_id': messageId, 'lat': lat, 'lng': lng, 'accuracy': accuracy})) == true;
+
+  /// Stops one of our live locations (from any of our devices).
+  Future<Message> liveLocationStop(String messageId, {bool keepLast = false}) async =>
+      Message.fromJson(await _obj('live_location_stop', {'message_id': messageId, 'keep_last': keepLast}));
+
+  /// Our live locations still running (on any of our devices).
+  Future<List<ActiveLiveLocation>> liveLocationsActive() async =>
+      (await _list('live_locations_active')).map(ActiveLiveLocation.fromJson).toList();
+
+  /// What our server says about its map tiles.
+  Future<MapInfo> mapInfo() async => MapInfo.fromJson(await _obj('map_info'));
+
+  /// One map tile (PNG) through our server, anonymously.
+  Future<Uint8List> mapTile(int z, int x, int y) async => base64Decode('${await call('map_tile', {'z': z, 'x': x, 'y': y})}');
+
+  /// A new group with the same members and rules; [name] defaults to the same name.
+  Future<Conversation> cloneGroup(String conversationId, {String? name}) async =>
+      Conversation.fromJson(await _obj('clone_group', {'conversation_id': conversationId, 'name': name}));
 
   /// Answers a structured request we received (features/prompts). Final.
   Future<Message> promptAnswer(String messageId, List<String> options, String? text) async =>
@@ -887,6 +988,8 @@ class Backend {
     List<String>? contactIds,
     List<Mention>? mentions,
     bool viewOnce = false,
+    // View-once only: seconds it stays visible once opened (kVisibleForChoices).
+    int? visibleFor,
     // "I want to talk to a human" (a peer's virtual assistant answers this chat).
     bool wantsHuman = false,
   }) async =>
@@ -899,14 +1002,24 @@ class Backend {
         if (contactIds != null && contactIds.isNotEmpty) 'contact_ids': contactIds,
         if (mentions != null && mentions.isNotEmpty) 'mentions': mentions.map((m) => m.toJson()).toList(),
         if (viewOnce) 'view_once': true,
+        if (visibleFor != null && visibleFor > 0) 'visible_for': visibleFor,
         if (wantsHuman) 'wants_human': true,
       }));
   /// Opens incoming view-once media (once): marks it opened everywhere and returns the
   /// attachment with its local path. Call [viewOnceDone] when the viewer closes.
   Future<Attachment> openViewOnce(String messageId) async =>
       Attachment.fromJson(await _obj('open_view_once', {'message_id': messageId}));
-  /// The view-once viewer closed: the core securely deletes the media.
+  /// The view-once viewer closed: the core securely deletes the media (or the text).
   Future<void> viewOnceDone(String messageId) => call('view_once_done', {'message_id': messageId});
+  /// Opens an incoming view-once text (once): marks it opened everywhere and returns the text.
+  /// Call [viewOnceDone] when the viewer closes.
+  Future<ViewOnceText> openViewOnceText(String messageId) async =>
+      ViewOnceText.fromJson(await _obj('open_view_once_text', {'message_id': messageId}));
+  /// A screenshot ("screenshot") or a screen recording ("recording") was seen while this chat
+  /// was on screen ([viewOnce]: a view-once message was open). Returns whether the chat was told
+  /// (crates/chat-core/src/engine/screen_capture.rs decides).
+  Future<bool> reportScreenCapture(String conversationId, String kind, {bool viewOnce = false}) async =>
+      (await call('report_screen_capture', {'conversation_id': conversationId, 'kind': kind, 'view_once': viewOnce})) == true;
   Future<Message> editMessage(String messageId, String text, {List<Mention> mentions = const []}) async => Message.fromJson(
       await _obj('edit_message', {'message_id': messageId, 'text': text, 'mentions': mentions.map((m) => m.toJson()).toList()}));
   /// Every version of an edited message, oldest first (empty if it was never edited).

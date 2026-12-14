@@ -138,7 +138,7 @@ mod tests {
             assert!(!i.dnd_active());
             let st = i.set_dnd(now_ms() + 300).await?;
             assert!(st.until > 0 && i.dnd_active());
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            crate::platform::rt::sleep(std::time::Duration::from_millis(400)).await;
             assert!(!i.dnd_active(), "expired");
             assert_eq!(i.get_dnd().until, 0);
 

@@ -36,8 +36,8 @@ impl Inner {
     /// Deletes the media of temporary conversations (startup, exit, mode change).
     pub fn wipe_temp_media(&self) {
         let dir = self.temp_media_dir();
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::platform::fs::remove_dir_all(&dir);
+        let _ = crate::platform::fs::create_dir_all(&dir);
     }
 
     fn create_temp_tables(&self) -> Result<()> {
@@ -117,12 +117,12 @@ impl Inner {
     /// Moves message attachments between the stored and the temporary media folder and
     /// rewrites their paths (avatars stay).
     fn move_media(&self, from: &PathBuf, to: &PathBuf) -> Result<()> {
-        std::fs::create_dir_all(to)?;
-        if let Ok(entries) = std::fs::read_dir(from) {
+        crate::platform::fs::create_dir_all(to)?;
+        if let Ok(entries) = crate::platform::fs::read_dir(from) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
                 if !name.starts_with("avatar-") {
-                    let _ = std::fs::rename(e.path(), to.join(&name));
+                    let _ = crate::platform::fs::rename(e.path(), to.join(&name));
                 }
             }
         }

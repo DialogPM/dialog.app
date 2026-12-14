@@ -23,6 +23,7 @@ import '../../widgets/official_badge.dart';
 import '../../widgets/qr.dart';
 import '../../widgets/ui.dart';
 import '../groups/invite_pages.dart';
+import '../groups/group_types.dart';
 import '../settings/key_transparency.dart';
 import '../chats/chat_actions.dart';
 import '../chats/contact_picker.dart';
@@ -32,6 +33,7 @@ import '../conversation/conversation_page.dart';
 import '../conversation/lightbox.dart';
 import '../conversation/video_viewer.dart';
 import '../conversation/subtitle.dart';
+import '../../widgets/sensitive_screen.dart';
 
 class InfoPage extends ConsumerWidget {
   const InfoPage({super.key, required this.conversationId});
@@ -263,6 +265,19 @@ class _ChatToggles extends ConsumerWidget {
             on: conv.disappearingSeconds > 0,
             onToggle: timerLocked ? null : () => openDisappearingDialog(context, conv),
           ),
+        // Screenshot notices (core: engine/screen_capture.rs): a chat setting, groups: admins.
+        if (!conv.left && conv.bot == null)
+          ToggleRow(
+            icon: 'camera',
+            label: context.t('screenshotNotices.label'),
+            sub: timerLocked
+                ? '${context.t('screenshotNotices.hint')} ${context.t('screenshotNotices.byAdmins')}'
+                : context.t('screenshotNotices.hint'),
+            on: conv.screenshotNotices,
+            onToggle: timerLocked
+                ? null
+                : () => patchConversation(conv.id, ConversationSettingsPatch(screenshotNotices: !conv.screenshotNotices)),
+          ),
       ]),
     );
   }
@@ -443,6 +458,14 @@ class _ContactInfo extends ConsumerWidget {
   }
 }
 
+/// How a contact's key came to be trusted, in plain words.
+String trustOriginText(BuildContext context, TrustOrigin? origin) => switch (origin?.kind) {
+      'scanned' => context.t('trust.scanned'),
+      'compared' => context.t('trust.compared'),
+      'introduced' => context.t('trust.introduced', args: {'name': origin?.byName ?? ''}),
+      _ => context.t('trust.server'),
+    };
+
 /// Safety number section (12 groups of 5 digits) with a link to the verification screen.
 class _SafetySection extends ConsumerStatefulWidget {
   const _SafetySection({required this.accountId, required this.name});
@@ -468,6 +491,7 @@ class _SafetySectionState extends ConsumerState<_SafetySection> {
   Widget build(BuildContext context) {
     final t = context.tk;
     final verified = ref.watch(storeProvider.select((s) => s.contacts[widget.accountId]?.verified ?? false));
+    final origin = ref.watch(storeProvider.select((s) => s.contacts[widget.accountId]?.trustOrigin));
     final groups = _sn?.groups ?? const <String>[];
     return Sect(
       padding: const EdgeInsets.all(16),
@@ -480,6 +504,8 @@ class _SafetySectionState extends ConsumerState<_SafetySection> {
         ]),
         if (groups.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(vertical: 14), child: SafetyGrid(groups: groups)),
         Text(context.t('safety.compare', args: {'name': widget.name}), style: ts(12.5, color: t.muted, height: 1.45)),
+        const SizedBox(height: 8),
+        Text(trustOriginText(context, origin), style: ts(12.5, color: origin == null ? t.muted : t.accentText, height: 1.45)),
         const SizedBox(height: 12),
         ChipBtn(
           label: context.t(verified ? 'safety.review' : 'safety.verify'),
@@ -545,7 +571,7 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
   void _openScanner() {
     showAppDialog<void>(context, title: context.t('safety.scan'), builder: (ctx) => QrScanner(
           submitLabel: ctx.t('common.continue'),
-          onResult: (text) {
+          onResult: (text, _) {
             Navigator.of(ctx).pop();
             final ok = text.trim() == _sn?.qrPayload;
             setState(() => _scan = ok ? 'match' : 'mismatch');
@@ -558,7 +584,9 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
   Widget build(BuildContext context) {
     final t = context.tk;
     final sn = _sn;
-    return PaneScaffold(
+    // Comparing safety numbers: no tapping through another app's overlay (services/security.dart).
+    return SensitiveScreen(
+        child: PaneScaffold(
       header: PaneHeader(title: context.t('safety.title')),
       body: sn == null
           ? const Spinner()
@@ -602,13 +630,30 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
                 onPressed: () => _setVerified(!sn.verified),
               ),
             ]),
-    );
+    ));
   }
 }
 
 // ---------------------------------------------------------------------------
 // group
 // ---------------------------------------------------------------------------
+
+/// A new group with the same members and rules (the core copies only confirmed members).
+Future<void> _cloneGroup(BuildContext context, GroupInfo group) async {
+  final name = await showTextEdit(
+    context,
+    title: tr('groupClone.action'),
+    initial: group.name,
+    label: tr('groupClone.name'),
+    description: tr('groupClone.explain'),
+    maxLength: 100,
+  );
+  if (name == null || name.isEmpty) return;
+  final conv = await attempt(() => backend.cloneGroup(group.conversationId, name: name));
+  if (conv == null) return;
+  store.upsertConversation(conv);
+  openChat(conv.id);
+}
 
 Future<void> _updateGroup(String conversationId, {String? name, String? description, String? avatarPath, GroupSettings? settings}) async {
   final g = await attempt(() => backend.updateGroup(conversationId, name: name, description: description, avatarPath: avatarPath, settings: settings));
@@ -760,6 +805,13 @@ class _GroupInfoState extends ConsumerState<_GroupInfo> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: Text(context.t('group.settings'), style: ts(12.5, weight: 600, color: t.muted)),
             ),
+            GroupTypePicker(
+              value: groupTypeOf(onlyAdminsSend: group.settings.onlyAdminsSend, onlyAdminsEdit: group.settings.onlyAdminsEdit),
+              onPick: (type) {
+                final (send, edit) = presetRules(type);
+                _updateGroup(conv.id, settings: group.settings.copyWith(onlyAdminsSend: send, onlyAdminsEdit: edit));
+              },
+            ),
             ToggleRow(
               label: context.t('group.onlyAdminsSend'),
               sub: context.t('group.onlyAdminsSendHint'),
@@ -835,6 +887,26 @@ class _GroupInfoState extends ConsumerState<_GroupInfo> {
           for (final m in members) _MemberRow(m: m, group: group, amAdmin: amAdmin, contact: contacts[m.accountId], profile: profile),
         ]),
       ),
+      if (!conv.left && group.conference == null && (amAdmin || !group.settings.hideMembers))
+        Sect(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Tap(
+            key: const ValueKey('clone-group'),
+            onTap: () => _cloneGroup(context, group),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(children: [
+              AppIcon('copy', size: 19, color: t.muted),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(context.t('groupClone.action'), style: ts(14.5, weight: 550, color: t.ink)),
+                  const SizedBox(height: 2),
+                  Text(context.t('groupClone.hint'), style: ts(12.5, color: t.muted, height: 1.4)),
+                ]),
+              ),
+            ]),
+          ),
+        ),
       Sect(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: !conv.left

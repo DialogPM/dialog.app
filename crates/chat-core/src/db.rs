@@ -371,6 +371,78 @@ ALTER TABLE conversations ADD COLUMN agent_commands_json TEXT;
 -- the legacy session is never deleted, its messages are (`cleared_at`: up to when, ms).
 ALTER TABLE chat_sessions ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE chat_sessions ADD COLUMN cleared_at INTEGER NOT NULL DEFAULT 0;
+"#, r#"
+-- 28: how a contact's key came to be trusted (engine/trust.rs): a JSON TrustOrigin
+-- ({"kind": "scanned" | "compared" | "introduced" | "server", "by", "at"}); NULL: never said.
+ALTER TABLE contacts ADD COLUMN trust_origin TEXT;
+"#, r#"
+-- 29: polls (engine/polls.rs). `polls`: the poll of a message (a JSON Poll), or, with `json`
+-- NULL, a placeholder for votes that arrived before their poll (kept a week at most).
+-- `poll_votes`: every vote and close received, one row per message (`vote_id` = its message
+-- id, "close:<id>" for a close; `voted_at`: the sender's clock, ms; `options_json`: the
+-- chosen option ids, [] = vote withdrawn). The current votes and whether the poll is closed
+-- are worked out from these rows alone (engine/polls.rs `tally`), whatever order they came in.
+CREATE TABLE polls (
+    message_id      TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    json            TEXT,
+    created_at      INTEGER NOT NULL
+);
+CREATE TABLE poll_votes (
+    poll_id      TEXT NOT NULL,
+    account_id   TEXT NOT NULL,
+    vote_id      TEXT NOT NULL,
+    voted_at     INTEGER NOT NULL,
+    options_json TEXT NOT NULL,
+    PRIMARY KEY (poll_id, account_id, vote_id)
+);
+CREATE TRIGGER polls_message_gone AFTER DELETE ON messages
+BEGIN
+    DELETE FROM polls WHERE message_id = OLD.id;
+    DELETE FROM poll_votes WHERE poll_id = OLD.id;
+END;
+-- Deleted for everyone by a group admin (engine/receive.rs): the admin's account id.
+ALTER TABLE messages ADD COLUMN deleted_by TEXT;
+"#, r#"
+-- 30: view-once texts (engine/view_once.rs) keep their text in `body` until opened and closed.
+-- `visible_for`: seconds a view-once message stays visible once opened (0: until it is closed).
+ALTER TABLE messages ADD COLUMN visible_for INTEGER NOT NULL DEFAULT 0;
+-- Screenshot notices (engine/screen_capture.rs): whether a screenshot of disappearing
+-- messages in this chat is announced to its members (view-once messages: always).
+ALTER TABLE conversations ADD COLUMN screenshot_notices INTEGER NOT NULL DEFAULT 1;
+"#, r#"
+-- 31: live locations (engine/live_location.rs). One row per live location message; its latest
+-- position is the message's own `location_json` (older positions are never kept). `until`: when
+-- it ends by itself (the sender's clock); `last_at`/`last_id`: the sender's timestamp and the
+-- message id of the latest position applied (updates are ordered by them); `ended_at`: when it
+-- ended (stopped, or `until` passed); `keep_last`: the sender left the last position in the
+-- chat. `pending`: a stop that arrived before its live location (`until` 0), dropped after a
+-- day. `sent_*`: on the sharer's device, the last position sent (throttling).
+CREATE TABLE live_locations (
+    message_id      TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    sender          TEXT NOT NULL,
+    sender_device   INTEGER NOT NULL DEFAULT 0,
+    until           INTEGER NOT NULL,
+    last_at         INTEGER NOT NULL DEFAULT 0,
+    last_id         TEXT NOT NULL DEFAULT '',
+    accuracy        REAL,
+    ended_at        INTEGER,
+    keep_last       INTEGER NOT NULL DEFAULT 0,
+    pending         INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    sent_lat        REAL,
+    sent_lng        REAL,
+    sent_local_at   INTEGER
+);
+CREATE TRIGGER live_locations_message_gone AFTER DELETE ON messages
+BEGIN
+    DELETE FROM live_locations WHERE message_id = OLD.id;
+END;
+"#, r#"
+-- 32: public groups (engine/invites.rs): the name (@name) under which the group's admins
+-- published its invite link, as the server reports it; NULL for a private group.
+ALTER TABLE groups ADD COLUMN public_name TEXT;
 "#];
 
 pub struct Db {
@@ -379,6 +451,7 @@ pub struct Db {
 
 impl Db {
     /// Opens (or creates) the encrypted database with a 32-byte key.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self> {
         let conn = Connection::open(path)?;
         // Wipe SQLCipher's buffers on free and keep key material out of swap.
@@ -394,6 +467,7 @@ impl Db {
 
     /// Writes this (in-memory) database to `path`, encrypted with `key` from the first byte:
     /// nothing is ever stored unencrypted or under another key.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn export_to(&self, path: &Path, key: &[u8; 32]) -> Result<()> {
         let p = path.to_string_lossy().replace('\'', "''");
         self.conn.execute_batch(&format!(
@@ -419,9 +493,84 @@ impl Db {
         Self::init(Connection::open_in_memory()?)
     }
 
+    /// Browser: the file on OPFS through SQLite3MultipleCiphers (platform/web), in the
+    /// SQLCipher 4 format with the same raw 32-byte key as on the desktop.
+    #[cfg(target_arch = "wasm32")]
+    fn open_keyed(path: &Path, key: &[u8; 32]) -> Result<Connection> {
+        use rusqlite::OpenFlags;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags_and_vfs(path, flags, crate::platform::web::ENCRYPTED_VFS)?;
+        conn.execute_batch(&format!("PRAGMA cipher = 'sqlcipher'; PRAGMA legacy = 4; PRAGMA key = \"x'{}'\";", hex::encode(key)))?;
+        // A wrong key shows only when the first page is read.
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))?;
+        Ok(conn)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self> {
+        Self::init(Self::open_keyed(path, key)?)
+    }
+
+    /// Browser version of the export (SQLite3MultipleCiphers has no `sqlcipher_export`): the
+    /// schema and every row are copied into a new database encrypted with `key` from its first
+    /// page; triggers last, so that copying fires none.
+    #[cfg(target_arch = "wasm32")]
+    pub fn export_to(&self, path: &Path, key: &[u8; 32]) -> Result<()> {
+        use rusqlite::types::Value;
+        let dest = Self::open_keyed(path, key)?;
+        let items: Vec<(String, String, String)> = {
+            let mut st = self.conn.prepare(
+                "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                 ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, rowid",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let tx = dest.unchecked_transaction()?;
+        let copy = |table: &str| -> Result<()> {
+            let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+            let mut src = self.conn.prepare(&format!("SELECT * FROM {quoted}"))?;
+            let n = src.column_count();
+            if n == 0 {
+                return Ok(());
+            }
+            let marks = vec!["?"; n].join(", ");
+            let mut ins = tx.prepare(&format!("INSERT INTO {quoted} VALUES ({marks})"))?;
+            let mut rows = src.query([])?;
+            while let Some(row) = rows.next()? {
+                let vals: Vec<Value> = (0..n).map(|i| row.get::<_, Value>(i)).collect::<std::result::Result<_, _>>()?;
+                ins.execute(rusqlite::params_from_iter(vals))?;
+            }
+            Ok(())
+        };
+        for (kind, name, sql) in &items {
+            if kind == "table" {
+                tx.execute_batch(sql)?;
+                copy(name)?;
+            }
+        }
+        let has_seq: bool = self.conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_sequence'", [], |r| r.get::<_, i64>(0))? > 0;
+        if has_seq {
+            tx.execute_batch("DELETE FROM sqlite_sequence;")?;
+            copy("sqlite_sequence")?;
+        }
+        for (kind, _, sql) in &items {
+            if kind != "table" {
+                tx.execute_batch(sql)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn init(conn: Connection) -> Result<Self> {
+        // The OPFS VFS has no shared memory for a WAL: a rollback journal (platform/web).
+        #[cfg(target_arch = "wasm32")]
+        conn.execute_batch("PRAGMA journal_mode = TRUNCATE;")?;
+        #[cfg(not(target_arch = "wasm32"))]
+        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; \
+            " PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; \
              PRAGMA temp_store = MEMORY;",
         )?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL);")?;

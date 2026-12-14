@@ -16,7 +16,9 @@ import '../features/onboarding/onboarding.dart';
 import '../features/onboarding/setup_screen.dart';
 import '../l10n/i18n.dart';
 import '../services/media.dart';
+import '../services/app_icon.dart' show applyNotificationDisguise;
 import '../services/security.dart';
+import '../state/live_location.dart' show liveLocationsVisible;
 import '../state/actions.dart';
 import '../services/ongoing_call.dart';
 import '../state/background.dart';
@@ -53,6 +55,7 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
     _lifecycle = AppLifecycleListener(
       onHide: () {
         appInForeground = false;
+        liveLocationsVisible(false);
         onAppHidden();
         setAppHidden(true);
         // Left the app during a call: the call notification drops down once as a banner.
@@ -61,15 +64,18 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
       },
       onShow: () {
         appInForeground = true;
+        liveLocationsVisible(true);
         setAppHidden(false);
         onAppVisible();
       },
       onPause: () {
         appInForeground = false;
+        liveLocationsVisible(false);
         setAppHidden(true);
       },
       onResume: () {
         appInForeground = true;
+        liveLocationsVisible(true);
         setAppHidden(false);
         onAppVisible();
       },
@@ -176,6 +182,10 @@ class _RootState extends ConsumerState<_Root> {
       if (!locked) unawaited(userLinks.drain());
     });
     ref.listen(prefsProvider.select((p) => p.screenSecurity), (_, on) => unawaited(applyScreenSecurity(on)));
+    ref.listen(
+      prefsProvider.select((p) => (p.appIcon, p.neutralNotifications, p.language)),
+      (_, v) => applyNotificationDisguise(currentLanguage, v.$1, v.$2),
+    );
     final appState = ref.watch(storeProvider.select((s) => s.appState));
     ref.listen(storeProvider.select((s) => s.appState?.status), (prev, next) {
       // Signed out: drop every page of the old session.

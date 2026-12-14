@@ -1,6 +1,7 @@
 // Dialog mobile: startup. Initializes the Rust core (flutter_rust_bridge), the encrypted
 // database key, preferences, notifications and optional push, then runs the app.
 
+import 'services/screen_capture.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -20,6 +21,7 @@ import 'services/media.dart';
 import 'services/notifications.dart';
 import 'services/push.dart';
 import 'services/secret_store.dart';
+import 'services/app_icon.dart' show applyNotificationDisguise;
 import 'services/security.dart';
 import 'src/rust/api/core.dart' as core;
 import 'src/rust/frb_generated.dart';
@@ -66,6 +68,8 @@ Future<void> main() async {
     prefsFilePath = '$dataDir/prefs.json';
     currentLanguage = container.read(prefsProvider).language ?? systemLanguage();
     unawaited(applyScreenSecurity(container.read(prefsProvider).screenSecurity));
+    final startPrefs = container.read(prefsProvider);
+    applyNotificationDisguise(currentLanguage, startPrefs.appIcon, startPrefs.neutralNotifications);
     // Every locale bundled with intl: dates follow the language chosen in the app.
     await initializeDateFormatting();
 
@@ -97,6 +101,8 @@ Future<void> main() async {
     await Push.instance.init();
     // Username links (https://dialog.pm/@name) that open the app.
     unawaited(userLinks.start());
+    // Screenshot notices of view-once and disappearing messages (iOS, Android 14+).
+    startScreenCaptureNotices();
     onSessionStarted = () {
       unawaited(Notifications.instance.requestPermission());
       unawaited(onPushSessionStarted());

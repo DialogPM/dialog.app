@@ -14,7 +14,14 @@ import 'view_once_viewer.dart';
 /// Chat list / bubble label of a view-once message: "View-once photo" / "View-once video" /
 /// "Voice message · view once".
 String viewOnceLabel(String kind, String lang) => translate(
-    lang, kind == 'voice' ? 'viewOnce.voice' : kind == 'video' ? 'mobile.viewOnce.video' : 'mobile.viewOnce.photo');
+    lang,
+    kind == 'voice'
+        ? 'viewOnce.voice'
+        : kind == 'video'
+            ? 'mobile.viewOnce.video'
+            : kind == 'text'
+                ? 'viewOnce.text'
+                : 'mobile.viewOnce.photo');
 
 bool _isVideo(Message m) => m.kind == 'video' || (m.attachments.isNotEmpty && m.attachments.first.isVideo);
 
@@ -75,15 +82,23 @@ class ViewOnceBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final voice = m.kind == 'voice';
-    final video = !voice && _isVideo(m);
+    // A view-once text: no attachment at all.
+    final textOnce = m.attachments.isEmpty;
+    final video = !voice && !textOnce && _isVideo(m);
     final state = m.viewOnce;
     final canOpen = !m.outgoing && state == 'unopened';
     final String title;
     String? subtitle;
     if (m.outgoing) {
-      title = context.t(voice ? 'viewOnce.voice' : video ? 'mobile.viewOnce.video' : 'mobile.viewOnce.photo');
+      title = context.t(textOnce ? 'viewOnce.text' : voice ? 'viewOnce.voice' : video ? 'mobile.viewOnce.video' : 'mobile.viewOnce.photo');
       if (state == 'opened') subtitle = context.t('mobile.viewOnce.opened');
       if (state == 'expired') subtitle = context.t('mobile.viewOnce.expired');
+    } else if (textOnce && canOpen) {
+      title = context.t('viewOnce.viewText');
+      subtitle = m.visibleFor != null ? context.t('viewOnce.visibleForHint', args: {'seconds': m.visibleFor}) : context.t('viewOnce.text');
+    } else if (textOnce) {
+      title = context.t('viewOnce.text');
+      subtitle = context.t(state == 'expired' ? 'mobile.viewOnce.expired' : 'mobile.viewOnce.opened');
     } else if (canOpen) {
       title = context.t(voice ? 'viewOnce.voice' : video ? 'mobile.viewOnce.viewVideo' : 'mobile.viewOnce.viewPhoto');
       if (voice) subtitle = context.t('viewOnce.tapToListen');

@@ -67,7 +67,8 @@ class _ShareContactsPageState extends State<ShareContactsPage> {
 
 /// Contact cards inside a message bubble.
 class ContactCards extends StatelessWidget {
-  const ContactCards({super.key, required this.contacts, required this.fg, required this.meta, required this.link});
+  const ContactCards({super.key, required this.messageId, required this.contacts, required this.fg, required this.meta, required this.link});
+  final String messageId;
   final List<SharedContact> contacts;
   final Color fg;
   final Color meta;
@@ -77,13 +78,14 @@ class ContactCards extends StatelessWidget {
   Widget build(BuildContext context) => SizedBox(
         width: 270,
         child: Column(children: [
-          for (final c in contacts) _ContactCard(c: c, fg: fg, meta: meta, link: link),
+          for (final c in contacts) _ContactCard(messageId: messageId, c: c, fg: fg, meta: meta, link: link),
         ]),
       );
 }
 
 class _ContactCard extends ConsumerStatefulWidget {
-  const _ContactCard({required this.c, required this.fg, required this.meta, required this.link});
+  const _ContactCard({required this.messageId, required this.c, required this.fg, required this.meta, required this.link});
+  final String messageId;
   final SharedContact c;
   final Color fg;
   final Color meta;
@@ -96,11 +98,12 @@ class _ContactCard extends ConsumerStatefulWidget {
 class _ContactCardState extends ConsumerState<_ContactCard> {
   bool _busy = false;
 
-  /// Adds the person (saved under the card's name). The number is resolved by the server and
-  /// that account, not the id written in the card, is the one we open.
+  /// Adds the person (saved under the card's name). The core checks the key the card carries
+  /// against the one the server gives (`key_mismatch`: nobody is added) and notes who
+  /// introduced them.
   Future<String?> _ensureContact(Contact? known) async {
     if (known != null) return known.accountId;
-    final added = await attempt(() => backend.addContactByNumber(widget.c.number, name: widget.c.name));
+    final added = await attempt(() => backend.addSharedContact(widget.messageId, widget.c.accountId));
     if (added == null) return null;
     store.upsertContact(added);
     return added.accountId;

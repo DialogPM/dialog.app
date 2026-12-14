@@ -19,6 +19,12 @@
 //! local data is locked with the password. A profile whose data is wiped (log out, device
 //! removed, account deleted, forgotten password) leaves the registry.
 //!
+//! The registry also holds the device's guard (crate::guard): the emergency password and the
+//! wipe after wrong passwords. Every password typed to open an account goes through
+//! [`Profiles::open`], [`Profiles::open_by_number`] or [`Profiles::app_unlock`], which check it
+//! against the account and the guard at the same time and destroy hidden accounts when the
+//! guard says so ([`Profiles::destroy_sensitive`]).
+//!
 //! Nothing here depends on a particular async runtime: blocking work (starting a core, the
 //! Argon2 hash) runs on a short-lived thread.
 
@@ -31,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::engine::local_lock;
+use crate::guard::{Guard, Outcome, WipeScope};
 use crate::secrets::Secrets;
 use crate::{Core, CoreConfig, CoreError, ErrorCode, EventSink};
 
@@ -44,6 +51,9 @@ const LOCK_FILES: &[&str] = &["chat.db.lock", "chat.db.lock.tmp"];
 /// Files a profile's data is made of (also the legacy profile inside the base directory).
 const DATA_FILES: &[&str] = &["chat.db", "chat.db-wal", "chat.db-shm", "chat.db.lock", "chat.db.lock.tmp", "chat.db.lock.part", "chat.db.auto", "chat.db.auto.part", "db.key"];
 const DATA_DIRS: &[&str] = &["media", "media-temp"];
+/// Files that hold or wrap a profile's keys: overwritten before they are deleted when a
+/// profile is destroyed (the database and media cannot be decrypted once they are gone).
+const KEY_FILES: &[&str] = &["chat.db.lock", "chat.db.lock.tmp", "chat.db.lock.part", "db.key"];
 /// Commands after which the active profile's registry entry may need to be created or updated
 /// (the account was just set up, its data locked, or its name changed).
 const REFRESH_AFTER: &[&str] = &[
@@ -59,11 +69,11 @@ const REFRESH_AFTER: &[&str] = &[
 ];
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    crate::platform::time::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 fn has_lock(dir: &Path) -> bool {
-    LOCK_FILES.iter().any(|f| dir.join(f).exists())
+    LOCK_FILES.iter().any(|f| crate::platform::fs::exists(dir.join(f)))
 }
 
 fn server_host(url: &str) -> Option<String> {
@@ -81,6 +91,7 @@ fn number_hash(number: &str, salt_hex: &str) -> Option<String> {
 }
 
 /// Runs blocking work on its own thread and waits for it without blocking the caller's runtime.
+#[cfg(not(target_arch = "wasm32"))]
 async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
@@ -90,6 +101,12 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
         })
         .map_err(|e| err("internal", &e.to_string()))?;
     rx.await.map_err(|e| err("internal", &e.to_string()))
+}
+
+/// The browser has no threads: the work runs in place (in the core's Web Worker).
+#[cfg(target_arch = "wasm32")]
+async fn blocking<R: 'static>(f: impl FnOnce() -> R + 'static) -> Result<R, String> {
+    Ok(f())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -134,6 +151,9 @@ pub struct Registry {
     pub version: u32,
     #[serde(default)]
     pub profiles: Vec<ProfileEntry>,
+    /// The emergency password and the wipe after wrong passwords (crate::guard).
+    #[serde(default)]
+    pub guard: Guard,
 }
 
 /// A profile as listed on the start screen.
@@ -157,7 +177,7 @@ impl Registry {
     /// Reads the registry; a missing or unreadable file gives an empty one (the profiles on disk
     /// are found again by [`Registry::reconcile`]).
     pub fn load(base: &Path) -> Self {
-        match std::fs::read(base.join(REGISTRY_FILE)) {
+        match crate::platform::fs::read(base.join(REGISTRY_FILE)) {
             Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|e| {
                 log::warn!("unreadable profile list, rebuilding it: {e}");
                 Self::default()
@@ -171,13 +191,13 @@ impl Registry {
         use std::io::Write;
         let path = base.join(REGISTRY_FILE);
         let tmp = base.join(format!("{REGISTRY_FILE}.tmp"));
-        let data = serde_json::to_vec_pretty(&Registry { version: 1, profiles: self.profiles.clone() })?;
+        let data = serde_json::to_vec_pretty(&Registry { version: 1, profiles: self.profiles.clone(), guard: self.guard.clone() })?;
         {
-            let mut f = std::fs::File::create(&tmp)?;
+            let mut f = crate::platform::fs::File::create(&tmp)?;
             f.write_all(&data)?;
             f.sync_all()?;
         }
-        std::fs::rename(&tmp, &path)
+        crate::platform::fs::rename(&tmp, &path)
     }
 
     pub fn get(&self, id: &str) -> Option<&ProfileEntry> {
@@ -204,10 +224,10 @@ impl Registry {
             let id = if self.get(LEGACY_ID).is_none() { LEGACY_ID.to_string() } else { new_id() };
             self.profiles.push(ProfileEntry { id, dir: String::new(), ..Default::default() });
         }
-        if let Ok(entries) = std::fs::read_dir(base.join(PROFILES_DIR)) {
+        if let Ok(entries) = crate::platform::fs::read_dir(base.join(PROFILES_DIR)) {
             let mut found: Vec<String> = entries
                 .filter_map(|e| e.ok())
-                .filter(|e| e.path().is_dir() && has_lock(&e.path()))
+                .filter(|e| crate::platform::fs::is_dir(e.path()) && has_lock(&e.path()))
                 .filter_map(|e| e.file_name().to_str().map(str::to_string))
                 .collect();
             found.sort();
@@ -241,6 +261,15 @@ impl Registry {
             .collect();
         list.sort_by(|a, b| b.last_used.cmp(&a.last_used));
         list
+    }
+
+    /// The profiles a wipe of `scope` destroys (crate::guard), as (id, dir).
+    pub fn wipe_targets(&self, scope: WipeScope) -> Vec<(String, String)> {
+        self.profiles
+            .iter()
+            .filter(|p| scope == WipeScope::All || p.hidden)
+            .map(|p| (p.id.clone(), p.dir.clone()))
+            .collect()
     }
 
     /// The profile of an account number (hidden or not), by its salted hash.
@@ -277,27 +306,66 @@ fn delete_profile_data(base: &Path, rel: &str, secrets: &Secrets) {
     local_lock::forget_saved_key(&base.join(rel), secrets);
     if rel.is_empty() {
         for f in DATA_FILES {
-            let _ = std::fs::remove_file(base.join(f));
+            let _ = crate::platform::fs::remove_file(base.join(f));
         }
         for d in DATA_DIRS {
-            let _ = std::fs::remove_dir_all(base.join(d));
+            let _ = crate::platform::fs::remove_dir_all(base.join(d));
         }
-    } else if let Err(e) = std::fs::remove_dir_all(base.join(rel)) {
+    } else if let Err(e) = crate::platform::fs::remove_dir_all(base.join(rel)) {
         log::warn!("could not delete profile {rel}: {e}");
     }
+}
+
+/// Overwrites a small file with random bytes (flushed to disk), then deletes it. On flash
+/// storage the old blocks may survive the overwrite (wear levelling): what matters is that the
+/// file is gone from the file system and the key it held from every place the app can reach.
+fn shred_file(path: &Path) {
+    use std::io::Write;
+    if let Ok(len) = std::fs::metadata(path).map(|m| m.len().min(1 << 20) as usize) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path) {
+            let mut buf = Vec::with_capacity(len + 32);
+            while buf.len() < len {
+                buf.extend_from_slice(&rand::random::<[u8; 32]>());
+            }
+            buf.truncate(len);
+            let _ = f.write_all(&buf).and_then(|_| f.sync_all());
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// Destroys a profile's local data for good: first its keys (the saved key in the system's
+/// secret store, then the lock files, overwritten), after which nothing on this device can
+/// decrypt its database or media; then the files themselves, on a background thread (a large
+/// media folder takes a while; a directory left half-deleted by a crash holds no lock and is
+/// removed at the next start, see [`remove_orphans`]).
+fn shred_profile(base: &Path, rel: &str, secrets: &Secrets) -> Option<std::thread::JoinHandle<()>> {
+    if !is_safe_rel_dir(rel) {
+        return None;
+    }
+    let dir = base.join(rel);
+    local_lock::forget_saved_key(&dir, secrets);
+    for f in KEY_FILES {
+        shred_file(&dir.join(f));
+    }
+    // Names the account's server: it goes too (the legacy profile's copy sits in the base
+    // directory, outside the files deleted below).
+    shred_file(&dir.join(crate::revocation::FILE));
+    let (base, rel, secrets) = (base.to_path_buf(), rel.to_string(), secrets.clone());
+    std::thread::Builder::new().name("profiles-wipe".into()).spawn(move || delete_profile_data(&base, &rel, &secrets)).ok()
 }
 
 /// Removes directories under `profiles/` that hold no account (left by blank profiles that
 /// were never set up, or whose data was wiped), except `keep` (the active one).
 fn remove_orphans(base: &Path, registry: &Registry, keep: Option<&str>, secrets: &Secrets) {
-    let Ok(entries) = std::fs::read_dir(base.join(PROFILES_DIR)) else { return };
+    let Ok(entries) = crate::platform::fs::read_dir(base.join(PROFILES_DIR)) else { return };
     for e in entries.filter_map(|e| e.ok()) {
         let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
         let rel = format!("{PROFILES_DIR}/{name}");
         if Some(rel.as_str()) == keep || registry.profiles.iter().any(|p| p.dir == rel) || has_lock(&e.path()) {
             continue;
         }
-        if e.path().is_dir() {
+        if crate::platform::fs::is_dir(e.path()) {
             delete_profile_data(base, &rel, secrets);
         }
     }
@@ -373,6 +441,8 @@ pub struct Profiles {
     /// [`Profiles::auto_open_at_start`] ran (once per run of the app: "Switch account" must
     /// land on the start screen, not reopen the same profile).
     auto_tried: AtomicBool,
+    /// Background deletions of destroyed profiles ([`shred_profile`]), joined by the tests.
+    cleanup: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 /// Error strings in the `"<code>: <message>"` form the UIs parse (backend.ts / backend.dart).
@@ -390,9 +460,10 @@ impl Profiles {
     /// [`Profiles::start`] with the operating system's secret store (crate::secrets), where
     /// "remember the password on this device" keeps a profile's key (engine/local_lock.rs).
     pub fn start_with_secrets(base: PathBuf, default_server_url: String, platform: String, sink: Arc<dyn EventSink>, secrets: Secrets) -> crate::Result<Self> {
-        std::fs::create_dir_all(&base)?;
+        crate::platform::fs::create_dir_all(&base)?;
         let mut reg = Registry::load(&base);
-        if reg.reconcile(&base) {
+        let guard_filled = reg.guard.ensure();
+        if reg.reconcile(&base) | guard_filled {
             if let Err(e) = reg.save(&base) {
                 log::error!("cannot save the profile list: {e}");
             }
@@ -413,6 +484,7 @@ impl Profiles {
             switching: Default::default(),
             keys: Default::default(),
             auto_tried: AtomicBool::new(false),
+            cleanup: Default::default(),
         })
     }
 
@@ -527,6 +599,31 @@ impl Profiles {
                 self.switch_to(&r.id).await.and_then(|_| done())
             }
             "profiles_check_revoked" => Ok(serde_json::json!({ "wiped": self.check_revoked().await })),
+            "app_lock_unlock" => {
+                let r: PasswordReq = parse(req)?;
+                serde_json::to_value(self.app_unlock(&r.password).await?).map_err(|e| err("internal", &e.to_string()))
+            }
+            "app_lock_biometric_ok" => {
+                self.app_unlock_biometric();
+                done()
+            }
+            "guard_get" => serde_json::to_value(self.guard_settings()).map_err(|e| err("internal", &e.to_string())),
+            "guard_set_duress" => {
+                let r: SetDuressReq = parse(req)?;
+                self.set_duress(&r.password, &r.duress).await.and_then(|_| done())
+            }
+            "guard_clear_duress" => {
+                let r: PasswordReq = parse(req)?;
+                self.clear_duress(&r.password).await.and_then(|_| done())
+            }
+            "guard_set_duress_all" => {
+                let r: SetDuressAllReq = parse(req)?;
+                serde_json::to_value(self.set_duress_all(&r.password, r.all).await?).map_err(|e| err("internal", &e.to_string()))
+            }
+            "guard_set_attempts" => {
+                let r: SetAttemptsReq = parse(req)?;
+                serde_json::to_value(self.set_attempts(&r.password, r.max_attempts, r.wipe).await?).map_err(|e| err("internal", &e.to_string()))
+            }
             // Stateless: runs off the core thread (it takes ~1 s per minute of audio).
             "voice_mask" => {
                 let r: VoiceMaskReq = parse(req)?;
@@ -587,12 +684,22 @@ impl Profiles {
 
     /// Opens a profile with its password and makes it the active one. On a wrong password
     /// nothing changes. `remember`: also turn on "remember the password on this device" for it
-    /// (the password just entered is the proof; engine/local_lock.rs).
+    /// (the password just entered is the proof; engine/local_lock.rs). The password is also
+    /// checked against the guard (crate::guard): the emergency password destroys the hidden
+    /// profiles and opens this one if it can be opened without its password (see
+    /// [`Profiles::password_attempt`]); wrong passwords count towards the wipe.
     pub async fn open(&self, id: &str, password: &str, remember: bool) -> Result<(), String> {
         let _guard = self.switching.lock().await;
         let Some(entry) = self.store.read(|r| r.get(id).cloned()) else {
             return Err(err("not_found", "no such profile on this device"));
         };
+        self.password_attempt(Some(&entry), password, remember).await
+    }
+
+    /// Checks `password` for `entry`: unlocks it (a new core, or the active one checked again)
+    /// and returns the core to swap in (None: `entry` is the active profile). Wrong password:
+    /// "invalid_password", with nothing changed.
+    async fn try_unlock(&self, entry: &ProfileEntry, password: &str, remember: bool) -> Result<Option<Active>, String> {
         let current = self.current();
         if current.rel == entry.dir {
             // Already active: the password must still be right.
@@ -614,8 +721,7 @@ impl Profiles {
                 })
                 .await
                 .map_err(|e| e.to_string())?;
-            self.refresh(&current, true).await;
-            return Ok(());
+            return Ok(None);
         }
         let (base, store, sink, secrets) = (self.base.clone(), self.store.clone(), self.sink.clone(), self.secrets.clone());
         let (server, platform, entry_id, entry_dir) = (self.default_server_url.clone(), self.platform.clone(), entry.id.clone(), entry.dir.clone());
@@ -635,9 +741,305 @@ impl Profiles {
             next.core.shutdown().await;
             return Err(e.to_string());
         }
+        Ok(Some(next))
+    }
+
+    /// One password typed on the start screen (the switch lock is held). `entry`: the profile
+    /// it should open (None: no profile matches, e.g. an unknown account number; the answer is
+    /// then a wrong password). The attempt is counted before anything is checked; the account
+    /// and the emergency password are checked at the same time (the answer takes as long
+    /// either way):
+    /// - the account's password: opens it, the count goes back to 0;
+    /// - else the emergency password: every hidden profile is destroyed (also `entry` if it is
+    ///   hidden), then `entry` opens if this device can open it without its password (its key
+    ///   is still in memory from earlier in this run, or "remember the password" is on), with
+    ///   its disappearing and view-once messages deleted; otherwise the answer is the same as
+    ///   for a wrong password;
+    /// - else a wrong password, and when it is the last one allowed, the wipe.
+    async fn password_attempt(&self, entry: Option<&ProfileEntry>, password: &str, remember: bool) -> Result<(), String> {
+        let wrong = || err("invalid_password", "wrong account number or password");
+        let before = self.begin_attempt();
+        let guard = self.store.read(|r| r.guard.clone());
+        let pw = password.to_string();
+        let duress = blocking(move || guard.is_duress(&pw));
+        let real = async {
+            match entry {
+                Some(e) => self.try_unlock(e, password, remember).await,
+                None => Err(wrong()),
+            }
+        };
+        let (real, duress) = tokio::join!(real, duress);
+        let duress = duress.unwrap_or(false);
+        match real {
+            Ok(next) => {
+                self.finish_attempt(true, duress);
+                match next {
+                    Some(next) => {
+                        self.swap(next.clone()).await;
+                        self.refresh(&next, true).await;
+                    }
+                    None => {
+                        let current = self.current();
+                        self.refresh(&current, true).await;
+                    }
+                }
+                Ok(())
+            }
+            Err(e) if e.starts_with("invalid_password") => match self.finish_attempt(false, duress) {
+                Outcome::Duress => {
+                    let all = self.store.read(|r| r.guard.duress_all);
+                    self.destroy_sensitive(WipeScope::Hidden, all).await;
+                    if let Some(entry) = entry.filter(|e| !e.hidden) {
+                        if self.open_saved(entry).await {
+                            let _ = self.core().run(move |i| async move { i.purge_for_guard(all).map(|_| ()) }).await;
+                            return Ok(());
+                        }
+                    }
+                    Err(e)
+                }
+                Outcome::Wrong { wipe: Some(scope) } => {
+                    self.destroy_sensitive(scope, false).await;
+                    Err(e)
+                }
+                _ => Err(e),
+            },
+            Err(e) => {
+                // Not a password answer (the data could not be read, ...): not counted.
+                self.cancel_attempt(before);
+                Err(e)
+            }
+        }
+    }
+
+    /// Opens `entry` without its password where this device can: its key is in memory from
+    /// earlier in this run, or "remember the password on this device" is on. The switch lock
+    /// is held. Returns whether it is now the active profile, unlocked.
+    async fn open_saved(&self, entry: &ProfileEntry) -> bool {
+        let current = self.current();
+        if current.rel == entry.dir {
+            return current.core.run(|i| async move { Ok(!i.locked.get()) }).await.unwrap_or(false);
+        }
+        let key = self.keys.lock().unwrap_or_else(|e| e.into_inner()).get(&entry.id).map(|k| **k);
+        if key.is_none() && !local_lock::has_auto_unlock(&self.base.join(&entry.dir)) {
+            return false;
+        }
+        let (base, store, sink, secrets) = (self.base.clone(), self.store.clone(), self.sink.clone(), self.secrets.clone());
+        let (server, platform, entry_id, entry_dir) = (self.default_server_url.clone(), self.platform.clone(), entry.id.clone(), entry.dir.clone());
+        let Ok(Ok(next)) = blocking(move || start_core(&base, &store, &sink, &secrets, &server, &platform, entry_id, entry_dir)).await else {
+            return false;
+        };
+        let opened = match key {
+            Some(key) => next.core.run(move |i| async move { i.unlock_with_key(key).await }).await.is_ok(),
+            None => matches!(next.core.run(|i| async move { i.try_auto_unlock().await }).await, Ok(true)),
+        };
+        if !opened {
+            next.core.shutdown().await;
+            return false;
+        }
         self.swap(next.clone()).await;
         self.refresh(&next, true).await;
+        true
+    }
+
+    /// Counts an attempt in the guard and saves it before the password is checked. Returns the
+    /// count before (for [`Profiles::cancel_attempt`]).
+    fn begin_attempt(&self) -> u32 {
+        let mut before = 0;
+        self.store.update(|r| {
+            before = r.guard.begin_attempt();
+            true
+        });
+        before
+    }
+
+    fn finish_attempt(&self, right: bool, duress: bool) -> Outcome {
+        let mut out = Outcome::Right;
+        self.store.update(|r| {
+            let was = r.guard.failed;
+            out = r.guard.finish_attempt(right, duress);
+            r.guard.failed != was
+        });
+        out
+    }
+
+    fn cancel_attempt(&self, before: u32) {
+        self.store.update(|r| {
+            r.guard.cancel_attempt(before);
+            true
+        });
+    }
+
+    /// Destroys the profiles of `scope` (crate::guard) with [`shred_profile`]: keys first,
+    /// then the registry entry, then the files. The active profile, if it is one of them, is
+    /// closed first (back to a blank profile, the start screen); otherwise its disappearing
+    /// and view-once messages are deleted (`all_history`: all of its conversations). The switch
+    /// lock is held. Returns whether the active profile was closed.
+    async fn destroy_sensitive(&self, scope: WipeScope, all_history: bool) -> bool {
+        let active = self.current();
+        let targets = self.store.read(|r| r.wipe_targets(scope));
+        let closed = targets.iter().any(|(_, dir)| *dir == active.rel);
+        if closed {
+            let (base, store, sink, secrets) = (self.base.clone(), self.store.clone(), self.sink.clone(), self.secrets.clone());
+            let (server, platform) = (self.default_server_url.clone(), self.platform.clone());
+            match blocking(move || start_core(&base, &store, &sink, &secrets, &server, &platform, new_id(), format!("{PROFILES_DIR}/{}", new_id()))).await {
+                Ok(Ok(next)) => self.swap(next).await,
+                _ => {
+                    // No blank profile could start: the active one is wiped in place instead.
+                    let _ = active.core.run(|i| async move { i.wipe_local("local_reset") }).await;
+                }
+            }
+        } else {
+            let _ = active.core.run(move |i| async move { i.purge_for_guard(all_history).map(|_| ()) }).await;
+        }
+        for (id, rel) in &targets {
+            // Keys first: if the app dies after this, the profile is already unreadable and
+            // the next start drops it (no lock file); never the other way round, which would
+            // bring a hidden profile back as a listed one.
+            let handle = shred_profile(&self.base, rel, &self.secrets);
+            self.keys.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+            self.store.update(|r| r.remove(id));
+            if let Some(h) = handle {
+                self.cleanup.lock().unwrap_or_else(|e| e.into_inner()).push(h);
+            }
+        }
+        if !targets.is_empty() {
+            log::info!("guard: {} profile(s) destroyed", targets.len());
+        }
+        closed
+    }
+
+    /// The app lock of the active profile (it is open; the lock screen covers it): checks the
+    /// account password and the emergency password at the same time, like
+    /// [`Profiles::password_attempt`]. The emergency password unlocks too, after destroying the
+    /// hidden profiles (if the active one is hidden it goes as well: `closed`, the app is back
+    /// on the start screen) and the disappearing and view-once messages of the active one.
+    pub async fn app_unlock(&self, password: &str) -> Result<AppUnlock, String> {
+        let _guard = self.switching.lock().await;
+        let active = self.current();
+        let before = self.begin_attempt();
+        let guard = self.store.read(|r| r.guard.clone());
+        let (pw, pw2) = (password.to_string(), password.to_string());
+        let real = active.core.run(move |i| async move { i.verify_password(&pw2).await });
+        let (real, duress) = tokio::join!(real, blocking(move || guard.is_duress(&pw)));
+        let duress = duress.unwrap_or(false);
+        let right = match real {
+            Ok(right) => right,
+            Err(e) if e.code == ErrorCode::InvalidPassword => false,
+            Err(e) => {
+                self.cancel_attempt(before);
+                return Err(e.to_string());
+            }
+        };
+        Ok(match self.finish_attempt(right, duress) {
+            Outcome::Right => AppUnlock { unlocked: true, closed: false },
+            Outcome::Duress => {
+                let all = self.store.read(|r| r.guard.duress_all);
+                AppUnlock { unlocked: true, closed: self.destroy_sensitive(WipeScope::Hidden, all).await }
+            }
+            Outcome::Wrong { wipe: Some(scope) } => AppUnlock { unlocked: false, closed: self.destroy_sensitive(scope, false).await },
+            Outcome::Wrong { wipe: None } => AppUnlock { unlocked: false, closed: false },
+        })
+    }
+
+    /// The app lock was opened with the system's biometrics (the user is there): the count of
+    /// wrong passwords starts again.
+    pub fn app_unlock_biometric(&self) {
+        self.store.update(|r| {
+            let was = r.guard.failed;
+            r.guard.failed = 0;
+            was != 0
+        });
+    }
+
+    /// What the settings show of the guard. Never whether an emergency password is set: the
+    /// settings of an open account must not tell whoever holds it.
+    pub fn guard_settings(&self) -> GuardSettings {
+        self.store.read(|r| GuardSettings {
+            max_attempts: r.guard.max_attempts,
+            wipe: r.guard.wipe,
+            options: crate::guard::ATTEMPT_CHOICES.to_vec(),
+            duress_all: r.guard.duress_all,
+        })
+    }
+
+    /// Changing the guard needs the active account's password.
+    async fn require_password(&self, password: &str) -> Result<(), String> {
+        let pw = password.to_string();
+        match self.core().run(move |i| async move { i.verify_password(&pw).await }).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(err("invalid_password", "wrong password")),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Sets (or replaces) the emergency password. It must differ from the account's password.
+    pub async fn set_duress(&self, password: &str, duress: &str) -> Result<(), String> {
+        if duress.chars().count() < 4 {
+            return Err(err("invalid_input", "the emergency password needs at least 4 characters"));
+        }
+        if duress == password {
+            return Err(err("invalid_input", "the emergency password must differ from the account password"));
+        }
+        self.require_password(password).await?;
+        let d = duress.to_string();
+        if matches!(self.core().run(move |i| async move { i.verify_password(&d).await }).await, Ok(true)) {
+            return Err(err("invalid_input", "the emergency password must differ from the account password"));
+        }
+        let d = duress.to_string();
+        let slot = blocking(move || Guard::duress_slot(&d)).await?.map_err(|e| e.to_string())?;
+        let _guard = self.switching.lock().await;
+        self.store.update(|r| {
+            r.guard.set_duress(slot);
+            true
+        });
         Ok(())
+    }
+
+    /// Removes the emergency password (the slot gets new random filler).
+    pub async fn clear_duress(&self, password: &str) -> Result<(), String> {
+        self.require_password(password).await?;
+        let _guard = self.switching.lock().await;
+        self.store.update(|r| {
+            r.guard.clear_duress();
+            true
+        });
+        Ok(())
+    }
+
+    /// Whether the emergency password also deletes every conversation of the account that
+    /// stays open (crate::guard, `duress_all`).
+    pub async fn set_duress_all(&self, password: &str, all: bool) -> Result<GuardSettings, String> {
+        self.require_password(password).await?;
+        {
+            let _guard = self.switching.lock().await;
+            self.store.update(|r| {
+                let was = r.guard.duress_all;
+                r.guard.duress_all = all;
+                was != all
+            });
+        }
+        Ok(self.guard_settings())
+    }
+
+    /// "Wipe after N wrong passwords" (0 = off) and what it destroys.
+    pub async fn set_attempts(&self, password: &str, max_attempts: u32, wipe: WipeScope) -> Result<GuardSettings, String> {
+        if !crate::guard::ATTEMPT_CHOICES.contains(&max_attempts) {
+            return Err(err("invalid_input", "unsupported number of attempts"));
+        }
+        self.require_password(password).await?;
+        {
+            let _guard = self.switching.lock().await;
+            self.store.update(|r| r.guard.set_attempts(max_attempts, wipe));
+        }
+        Ok(self.guard_settings())
+    }
+
+    /// Waits for the background deletions of destroyed profiles (tests).
+    pub fn wait_cleanup(&self) {
+        let handles: Vec<_> = std::mem::take(&mut *self.cleanup.lock().unwrap_or_else(|e| e.into_inner()));
+        for h in handles {
+            let _ = h.join();
+        }
     }
 
     /// Opens a profile whose "remember the password on this device" is on, without a password.
@@ -697,12 +1099,20 @@ impl Profiles {
 
     /// Opens the profile of a full account number (also hidden ones). A number with no profile
     /// here gets the same answer as a wrong password.
+    /// A wrong password gets the same answer as an unknown number, and both count as wrong
+    /// attempts (crate::guard).
     pub async fn open_by_number(&self, number: &str, password: &str, remember: bool) -> Result<(), String> {
         let wrong = || err("invalid_password", "wrong account number or password");
-        let Some(number) = crate::util::normalize_number(number) else { return Err(wrong()) };
         let snapshot = self.store.read(Registry::clone);
-        let id = blocking(move || snapshot.find_by_number(&number)).await.ok().flatten().ok_or_else(wrong)?;
-        self.open(&id, password, remember).await
+        let found = match crate::util::normalize_number(number) {
+            Some(number) => blocking(move || snapshot.find_by_number(&number)).await.ok().flatten(),
+            None => None,
+        };
+        let _guard = self.switching.lock().await;
+        let entry = found.and_then(|id| self.store.read(|r| r.get(&id).cloned()));
+        self.password_attempt(entry.as_ref(), password, remember)
+            .await
+            .map_err(|e| if e.starts_with("invalid_password") { wrong() } else { e })
     }
 
     /// Back to the start screen on a new blank profile. The profile that was active stays on
@@ -761,22 +1171,26 @@ impl Profiles {
         }
         // The network part runs without holding the switch lock (opening a profile stays quick).
         let base = self.base.clone();
+        let ask = async move {
+            let mut out = Vec::new();
+            for (id, rel) in dirs {
+                if is_safe_rel_dir(&rel) && crate::revocation::was_removed(&base.join(&rel)).await {
+                    out.push((id, rel));
+                }
+            }
+            out
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let removed = blocking(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-            Some(rt.block_on(async {
-                let mut out = Vec::new();
-                for (id, rel) in dirs {
-                    if is_safe_rel_dir(&rel) && crate::revocation::was_removed(&base.join(&rel)).await {
-                        out.push((id, rel));
-                    }
-                }
-                out
-            }))
+            Some(rt.block_on(ask))
         })
         .await
         .ok()
         .flatten()
         .unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        let removed = ask.await;
         let mut wiped = Vec::new();
         if removed.is_empty() {
             return wiped;
@@ -909,6 +1323,51 @@ pub struct OpenByNumberReq {
 }
 
 #[derive(Deserialize)]
+pub struct PasswordReq {
+    pub password: String,
+}
+
+#[derive(Deserialize)]
+pub struct SetDuressReq {
+    /// The active account's password (proof).
+    pub password: String,
+    pub duress: String,
+}
+
+#[derive(Deserialize)]
+pub struct SetAttemptsReq {
+    pub password: String,
+    pub max_attempts: u32,
+    #[serde(default)]
+    pub wipe: WipeScope,
+}
+
+#[derive(Deserialize)]
+pub struct SetDuressAllReq {
+    pub password: String,
+    pub all: bool,
+}
+
+/// Answer of [`Profiles::app_unlock`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppUnlock {
+    /// The lock screen goes away.
+    pub unlocked: bool,
+    /// The active profile was destroyed: the app is on the start screen (a blank profile).
+    pub closed: bool,
+}
+
+/// The guard as the settings show it (never whether an emergency password is set).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct GuardSettings {
+    pub max_attempts: u32,
+    pub wipe: WipeScope,
+    pub options: Vec<u32>,
+    /// The emergency password also deletes every conversation of the account that stays open.
+    pub duress_all: bool,
+}
+
+#[derive(Deserialize)]
 pub struct IdReq {
     pub id: String,
 }
@@ -928,7 +1387,7 @@ pub struct VoiceMaskReq {
 pub async fn voice_mask_base64(data_base64: String) -> Result<String, String> {
     use base64::Engine as _;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
+    let work = move || {
         let b64 = base64::engine::general_purpose::STANDARD;
         let out = b64
             .decode(data_base64.trim())
@@ -936,7 +1395,11 @@ pub async fn voice_mask_base64(data_base64: String) -> Result<String, String> {
             .and_then(|wav| crate::voice_mask::mask_wav(&wav).map_err(|e| err("invalid_input", &e)))
             .map(|masked| b64.encode(masked));
         let _ = tx.send(out);
-    });
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(work);
+    #[cfg(target_arch = "wasm32")]
+    work();
     rx.await.map_err(|_| err("internal", "voice masking stopped"))?
 }
 
@@ -951,7 +1414,7 @@ mod tests {
 
     fn temp_base(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("chatapp-profiles-{name}-{}-{}", std::process::id(), new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::platform::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
@@ -971,7 +1434,7 @@ mod tests {
             if secrets.snapshot().is_empty() {
                 return;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            crate::platform::rt::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the saved key is still in the secret store");
     }
@@ -995,18 +1458,18 @@ mod tests {
         assert_eq!(loaded.profiles, reg.profiles);
         assert_eq!(loaded.version, 1);
         // A leftover temporary file from a crash never replaces the registry.
-        std::fs::write(base.join(format!("{REGISTRY_FILE}.tmp")), b"{garbage").unwrap();
+        crate::platform::fs::write(base.join(format!("{REGISTRY_FILE}.tmp")), b"{garbage").unwrap();
         assert_eq!(Registry::load(&base).profiles, reg.profiles);
         reg.profiles.push(entry("b", "profiles/b"));
         reg.save(&base).unwrap();
         assert_eq!(Registry::load(&base).profiles.len(), 2);
         // Nothing secret is stored.
-        let raw = std::fs::read_to_string(base.join(REGISTRY_FILE)).unwrap();
+        let raw = crate::platform::fs::read_to_string(base.join(REGISTRY_FILE)).unwrap();
         assert!(!raw.contains("password") && !raw.contains("key"));
         // A corrupt file reads as empty instead of failing the app start.
-        std::fs::write(base.join(REGISTRY_FILE), b"not json").unwrap();
+        crate::platform::fs::write(base.join(REGISTRY_FILE), b"not json").unwrap();
         assert!(Registry::load(&base).profiles.is_empty());
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = crate::platform::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1034,9 +1497,9 @@ mod tests {
         // The registry holds the hash, never the number.
         let base = temp_base("hidden");
         reg.save(&base).unwrap();
-        let raw = std::fs::read_to_string(base.join(REGISTRY_FILE)).unwrap();
+        let raw = crate::platform::fs::read_to_string(base.join(REGISTRY_FILE)).unwrap();
         assert!(!raw.contains(number) && raw.contains(&hash));
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = crate::platform::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1044,14 +1507,14 @@ mod tests {
         let base = temp_base("legacy");
         // An account of an older version: data directly in the base directory, next to files
         // of the app itself (mobile keeps its preferences there).
-        std::fs::write(base.join("chat.db"), b"db").unwrap();
-        std::fs::write(base.join("chat.db.lock"), b"{}").unwrap();
-        std::fs::write(base.join("prefs.json"), b"{}").unwrap();
-        std::fs::create_dir_all(base.join("media")).unwrap();
+        crate::platform::fs::write(base.join("chat.db"), b"db").unwrap();
+        crate::platform::fs::write(base.join("chat.db.lock"), b"{}").unwrap();
+        crate::platform::fs::write(base.join("prefs.json"), b"{}").unwrap();
+        crate::platform::fs::create_dir_all(base.join("media")).unwrap();
         // A profile directory whose registry entry was lost, and an empty one (never set up).
-        std::fs::create_dir_all(base.join("profiles/p1")).unwrap();
-        std::fs::write(base.join("profiles/p1/chat.db.lock"), b"{}").unwrap();
-        std::fs::create_dir_all(base.join("profiles/empty/media")).unwrap();
+        crate::platform::fs::create_dir_all(base.join("profiles/p1")).unwrap();
+        crate::platform::fs::write(base.join("profiles/p1/chat.db.lock"), b"{}").unwrap();
+        crate::platform::fs::create_dir_all(base.join("profiles/empty/media")).unwrap();
         let mut reg = Registry::default();
         reg.profiles.push(entry("gone", "profiles/gone"));
         reg.profiles.push(entry("evil", "../outside"));
@@ -1071,7 +1534,7 @@ mod tests {
         assert!(base.join(REGISTRY_FILE).exists() && base.join("profiles/p1/chat.db.lock").exists() && base.join("prefs.json").exists());
         assert!(reg.reconcile(&base));
         assert_eq!(reg.profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p1"]);
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = crate::platform::fs::remove_dir_all(&base);
     }
 
     /// Opening a profile swaps the core: wrong password leaves the start screen as it was, the
@@ -1113,7 +1576,7 @@ mod tests {
             assert!(profiles.list().is_empty());
             profiles.core().shutdown().await;
         });
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = crate::platform::fs::remove_dir_all(&base);
     }
 
     /// "Remember the password on this device": on with the password as proof, the profile
@@ -1150,11 +1613,11 @@ mod tests {
             assert_eq!(saved.len(), 1);
             let (name, value) = saved.iter().next().unwrap();
             assert_eq!(*value, crate::crypto::b64(key.to_vec()));
-            let file: Value = serde_json::from_slice(&std::fs::read(&auto_file).unwrap()).unwrap();
+            let file: Value = serde_json::from_slice(&crate::platform::fs::read(&auto_file).unwrap()).unwrap();
             assert_eq!(file["v"], 2);
             assert!(file.get("key").is_none());
             assert_eq!(*name, format!("auto-unlock.{}", file["id"].as_str().unwrap()));
-            assert!(!String::from_utf8(std::fs::read(&auto_file).unwrap()).unwrap().contains(value.as_str()));
+            assert!(!String::from_utf8(crate::platform::fs::read(&auto_file).unwrap()).unwrap().contains(value.as_str()));
             // Next app start: a fresh Profiles on the same directory opens it without a password.
             profiles.core().shutdown().await;
             let again = start_with(&base, &store);
@@ -1187,26 +1650,26 @@ mod tests {
             let third = start_with(&base, &store);
             assert!(!third.auto_open_at_start().await);
             // A stale saved key (the data was re-keyed) is dropped instead of opening anything.
-            std::fs::write(base.join(&first.rel).join(local_lock::AUTO_FILE), serde_json::json!({ "v": 1, "key": crate::crypto::b64(vec![9u8; 32]) }).to_string()).unwrap();
+            crate::platform::fs::write(base.join(&first.rel).join(local_lock::AUTO_FILE), serde_json::json!({ "v": 1, "key": crate::crypto::b64(vec![9u8; 32]) }).to_string()).unwrap();
             let e = third.open_auto(&first.id).await.unwrap_err();
             assert!(e.starts_with("password_required"), "{e}");
             assert!(!auto_file.exists());
             // The same for a stale key in the secret store: the entry goes too.
             let stale = "0123456789abcdef0123456789abcdef";
             store.as_ref().unwrap().set(&format!("auto-unlock.{stale}"), &crate::crypto::b64(vec![9u8; 32])).await.unwrap();
-            std::fs::write(&auto_file, serde_json::json!({ "v": 2, "id": stale }).to_string()).unwrap();
+            crate::platform::fs::write(&auto_file, serde_json::json!({ "v": 2, "id": stale }).to_string()).unwrap();
             let e = third.open_auto(&first.id).await.unwrap_err();
             assert!(e.starts_with("password_required"), "{e}");
             assert!(!auto_file.exists());
             assert!(secrets.snapshot().is_empty());
             // An entry that is gone (the data was copied to another device): the option is off.
-            std::fs::write(&auto_file, serde_json::json!({ "v": 2, "id": stale }).to_string()).unwrap();
+            crate::platform::fs::write(&auto_file, serde_json::json!({ "v": 2, "id": stale }).to_string()).unwrap();
             let e = third.open_auto(&first.id).await.unwrap_err();
             assert!(e.starts_with("password_required"), "{e}");
             assert!(!auto_file.exists());
             third.core().shutdown().await;
         });
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = crate::platform::fs::remove_dir_all(&base);
     }
 
     /// A locked profile "Ana" with the marker 7 in its data; returns its id, directory and key.
@@ -1234,21 +1697,21 @@ mod tests {
             profiles.core().shutdown().await;
             let auto_file = base.join(&rel).join(local_lock::AUTO_FILE);
             let old = serde_json::json!({ "v": 1, "key": crate::crypto::b64(key.to_vec()) }).to_string();
-            std::fs::write(&auto_file, &old).unwrap();
+            crate::platform::fs::write(&auto_file, &old).unwrap();
 
             // No secret store answers (a Linux session without a keyring service): the user
             // stays logged in on the old file, nothing else is written, and the state says so.
             secrets.fail.store(true, Ordering::SeqCst);
             let offline = start_with(&base, &store);
             assert!(offline.auto_open_at_start().await);
-            assert_eq!(std::fs::read_to_string(&auto_file).unwrap(), old);
+            assert_eq!(crate::platform::fs::read_to_string(&auto_file).unwrap(), old);
             let state = offline.invoke("get_state", Value::Null).await.unwrap();
             assert_eq!((state["auto_unlock"].clone(), state["auto_unlock_plain"].clone()), (Value::Bool(true), Value::Bool(true)));
             offline.core().shutdown().await;
             // The same for a build without a secret store.
             let none = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
             assert!(none.auto_open_at_start().await);
-            assert_eq!(std::fs::read_to_string(&auto_file).unwrap(), old);
+            assert_eq!(crate::platform::fs::read_to_string(&auto_file).unwrap(), old);
             none.core().shutdown().await;
 
             // The secret store answers: the profile opens and the key moves.
@@ -1257,7 +1720,7 @@ mod tests {
             assert!(again.auto_open_at_start().await);
             let marker: Option<i32> = again.core().run(|i| async move { i.db.borrow().kv_get_json("marker") }).await.unwrap();
             assert_eq!(marker, Some(7));
-            let file: Value = serde_json::from_slice(&std::fs::read(&auto_file).unwrap()).unwrap();
+            let file: Value = serde_json::from_slice(&crate::platform::fs::read(&auto_file).unwrap()).unwrap();
             assert_eq!(file["v"], 2);
             assert!(file.get("key").is_none());
             let saved = secrets.snapshot();
@@ -1276,15 +1739,15 @@ mod tests {
 
             // Opened with the password instead (not the newest profile at startup): it moves too.
             let before = secrets.snapshot();
-            std::fs::write(&auto_file, &old).unwrap();
+            crate::platform::fs::write(&auto_file, &old).unwrap();
             let fourth = start_with(&base, &store);
             fourth.open(&id, "pass word 1", false).await.unwrap();
-            let file: Value = serde_json::from_slice(&std::fs::read(&auto_file).unwrap()).unwrap();
+            let file: Value = serde_json::from_slice(&crate::platform::fs::read(&auto_file).unwrap()).unwrap();
             assert_eq!(file["v"], 2);
             assert_eq!(secrets.snapshot().len(), before.len() + 1);
             fourth.core().shutdown().await;
         });
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = crate::platform::fs::remove_dir_all(&base);
     }
 
     /// Without a secret store the option cannot be turned on, and the key is not written in
@@ -1326,7 +1789,7 @@ mod tests {
             assert!(up.auto_open_at_start().await);
             up.core().shutdown().await;
         });
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = crate::platform::fs::remove_dir_all(&base);
     }
 
     /// Deleting a profile's data (forgotten password, logout) deletes its saved key from the
@@ -1352,6 +1815,273 @@ mod tests {
             profiles.core().run(|i| async move { i.wipe_local("test") }).await.unwrap();
             wait_empty(&secrets).await;
             assert!(!base.join(&rel).join(local_lock::AUTO_FILE).exists());
+            profiles.core().shutdown().await;
+        });
+        let _ = crate::platform::fs::remove_dir_all(&base);
+    }
+
+    /// A profile locked with `password` holding `marker`, registered (hidden or listed), then
+    /// closed (the start screen is back). Returns its id, directory and database key.
+    async fn add_locked(profiles: &Profiles, password: &'static str, hidden: bool, marker: i32) -> (String, String, [u8; 32]) {
+        let cur = profiles.current();
+        cur.core.run(move |i| async move { i.db.borrow().kv_set_json("marker", &marker) }).await.unwrap();
+        cur.core.run(move |i| async move { i.lock_with_password(password).await }).await.unwrap();
+        let key = cur.core.run(|i| async move { Ok(i.open_data_key()) }).await.unwrap().unwrap();
+        profiles.store.update(|r| {
+            r.profiles.push(ProfileEntry { hidden, label: (!hidden).then(|| "Ana".into()), last_used: 1, ..entry(&cur.id, &cur.rel) });
+            true
+        });
+        profiles.close().await.unwrap();
+        (cur.id, cur.rel, key)
+    }
+
+    async fn marker(profiles: &Profiles) -> Option<i32> {
+        profiles.core().run(|i| async move { i.db.borrow().kv_get_json("marker") }).await.unwrap()
+    }
+
+    fn set_duress(profiles: &Profiles, pw: &str) {
+        let slot = Guard::duress_slot(pw).unwrap();
+        profiles.store.update(|r| {
+            r.guard.set_duress(slot);
+            true
+        });
+    }
+
+    fn failed_on_disk(base: &Path) -> u32 {
+        Registry::load(base).guard.failed
+    }
+
+    /// The emergency password, typed on the start screen: every hidden profile is destroyed
+    /// (keys, files, registry entry); the listed profile it was typed for opens when this
+    /// device can open it without its password, and otherwise the answer is the one of a wrong
+    /// password. The real passwords keep working.
+    #[test]
+    fn emergency_password_destroys_hidden_profiles() {
+        let base = temp_base("duress");
+        let profiles = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+        block_on(async {
+            // The guard is in the registry from the start, with filler of the same shape as a
+            // set emergency password.
+            let filler = Registry::load(&base).guard;
+            assert_eq!((filler.salt.len(), filler.hash.len()), (32, 64));
+            let (v_id, v_rel, v_key) = add_locked(&profiles, "visible pass 1", false, 1).await;
+            let (h_id, h_rel, _) = add_locked(&profiles, "hidden pass 2", true, 2).await;
+            let (h2_id, h2_rel, _) = add_locked(&profiles, "hidden pass 3", true, 3).await;
+            set_duress(&profiles, "help 1234");
+            let set = Registry::load(&base).guard;
+            assert_eq!((set.salt.len(), set.hash.len()), (32, 64));
+            assert_ne!((set.salt, set.hash), (filler.salt, filler.hash));
+            let raw = std::fs::read_to_string(base.join(REGISTRY_FILE)).unwrap();
+            assert!(!raw.contains("help 1234"));
+            // A wrong password first: counted, nothing destroyed.
+            let e = profiles.open(&v_id, "nope", false).await.unwrap_err();
+            assert!(e.starts_with("invalid_password"), "{e}");
+            assert_eq!(failed_on_disk(&base), 1);
+
+            // The listed profile cannot be opened without its password in this run: the
+            // emergency password answers like a wrong one, and the hidden profiles are gone.
+            let wrong = profiles.open(&v_id, "nope", false).await.unwrap_err();
+            let e = profiles.open(&v_id, "help 1234", false).await.unwrap_err();
+            assert_eq!(e, wrong, "the same answer as a wrong password");
+            profiles.wait_cleanup();
+            for rel in [&h_rel, &h2_rel] {
+                assert!(!base.join(rel).exists(), "{rel} deleted");
+            }
+            let reg = Registry::load(&base);
+            assert!(reg.get(&h_id).is_none() && reg.get(&h2_id).is_none(), "registry entries gone");
+            assert_eq!(reg.guard.failed, 0, "the emergency password resets the count");
+            assert_eq!(profiles.list().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [v_id.as_str()]);
+            assert!(base.join(&v_rel).join("chat.db.lock").exists());
+            // A hidden profile's number no longer opens anything (its entry is gone), and a
+            // fresh start does not bring it back.
+            let again = Registry::load(&base);
+            let mut again2 = again.clone();
+            assert!(!again2.reconcile(&base), "nothing left on disk to find again");
+
+            // The real password still opens the listed profile, its data intact.
+            profiles.open(&v_id, "visible pass 1", false).await.unwrap();
+            assert_eq!(marker(&profiles).await, Some(1));
+
+            // With its key still in memory (opened earlier in this run), the emergency
+            // password opens it as the real one would.
+            let (h3_id, h3_rel, _) = {
+                profiles.close().await.unwrap();
+                add_locked(&profiles, "hidden pass 4", true, 4).await
+            };
+            profiles.keys.lock().unwrap().insert(v_id.clone(), zeroize::Zeroizing::new(v_key));
+            profiles.open(&v_id, "help 1234", false).await.unwrap();
+            assert_eq!(profiles.current().rel, v_rel);
+            assert_eq!(marker(&profiles).await, Some(1));
+            profiles.wait_cleanup();
+            assert!(!base.join(&h3_rel).exists() && Registry::load(&base).get(&h3_id).is_none());
+
+            // Typed for a hidden profile (by its id), it destroys that one too.
+            profiles.close().await.unwrap();
+            let (h4_id, h4_rel, _) = add_locked(&profiles, "hidden pass 5", true, 5).await;
+            assert!(profiles.open(&h4_id, "help 1234", false).await.unwrap_err().starts_with("invalid_password"));
+            profiles.wait_cleanup();
+            assert!(!base.join(&h4_rel).exists() && Registry::load(&base).get(&h4_id).is_none());
+            profiles.core().shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The emergency password typed for an account this device can open without its password
+    /// (its key is in memory): by default only its disappearing messages go; with "also delete
+    /// all conversations" (`duress_all`) every conversation goes and the account opens empty,
+    /// with its own data intact. The real password deletes nothing either way.
+    #[test]
+    fn emergency_password_can_delete_all_conversations() {
+        let base = temp_base("duress-all");
+        let profiles = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+        block_on(async {
+            let (id, rel, key) = add_locked(&profiles, "visible pass 1", false, 7).await;
+            set_duress(&profiles, "help 1234");
+            let fill = |profiles: &Profiles| {
+                let core = profiles.core();
+                async move {
+                    core.run(|i| async move {
+                        let db = i.db.borrow();
+                        db.conn.execute_batch(
+                            "DELETE FROM messages; DELETE FROM conversations;
+                             INSERT INTO conversations (id, kind, peer_account_id, created_at, updated_at, draft) VALUES ('a', 'direct', 'peer-a', 0, 0, 'a draft'), ('b', 'direct', 'peer-b', 0, 0, NULL);
+                             INSERT INTO messages (id, conversation_id, sender_account_id, outgoing, kind, body, status, sent_at, received_at, expires_in) VALUES
+                               ('m1', 'a', 'peer-a', 0, 'text', 'kept by default', 'received', 1, 1, 0),
+                               ('m2', 'a', 'peer-a', 0, 'text', 'disappearing', 'received', 2, 2, 60),
+                               ('m3', 'b', 'peer-b', 0, 'text', 'another chat', 'received', 3, 3, 0);",
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                }
+            };
+            let counts = |profiles: &Profiles| {
+                let core = profiles.core();
+                async move {
+                    core.run(|i| async move {
+                        let db = i.db.borrow();
+                        let n = |sql: &str| db.conn.query_row(sql, [], |r| r.get::<_, i64>(0));
+                        Ok((n("SELECT COUNT(*) FROM messages")?, n("SELECT COUNT(*) FROM conversations")?))
+                    })
+                    .await
+                    .unwrap()
+                }
+            };
+            // Each round: the account is opened with its password and filled, the start screen
+            // comes back with its key still in memory, then `password` is typed for it.
+            let round = |password: &'static str| {
+                let (profiles, id, rel) = (&profiles, id.clone(), rel.clone());
+                async move {
+                    profiles.open(&id, "visible pass 1", false).await.unwrap();
+                    fill(profiles).await;
+                    profiles.close().await.unwrap();
+                    profiles.keys.lock().unwrap().insert(id.clone(), zeroize::Zeroizing::new(key));
+                    profiles.open(&id, password, false).await.unwrap();
+                    assert_eq!(profiles.current().rel, rel);
+                    assert_eq!(marker(profiles).await, Some(7), "the account itself is intact");
+                    let left = counts(profiles).await;
+                    profiles.close().await.unwrap();
+                    left
+                }
+            };
+            assert!(!profiles.guard_settings().duress_all, "off unless chosen");
+            assert_eq!(round("visible pass 1").await, (3, 2), "the real password deletes nothing");
+            assert_eq!(round("help 1234").await, (2, 2), "the disappearing message only");
+
+            // The choice is kept on disk, and says nothing about an emergency password being set.
+            profiles.store.update(|r| {
+                r.guard.duress_all = true;
+                true
+            });
+            assert!(Registry::load(&base).guard.duress_all);
+            assert!(profiles.guard_settings().duress_all);
+            assert_eq!(round("visible pass 1").await, (3, 2), "still nothing for the real password");
+            assert_eq!(round("help 1234").await, (0, 0), "every conversation is gone");
+            profiles.core().shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The wipe after N wrong passwords: counted on disk before each check (a restart of the
+    /// app does not reset it), reset by a right password, and destroys the hidden profiles or
+    /// every profile when the limit is reached.
+    #[test]
+    fn wrong_passwords_wipe_after_the_limit() {
+        let base = temp_base("attempts");
+        let profiles = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+        block_on(async {
+            let (v_id, v_rel, _) = add_locked(&profiles, "visible pass 1", false, 1).await;
+            let (h_id, h_rel, _) = add_locked(&profiles, "hidden pass 2", true, 2).await;
+            profiles.store.update(|r| r.guard.set_attempts(3, WipeScope::Hidden));
+            // Off by default elsewhere; here 3. Two wrong, then the right one: back to 0.
+            for _ in 0..2 {
+                assert!(profiles.open(&v_id, "nope", false).await.is_err());
+            }
+            assert_eq!(failed_on_disk(&base), 2);
+            profiles.open(&v_id, "visible pass 1", false).await.unwrap();
+            assert_eq!(failed_on_disk(&base), 0);
+            profiles.close().await.unwrap();
+            // Two wrong (one of them an unknown account number), then the app is restarted.
+            assert!(profiles.open(&v_id, "nope", false).await.is_err());
+            let e = profiles.open_by_number("1234567812345678", "nope", false).await.unwrap_err();
+            assert!(e.starts_with("invalid_password"), "{e}");
+            assert_eq!(failed_on_disk(&base), 2);
+            profiles.core().shutdown().await;
+            let profiles = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+            assert_eq!(failed_on_disk(&base), 2, "a restart keeps the count");
+            assert!(base.join(&h_rel).exists());
+            // The third: the hidden profile is destroyed, the listed one stays.
+            assert!(profiles.open(&v_id, "nope", false).await.is_err());
+            profiles.wait_cleanup();
+            assert!(!base.join(&h_rel).exists() && Registry::load(&base).get(&h_id).is_none());
+            assert!(base.join(&v_rel).join("chat.db.lock").exists());
+            assert_eq!(failed_on_disk(&base), 0);
+            profiles.open(&v_id, "visible pass 1", false).await.unwrap();
+            assert_eq!(marker(&profiles).await, Some(1));
+            profiles.close().await.unwrap();
+
+            // "Every account on this device": all of them go.
+            let (h2_id, h2_rel, _) = add_locked(&profiles, "hidden pass 3", true, 3).await;
+            profiles.store.update(|r| r.guard.set_attempts(3, WipeScope::All));
+            for _ in 0..3 {
+                assert!(profiles.open(&h2_id, "nope", false).await.is_err());
+            }
+            profiles.wait_cleanup();
+            assert!(!base.join(&v_rel).exists() && !base.join(&h2_rel).exists());
+            assert!(Registry::load(&base).profiles.is_empty());
+            assert!(profiles.list().is_empty());
+            profiles.core().shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// What the settings read of the guard never tells whether an emergency password is set,
+    /// and changing the guard needs the open account's password.
+    #[test]
+    fn guard_settings_need_an_open_account() {
+        let base = temp_base("guard-settings");
+        let profiles = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+        block_on(async {
+            let before = profiles.invoke("guard_get", Value::Null).await.unwrap();
+            assert_eq!(before, serde_json::json!({ "max_attempts": 0, "wipe": "hidden", "options": [0, 3, 5, 10, 20], "duress_all": false }));
+            set_duress(&profiles, "help 1234");
+            assert_eq!(profiles.invoke("guard_get", Value::Null).await.unwrap(), before);
+            // No account here: the password cannot be checked, nothing changes.
+            let e = profiles.invoke("guard_set_attempts", serde_json::json!({ "password": "x", "max_attempts": 3, "wipe": "all" })).await.unwrap_err();
+            assert!(!e.is_empty());
+            assert!(profiles.invoke("guard_set_attempts", serde_json::json!({ "password": "x", "max_attempts": 4 })).await.unwrap_err().starts_with("invalid_input"));
+            assert!(profiles.invoke("guard_set_duress", serde_json::json!({ "password": "x", "duress": "abc" })).await.unwrap_err().starts_with("invalid_input"));
+            assert!(!profiles.invoke("guard_set_duress_all", serde_json::json!({ "password": "x", "all": true })).await.unwrap_err().is_empty());
+            assert!(!Registry::load(&base).guard.duress_all);
+            assert_eq!(Registry::load(&base).guard.max_attempts, 0);
+            // Biometrics reset the count.
+            profiles.store.update(|r| {
+                r.guard.failed = 2;
+                true
+            });
+            profiles.invoke("app_lock_biometric_ok", Value::Null).await.unwrap();
+            assert_eq!(failed_on_disk(&base), 0);
             profiles.core().shutdown().await;
         });
         let _ = std::fs::remove_dir_all(&base);
@@ -1385,6 +2115,6 @@ mod tests {
             assert!(e.starts_with("invalid_input"), "{e}");
             profiles.core().shutdown().await;
         });
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = crate::platform::fs::remove_dir_all(&base);
     }
 }

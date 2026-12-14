@@ -27,6 +27,10 @@ import flutter_webrtc
       let channel = FlutterMethodChannel(name: "dialog/security", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler(SecurityChannel.handle)
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogIcon") {
+      let channel = FlutterMethodChannel(name: "dialog/icon", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler(AppIconChannel.handle)
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogVoip") {
       VoipCalls.shared.attach(registrar.messenger())
     }
@@ -34,6 +38,49 @@ import flutter_webrtc
       let channel = FlutterMethodChannel(name: "dialog/voicefx", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler(VoiceFx.shared.handle)
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogScreenCapture") {
+      ScreenCaptureNotices.shared.attach(registrar.messenger())
+    }
+  }
+}
+
+/// Screenshot notices (mobile/lib/services/screen_capture.dart, crates/chat-core
+/// engine/screen_capture.rs): tells Dart when the user took a screenshot or when the screen
+/// started being recorded, mirrored or sent over AirPlay; Dart works out which chat was on
+/// screen and the core decides whether that chat is told.
+/// A screenshot is reported whatever the "Block screenshots" setting says (keeping the app out
+/// of screenshots relies on undocumented UIKit behaviour: the app cannot be sure the picture is
+/// black). A recording is reported only while that setting is off: when it is on, PrivacyScreen
+/// covers the whole window as soon as the screen is captured. iOS tells after the screenshot is
+/// taken; nothing can stop it.
+final class ScreenCaptureNotices {
+  static let shared = ScreenCaptureNotices()
+  private var channel: FlutterMethodChannel?
+  private var observers: [NSObjectProtocol] = []
+  private var wasCaptured = false
+
+  func attach(_ messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "dialog/screen_capture", binaryMessenger: messenger)
+    guard observers.isEmpty else { return }
+    let nc = NotificationCenter.default
+    observers.append(nc.addObserver(forName: UIApplication.userDidTakeScreenshotNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.report("screenshot")
+    })
+    observers.append(nc.addObserver(forName: UIScreen.capturedDidChangeNotification, object: nil, queue: .main) { [weak self] n in
+      guard let self else { return }
+      let captured = (n.object as? UIScreen)?.isCaptured ?? false
+      // Only when a capture starts, and only when the app does not cover itself for it.
+      if captured && !self.wasCaptured && !PrivacyScreen.shared.enabled {
+        self.report("recording")
+      }
+      self.wasCaptured = captured
+    })
+  }
+
+  private func report(_ kind: String) {
+    // Only while the app is in front: a capture of another app is none of our business.
+    guard UIApplication.shared.applicationState == .active else { return }
+    channel?.invokeMethod("captured", arguments: kind)
   }
 }
 
@@ -85,6 +132,43 @@ final class VoiceFx: NSObject, ExternalAudioProcessingDelegate {
   }
 
   func audioProcessingRelease() {}
+}
+
+/// Disguised app icon (mobile/lib/services/app_icon.dart): the alternate icons of the asset
+/// catalog (AppIconWeather, AppIconNotes, AppIconCalc; ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES
+/// in the project), drawn by mobile/tool/gen_disguise_icons.py. iOS shows its own alert after
+/// every change, and the name under the icon stays the app's name.
+enum AppIconChannel {
+  private static let names = ["weather": "AppIconWeather", "notes": "AppIconNotes", "calc": "AppIconCalc"]
+
+  static func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    switch call.method {
+    case "get":
+      let current = UIApplication.shared.alternateIconName
+      result(names.first(where: { $0.value == current })?.key ?? "default")
+    case "set":
+      let key = call.arguments as? String ?? "default"
+      guard UIApplication.shared.supportsAlternateIcons else {
+        result(FlutterError(code: "icon", message: "alternate icons are not supported here", details: nil))
+        return
+      }
+      if key != "default" && names[key] == nil {
+        result(FlutterError(code: "icon", message: "unknown icon \(key)", details: nil))
+        return
+      }
+      UIApplication.shared.setAlternateIconName(names[key]) { error in
+        DispatchQueue.main.async {
+          if let error = error {
+            result(FlutterError(code: "icon", message: error.localizedDescription, details: nil))
+          } else {
+            result(nil)
+          }
+        }
+      }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
 }
 
 /// Native side of mobile/lib/services/security.dart.

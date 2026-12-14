@@ -89,11 +89,11 @@ impl Inner {
         // Unsent messages of the deleted chats must not go out anymore.
         self.db.borrow().conn.execute("DELETE FROM outbox WHERE job LIKE '%\"k\":\"message\"%'", [])?;
         // Anything left in the media directory belonged to deleted messages.
-        if let Ok(entries) = std::fs::read_dir(self.media_dir()) {
+        if let Ok(entries) = crate::platform::fs::read_dir(self.media_dir()) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
                 if !name.starts_with("avatar-") {
-                    let _ = std::fs::remove_file(e.path());
+                    let _ = crate::platform::fs::remove_file(e.path());
                 }
             }
         }

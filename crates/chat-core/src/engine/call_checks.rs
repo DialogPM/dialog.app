@@ -22,6 +22,8 @@ const MAX_SDP_MID: usize = 32;
 const MAX_UFRAG: usize = 256;
 const MAX_M_LINES: u64 = 2;
 const PROTO: &str = "UDP/TLS/RTP/SAVPF";
+/// The one section of a direct file transfer (engine/file_transfers.rs): a data channel.
+const DATA_PROTO: &str = "UDP/DTLS/SCTP";
 const ICE_OPTIONS: &[&str] = &["trickle", "renomination", "ice2"];
 
 /// Age of a signal by the server's receive time. The envelope's own timestamp is chosen by the
@@ -51,8 +53,18 @@ fn sha256_fingerprint(v: &str) -> Option<String> {
     Some(value.to_ascii_uppercase())
 }
 
-/// Whether a remote session description is one our clients would produce.
+/// Whether a remote session description is one our clients would produce for a call.
 pub fn valid_sdp(sdp: &str) -> bool {
+    check_sdp(sdp, false)
+}
+
+/// Whether a remote session description is one our clients would produce for a direct file
+/// transfer: a single data channel section and no media.
+pub fn valid_data_sdp(sdp: &str) -> bool {
+    check_sdp(sdp, true)
+}
+
+fn check_sdp(sdp: &str, data: bool) -> bool {
     if sdp.is_empty() || sdp.len() > MAX_SDP_BYTES {
         return false;
     }
@@ -79,12 +91,13 @@ pub fn valid_sdp(sdp: &str) -> bool {
         let value = &line[2..];
         if b[0] == b'm' {
             let parts: Vec<&str> = value.split(' ').collect();
-            if parts.len() < 4 || parts[1].parse::<u16>().is_err() || parts[2] != PROTO {
+            if parts.len() < 4 || parts[1].parse::<u16>().is_err() {
                 return false;
             }
-            match parts[0] {
-                "audio" => audio += 1,
-                "video" => video += 1,
+            match (parts[0], parts[2]) {
+                ("audio", PROTO) if !data => audio += 1,
+                ("video", PROTO) if !data => video += 1,
+                ("application", DATA_PROTO) if data && media.is_empty() && parts[3] == "webrtc-datachannel" => {}
                 _ => return false,
             }
             if audio > 1 || video > 1 {
@@ -120,7 +133,8 @@ pub fn valid_sdp(sdp: &str) -> bool {
                     return false;
                 }
             }
-            // Data channels.
+            // Data channels: only in a file transfer, and only as WebRTC writes them today.
+            "sctp-port" if data && arg.parse::<u16>().is_ok() => {}
             "sctp-port" | "sctpmap" => return false,
             _ => {}
         }
@@ -144,9 +158,51 @@ pub fn valid_sdp(sdp: &str) -> bool {
     true
 }
 
+/// The outline of a session description for the log, when one is refused: which lines it has,
+/// without anything that identifies a device (no addresses, keys, fingerprints or passwords).
+pub fn sdp_outline(sdp: &str) -> String {
+    let mut out = Vec::new();
+    for raw in sdp.split('\n').take(200) {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let Some(value) = line.get(2..) else { continue };
+        match line.as_bytes()[0] {
+            b'm' => out.push(format!("m={}", value.chars().take(80).collect::<String>())),
+            b'a' => {
+                let (attr, arg) = value.split_once(':').unwrap_or((value, ""));
+                let shown = match attr {
+                    "ice-options" | "setup" | "sctp-port" | "sctpmap" | "max-message-size" | "group" | "mid" => arg.chars().take(60).collect::<String>(),
+                    "fingerprint" => format!("{} ({} chars)", arg.split(' ').next().unwrap_or(""), arg.len()),
+                    _ => String::new(),
+                };
+                out.push(if shown.is_empty() { format!("a={}", attr.chars().take(40).collect::<String>()) } else { format!("a={attr}:{shown}") });
+            }
+            c => out.push(format!("{}=", c as char)),
+        }
+    }
+    format!("{} bytes: {}", sdp.len(), out.join(" | "))
+}
+
 /// `data` of an offer / answer signal: carries a valid `sdp`.
 pub fn valid_sdp_signal(data: &Value) -> bool {
     data.get("sdp").and_then(Value::as_str).is_some_and(valid_sdp)
+}
+
+/// `data` of a file transfer's description: an "offer" or an "answer" with a valid data `sdp`.
+pub fn valid_data_sdp_signal(data: &Value) -> bool {
+    matches!(data.get("type").and_then(Value::as_str), Some("offer" | "answer"))
+        && data.get("sdp").and_then(Value::as_str).is_some_and(valid_data_sdp)
+}
+
+/// `data` of an "ice" signal without its relay candidates: a file transfer goes from one device
+/// straight to the other or not at all, never through our relay. `None` when nothing is left.
+pub fn direct_only_ice_signal(data: &Value) -> Option<Value> {
+    let list = data.get("candidates")?.as_array()?;
+    let direct: Vec<Value> = list
+        .iter()
+        .filter(|c| c.get("candidate").and_then(Value::as_str).is_some_and(|l| candidate_type(l).is_some_and(|t| t != "relay")))
+        .cloned()
+        .collect();
+    (!direct.is_empty()).then(|| json!({ "candidates": direct }))
 }
 
 /// One remote ICE candidate reduced to the RTCIceCandidateInit fields, or `None` if malformed.
@@ -307,6 +363,62 @@ mod tests {
     use super::*;
 
     const FP: &str = "sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:AB:3D:B4:0A:3E:4E:A9:66:9F:12:E5:8A:01";
+    /// Chrome / libwebrtc offer of a connection with one data channel and nothing else.
+    fn data_offer() -> String {
+        [
+            "v=0",
+            "o=- 5211731400430051336 2 IN IP4 127.0.0.1",
+            "s=-",
+            "t=0 0",
+            "a=group:BUNDLE 0",
+            "a=extmap-allow-mixed",
+            "a=msid-semantic: WMS",
+            "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+            "c=IN IP4 0.0.0.0",
+            "a=ice-ufrag:Kq3N",
+            "a=ice-pwd:1kJ1iCZ0Wmm0bVjgnvGgZXdr",
+            "a=ice-options:trickle",
+            &format!("a=fingerprint:{FP}"),
+            "a=setup:actpass",
+            "a=mid:0",
+            "a=sctp-port:5000",
+            "a=max-message-size:262144",
+            "",
+        ]
+        .join("\r\n")
+    }
+
+    #[test]
+    fn a_file_transfer_is_one_data_channel() {
+        let offer = data_offer();
+        assert!(valid_data_sdp(&offer));
+        assert!(!valid_sdp(&offer), "a call never carries a data channel");
+        assert!(!valid_data_sdp(&chrome_video_offer()), "a file transfer never carries media");
+        assert!(valid_data_sdp_signal(&json!({ "type": "offer", "sdp": offer })));
+        assert!(valid_data_sdp_signal(&json!({ "type": "answer", "sdp": offer.replace("actpass", "active") })));
+        assert!(!valid_data_sdp_signal(&json!({ "type": "rollback", "sdp": offer })));
+        assert!(!valid_data_sdp_signal(&json!({ "sdp": offer })));
+        // A second section, another transport, an old-style map, no fingerprint.
+        let two = format!("{offer}m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n");
+        assert!(!valid_data_sdp(&two));
+        assert!(!valid_data_sdp(&offer.replace("UDP/DTLS/SCTP", "TCP/DTLS/SCTP")));
+        assert!(!valid_data_sdp(&offer.replace("a=sctp-port:5000", "a=sctpmap:5000 webrtc-datachannel 1024")));
+        assert!(!valid_data_sdp(&offer.replace("a=sctp-port:5000", "a=sctp-port:x")));
+        assert!(!valid_data_sdp(&offer.replace(&format!("a=fingerprint:{FP}\r\n"), "")));
+        let media = format!("{offer}m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\n");
+        assert!(!valid_data_sdp(&media));
+    }
+
+    #[test]
+    fn a_file_transfer_never_offers_the_relay() {
+        let host = json!({ "candidate": "candidate:1 1 udp 2122260223 192.168.1.20 50000 typ host generation 0", "sdpMid": "0" });
+        let srflx = json!({ "candidate": "candidate:2 1 udp 1686052607 203.0.113.7 51234 typ srflx raddr 192.168.1.20 rport 50000", "sdpMid": "0" });
+        let relay = json!({ "candidate": "candidate:3 1 udp 41885439 198.51.100.9 3478 typ relay raddr 203.0.113.7 rport 51234 generation 0", "sdpMid": "0" });
+        let out = direct_only_ice_signal(&json!({ "candidates": [host, relay, srflx] })).unwrap();
+        assert_eq!(out["candidates"], json!([host, srflx]));
+        assert!(direct_only_ice_signal(&json!({ "candidates": [relay] })).is_none());
+    }
+
     const FP2: &str = "sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:AB:3D:B4:0A:3E:4E:A9:66:9F:12:E5:8A:02";
 
     /// Chrome / libwebrtc (desktop webview on Windows/Linux, flutter_webrtc) video offer.

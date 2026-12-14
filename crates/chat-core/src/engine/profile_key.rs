@@ -63,7 +63,7 @@ impl Inner {
         // The old avatar reference (attachment id and key) is known to everyone who had the
         // old key: upload the picture again under a new one.
         let mut profile = self.get_profile()?;
-        if let Some(path) = profile.avatar_path.clone().filter(|p| std::path::Path::new(p).exists()) {
+        if let Some(path) = profile.avatar_path.clone().filter(|p| crate::platform::fs::exists(p)) {
             if self.db.borrow().kv_get("profile_avatar")?.is_some() {
                 let (local, avatar) = self.upload_avatar_from_path(&path, "self").await?;
                 profile.avatar_path = Some(local);

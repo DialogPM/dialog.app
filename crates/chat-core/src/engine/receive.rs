@@ -191,7 +191,7 @@ impl Inner {
                     self.update_profile_key(&env.source_account, &profile_key).await;
                     let me = self.clone();
                     let who = env.source_account.clone();
-                    tokio::task::spawn_local(async move {
+                    crate::platform::rt::spawn_local(async move {
                         if let Err(e) = me.fetch_profile(&who).await {
                             log::warn!("profile {who}: {e}");
                         }
@@ -492,7 +492,11 @@ impl Inner {
         }
         if let Some(edit) = &dm.edit {
             if let Some((author, sent_at)) = self.message_author(&edit.target_id, conv_id)? {
-                if author == sender && dm.sent_at.saturating_sub(sent_at) <= EDIT_WINDOW_MS && self.prompt_of(&edit.target_id).is_none() {
+                let structured = self.prompt_of(&edit.target_id).is_some()
+                    || self.poll_of(&edit.target_id).is_some()
+                    || self.live_row(&edit.target_id).is_some()
+                    || self.message_row(&edit.target_id)?.is_some_and(|m| m.view_once != 0);
+                if author == sender && dm.sent_at.saturating_sub(sent_at) <= EDIT_WINDOW_MS && !structured {
                     let mentions = super::messages::sanitize_mentions(Some(&edit.body), &edit.mentions);
                     let mentions_json = (!mentions.is_empty()).then(|| serde_json::to_string(&mentions)).transpose()?;
                     // Keeps the previous text; past MAX_EDITS edits the message stays as is.
@@ -508,15 +512,35 @@ impl Inner {
         }
         if let Some(target) = &dm.delete {
             if let Some((author, sent_at)) = self.message_author(target, conv_id)? {
-                let is_admin_delete = false;
-                if (author == sender || is_admin_delete) && dm.sent_at.saturating_sub(sent_at) <= DELETE_WINDOW_MS {
+                // The author within the window, or (groups) an admin at any time. Whether the
+                // sender is an admin comes from the group's attested member list on this device
+                // (engine/attest.rs), never from the message or the server's list.
+                let own = author == sender && dm.sent_at.saturating_sub(sent_at) <= DELETE_WINDOW_MS;
+                let by_admin = !own && self.admin_may_delete(conv_id, sender, target)?;
+                if own || by_admin {
                     self.mark_deleted_for_everyone(target)?;
+                    if by_admin && author != sender {
+                        self.set_deleted_by(target, sender)?;
+                    }
                     self.emit_message(target, false);
                     self.emit_conversation(conv_id);
                     self.vault_put_message(target);
+                } else if author != sender {
+                    log::warn!("ignoring a delete from {sender}: neither the author nor an attested admin");
                 }
             }
             return Ok(());
+        }
+        // Live locations (engine/live_location.rs): a position or the end changes the message.
+        if let Some(u) = &dm.live_update {
+            return self.apply_live_update(conv_id, sender, &dm.id, u, dm.sent_at);
+        }
+        // Polls (engine/polls.rs): a vote or a close changes the poll's message.
+        if let Some(v) = &dm.poll_vote {
+            return self.apply_poll_vote(conv_id, sender, &dm.id, v, dm.sent_at);
+        }
+        if let Some(target) = &dm.poll_close {
+            return self.apply_poll_close(conv_id, sender, &dm.id, target, dm.sent_at);
         }
         // Structured requests (engine/prompts.rs): an answer or a withdrawal changes the
         // request's message and is not a message itself.
@@ -536,6 +560,13 @@ impl Inner {
         }
         if let Some(commands) = &dm.commands {
             return self.apply_agent_commands(conv_id, commands, outgoing);
+        }
+        // Screenshot notices (engine/screen_capture.rs): a notice or a change of the setting.
+        if let Some(kind) = &dm.screen_capture {
+            return self.apply_screen_capture(conv_id, sender, kind, &dm.id, dm.sent_at, outgoing);
+        }
+        if let Some(on) = dm.screenshot_notices {
+            return self.apply_screenshot_notices(conv_id, sender, on, &dm.id, dm.sent_at, outgoing);
         }
         if dm.timer_update {
             if self.conversation_row(conv_id)?.group_id.is_some() {
@@ -560,7 +591,14 @@ impl Inner {
             self.vault_put_conversation(conv_id);
             return Ok(());
         }
-        if dm.view_once {
+        // A view-once text (engine/view_once.rs; `limit_incoming` checked its shape): our own,
+        // from another device, is stored without its text, like the sender's copy.
+        let once_text = dm.view_once && dm.once_text.is_some();
+        if once_text {
+            if outgoing {
+                dm.body = None;
+            }
+        } else if dm.view_once {
             // Exactly one photo, video or voice note, nothing else (engine/view_once.rs).
             dm.body = None;
             dm.mentions.clear();
@@ -573,7 +611,7 @@ impl Inner {
             }
         }
         let contacts = sanitize_contacts(&dm.contacts);
-        if dm.body.as_deref().unwrap_or("").is_empty() && dm.attachments.is_empty() && dm.location.is_none() && contacts.is_empty() {
+        if dm.body.as_deref().unwrap_or("").is_empty() && dm.attachments.is_empty() && dm.location.is_none() && contacts.is_empty() && !once_text {
             return Ok(());
         }
         // Disappearing timer: our own messages (from another device) count from sending,
@@ -649,8 +687,17 @@ impl Inner {
         if let Some(prompt) = &dm.prompt {
             self.store_prompt(&id, prompt)?;
         }
+        if let Some(poll) = &dm.poll {
+            self.store_poll(&id, conv_id, poll)?;
+        }
+        if let Some(live) = &dm.live_location {
+            self.store_live(&id, conv_id, sender, device, live, dm.sent_at)?;
+            if outgoing {
+                self.emit_live_locations();
+            }
+        }
         if dm.view_once {
-            self.mark_view_once(&id)?;
+            self.mark_view_once(&id, dm.visible_for)?;
         }
         if !outgoing {
             self.clear_undecryptable(sender, dm.sent_at)?;
@@ -676,7 +723,7 @@ impl Inner {
         for att_id in auto_download {
             let me = self.clone();
             let mid = id.clone();
-            tokio::task::spawn_local(async move {
+            crate::platform::rt::spawn_local(async move {
                 if let Err(e) = me.download_attachment(&mid, &att_id).await {
                     log::warn!("auto-download {att_id}: {e}");
                 }
@@ -697,6 +744,17 @@ impl Inner {
             )
             .optional()?
             .is_some())
+    }
+
+    /// Whether `sender` may delete `target` for everyone as a group admin: the conversation is a
+    /// group, `sender` is an admin in this device's attested member list, and the target is a
+    /// message (not a notice). Direct conversations have no admins.
+    pub(super) fn admin_may_delete(&self, conv_id: &str, sender: &str, target: &str) -> Result<bool> {
+        let Some(gid) = self.conversation_row(conv_id)?.group_id else { return Ok(false) };
+        if !self.is_attested_admin(&gid, sender) {
+            return Ok(false);
+        }
+        Ok(self.message_row(target)?.is_some_and(|m| m.kind != "system" && m.conversation_id == conv_id))
     }
 
     fn message_author(&self, id: &str, conv_id: &str) -> Result<Option<(String, i64)>> {
@@ -777,6 +835,7 @@ fn sanitize_contacts(contacts: &[SharedContact]) -> Vec<SharedContact> {
             account_id: c.account_id.clone(),
             number: c.number.clone(),
             name: crate::sanitize::clean_display_text(&c.name, 100),
+            key_fp: c.key_fp.as_deref().and_then(super::trust::parse_fingerprint),
         })
         .collect()
 }
@@ -800,6 +859,14 @@ pub(super) fn limit_incoming(dm: &mut DataMessage) -> bool {
     if dm.reaction.as_ref().and_then(|r| r.emoji.as_deref()).is_some_and(|e| !is_single_emoji(e)) {
         return false;
     }
+    // View-once texts and `visible_for` (engine/view_once.rs): a view-once text that does not
+    // hold is dropped whole, never shown as an ordinary message.
+    if !super::view_once::limit_view_once_fields(dm) {
+        return false;
+    }
+    if !super::screen_capture::limit_screen_capture_fields(dm) {
+        return false;
+    }
     // Structured requests (engine/prompts.rs): direct chats only, alone in their message; a
     // request that does not hold is dropped and its text stays an ordinary message.
     let plain = dm.group_id.is_none() && dm.attachments.is_empty() && !dm.view_once && dm.location.is_none() && dm.contacts.is_empty();
@@ -812,6 +879,9 @@ pub(super) fn limit_incoming(dm: &mut DataMessage) -> bool {
     if dm.prompt_answer.as_ref().is_some_and(|a| !crate::util::is_id(&a.target_id) || a.options.len() > super::prompts::MAX_OPTIONS)
         || dm.prompt_cancel.as_deref().is_some_and(|t| !crate::util::is_id(t))
     {
+        return false;
+    }
+    if !super::polls::limit_poll_fields(dm) {
         return false;
     }
     if !super::sessions::limit_session_fields(dm) {
@@ -829,5 +899,6 @@ pub(super) fn limit_incoming(dm: &mut DataMessage) -> bool {
             loc.address = loc.address.as_deref().map(|a| clean_display_text(a, 500)).filter(|a| !a.is_empty());
         }
     }
-    true
+    // Live locations (engine/live_location.rs), once the location itself was checked.
+    super::live_location::limit_live_fields(dm)
 }

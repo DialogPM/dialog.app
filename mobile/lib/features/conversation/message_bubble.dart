@@ -11,6 +11,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../bots/bot_widgets.dart';
 import '../prompts/prompt_card.dart';
+import '../polls/poll_card.dart';
+import 'transfer_card.dart';
 import '../../app/globals.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
@@ -35,6 +37,7 @@ import '../groups/invite_pages.dart';
 import 'assistant.dart';
 import 'attachments.dart';
 import 'location.dart';
+import 'live_location.dart' show LiveLocationMapNote, LiveLocationStatus;
 import 'message_dialogs.dart';
 import 'message_list.dart';
 import 'share_contacts.dart';
@@ -171,7 +174,7 @@ class _RichTextState extends State<_RichText> {
                 text: g.text,
                 style: TextStyle(color: widget.link, decoration: TextDecoration.underline, decorationColor: widget.link),
                 recognizer: (TapGestureRecognizer()
-                      ..onTap = () => g.href!.startsWith('chatapp://join/')
+                      ..onTap = () => isInviteLink(g.href!)
                           ? openJoinLink(context, g.href!)
                           : launchUrl(Uri.parse(g.href!), mode: LaunchMode.externalApplication))
                     .also(_recognizers.add),
@@ -244,6 +247,12 @@ class MessageRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final m = ref.watch(storeProvider.select((s) => s.messages[id]));
+    // Votes on polls go out like messages: not where we cannot write.
+    final canVote = ref.watch(storeProvider.select((s) {
+      final conv = m == null ? null : s.conversations[m.conversationId];
+      if (conv == null || conv.kind != 'group') return true;
+      return !conv.left && (!(s.groups[conv.id]?.settings.onlyAdminsSend ?? false) || conv.isAdmin);
+    }));
     if (m == null) return const SizedBox.shrink();
     final t = context.tk;
     if (m.kind == 'system' && m.system?.type == 'group_call') {
@@ -257,6 +266,7 @@ class MessageRow extends ConsumerWidget {
         ),
       );
     }
+    if (m.kind == 'system' && m.system?.type == 'file_transfer') return TransferCard(message: m);
     if (m.kind == 'system' && m.system?.type == 'call') {
       // Call history: tap to call back.
       return Padding(
@@ -276,7 +286,14 @@ class MessageRow extends ConsumerWidget {
       if (text.isEmpty) return const SizedBox.shrink();
       return Padding(
         padding: const EdgeInsets.only(top: 10, bottom: 6),
-        child: SysNote(icon: m.system!.type == 'disappearing_changed' ? 'clock' : 'lock', text: text),
+        child: SysNote(
+          icon: m.system!.type == 'disappearing_changed'
+              ? 'clock'
+              : m.system!.type == 'screen_captured' || m.system!.type == 'screenshot_notices_changed'
+                  ? 'camera'
+                  : 'lock',
+          text: text,
+        ),
       );
     }
     // A virtual assistant's introduction: a note in our language instead of its body.
@@ -328,7 +345,14 @@ class MessageRow extends ConsumerWidget {
         AppIcon('ban', size: 15, color: c.meta),
         const SizedBox(width: 6),
         Flexible(
-          child: Text(context.t(out ? 'message.deletedByYou' : 'message.deleted'), style: ts(14.5, color: c.meta, fontStyle: FontStyle.italic)),
+          child: Text(
+            m.deletedBy == null
+                ? context.t(out ? 'message.deletedByYou' : 'message.deleted')
+                : m.deletedBy == 'You'
+                    ? context.t('message.deletedByYouAsAdmin')
+                    : context.t('message.deletedByAdmin', args: {'name': m.deletedBy}),
+            style: ts(14.5, color: c.meta, fontStyle: FontStyle.italic),
+          ),
         ),
       ]));
       children.add(Align(alignment: Alignment.centerRight, child: _Meta(m: m, c: c)));
@@ -353,17 +377,22 @@ class MessageRow extends ConsumerWidget {
         children.add(FileCard(message: m, a: a, metaColor: c.meta, iconBg: c.replyBg));
       }
       if (expired.isNotEmpty) children.add(ExpiredMediaCard(attachments: expired, voice: m.kind == 'voice', metaColor: c.meta));
-      if (m.kind == 'location' && m.location != null) children.add(_LocationBody(m: m, c: c));
+      if (m.kind == 'location' && (m.location != null || m.liveLocation != null)) children.add(_LocationBody(m: m, c: c));
       if (m.contacts.isNotEmpty) {
         children.add(Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: ContactCards(contacts: m.contacts, fg: c.fg, meta: c.meta, link: c.link),
+          child: ContactCards(messageId: m.id, contacts: m.contacts, fg: c.fg, meta: c.meta, link: c.link),
         ));
       }
       if (m.prompt != null) {
         children.add(ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 230),
           child: PromptCard(message: m, fg: c.fg, meta: c.meta, enabled: !selecting),
+        ));
+      } else if (m.poll != null) {
+        children.add(ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 240),
+          child: PollCard(message: m, fg: c.fg, meta: c.meta, enabled: !selecting, canVote: canVote),
         ));
       } else if (m.text?.isNotEmpty ?? false) {
         children.add(Padding(
@@ -486,8 +515,8 @@ class _LocationBody extends StatefulWidget {
 }
 
 class _LocationBodyState extends State<_LocationBody> {
-  // Map tiles come from a third-party server, which would learn the area (and our IP):
-  // only load them when asked.
+  // Map tiles come through our server, which would learn the area (not the account): only
+  // load them when asked. A live location's map follows the position once shown.
   bool _showMap = false;
 
   @override
@@ -495,47 +524,58 @@ class _LocationBodyState extends State<_LocationBody> {
     final t = context.tk;
     final m = widget.m;
     final c = widget.c;
-    final loc = m.location!;
+    final loc = m.location;
+    final live = m.liveLocation;
     return SizedBox(
       width: 290,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular((t.rBubble - 5).clamp(4, 40)),
-          child: SizedBox(
-            height: 132,
-            child: _showMap
-                ? IgnorePointer(child: LocationMap(lat: loc.lat, lng: loc.lng))
-                : Material(
-                    color: t.mapBg,
-                    child: InkWell(
-                      onTap: () => setState(() => _showMap = true),
-                      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                        AppIcon('mappin', size: 22, color: t.muted),
-                        const SizedBox(height: 6),
-                        Text(context.t('location.showMap'), style: ts(13, weight: 600, color: t.muted)),
-                      ]),
-                    ),
-                  ),
+        if (loc != null || (live?.running ?? false))
+          ClipRRect(
+            borderRadius: BorderRadius.circular((t.rBubble - 5).clamp(4, 40)),
+            child: SizedBox(
+              height: 132,
+              child: loc == null
+                  ? LiveLocationMapNote(context.t('location.liveWaiting'))
+                  : _showMap
+                      ? IgnorePointer(child: LocationMap(lat: loc.lat, lng: loc.lng))
+                      : Material(
+                          color: t.mapBg,
+                          child: InkWell(
+                            onTap: () => setState(() => _showMap = true),
+                            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                              AppIcon('mappin', size: 22, color: t.muted),
+                              const SizedBox(height: 6),
+                              Text(context.t('location.showMap'), style: ts(13, weight: 600, color: t.muted)),
+                            ]),
+                          ),
+                        ),
+            ),
           ),
-        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 10, 8, 2),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text((loc.name?.isNotEmpty ?? false) ? loc.name! : context.t('kinds.location'), style: ts(14.5, weight: 700, color: c.fg)),
-            const SizedBox(height: 2),
-            Text(
-              (loc.address?.isNotEmpty ?? false) ? loc.address! : '${loc.lat.toStringAsFixed(5)}, ${loc.lng.toStringAsFixed(5)}',
-              style: ts(12.5, color: c.meta),
-            ),
-            const SizedBox(height: 10),
-            GestureDetector(
-              onTap: () => launchUrl(Uri.parse(mapsUrl(loc.lat, loc.lng)), mode: LaunchMode.externalApplication),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                AppIcon('external', size: 15, color: c.link),
-                const SizedBox(width: 6),
-                Text(context.t('location.openInMaps'), style: ts(13.5, weight: 700, color: c.link)),
-              ]),
-            ),
+            if (live != null)
+              LiveLocationStatus(m: m, fg: c.fg, meta: c.meta, link: c.link)
+            else if (loc != null) ...[
+              Text((loc.name?.isNotEmpty ?? false) ? loc.name! : context.t('kinds.location'), style: ts(14.5, weight: 700, color: c.fg)),
+              const SizedBox(height: 2),
+              Text(
+                (loc.address?.isNotEmpty ?? false) ? loc.address! : '${loc.lat.toStringAsFixed(5)}, ${loc.lng.toStringAsFixed(5)}',
+                style: ts(12.5, color: c.meta),
+              ),
+            ],
+            if (loc != null) ...[
+              const SizedBox(height: 10),
+              // Opens OpenStreetMap.org (or the phone's maps app): that one learns the place.
+              GestureDetector(
+                onTap: () => launchUrl(Uri.parse(mapsUrl(loc.lat, loc.lng)), mode: LaunchMode.externalApplication),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  AppIcon('external', size: 15, color: c.link),
+                  const SizedBox(width: 6),
+                  Text(context.t('location.openInMaps'), style: ts(13.5, weight: 700, color: c.link)),
+                ]),
+              ),
+            ],
           ]),
         ),
       ]),
@@ -636,7 +676,7 @@ void _showReactions(BuildContext context, Message m) {
 }
 
 bool _canEdit(Message m) =>
-    m.outgoing && !m.deleted && !m.isViewOnce && m.kind != 'system' && m.kind != 'voice' && m.kind != 'location' && m.status != 'failed';
+    m.outgoing && !m.deleted && !m.isViewOnce && m.poll == null && m.prompt == null && m.kind != 'system' && m.kind != 'voice' && m.kind != 'location' && m.status != 'failed';
 
 /// Long-press sheet: quick reactions + message actions.
 void showMessageActions(BuildContext context, Message m) {
@@ -689,7 +729,8 @@ void showMessageActions(BuildContext context, Message m) {
     SheetAction(
       label: context.t('message.reply'),
       icon: 'reply',
-      hidden: m.deleted,
+      // A view-once message is never quoted (the core refuses it).
+      hidden: m.deleted || m.isViewOnce,
       onTap: () => store.setComposing(m.conversationId, replyTo: m, editing: null),
     ),
     SheetAction(

@@ -105,7 +105,12 @@ class _ForwardPageState extends ConsumerState<_ForwardPage> {
 Future<void> showDeleteDialog(BuildContext context, String conversationId, List<String> ids) async {
   final s = appData;
   final msgs = ids.map((id) => s.messages[id]).whereType<Message>().toList();
-  final forEveryone = msgs.isNotEmpty && msgs.every((m) => m.outgoing && !m.deleted && m.kind != 'system');
+  // Group admins delete anyone's message for everyone (each member's app checks that the
+  // sender is an admin of the group; apps from before this keep showing it).
+  final conv = s.conversations[conversationId];
+  final admin = conv != null && conv.kind == 'group' && !conv.left && conv.isAdmin;
+  final forEveryone = msgs.isNotEmpty && msgs.every((m) => (m.outgoing || admin) && !m.deleted && m.kind != 'system');
+  final asAdmin = forEveryone && msgs.any((m) => !m.outgoing);
   final choice = await showAppDialog<String>(
     context,
     title: context.t('message.deleteTitle', count: ids.length),
@@ -113,6 +118,10 @@ Future<void> showDeleteDialog(BuildContext context, String conversationId, List<
       if (forEveryone) ...[
         _DangerSoftButton(label: ctx.t('message.deleteForEveryone'), onTap: () => Navigator.of(ctx).pop('everyone'), filled: true),
         const SizedBox(height: 8),
+        if (asAdmin) ...[
+          Text(ctx.t('message.adminDeleteHint'), style: ts(12.5, color: ctx.tk.muted, height: 1.4)),
+          const SizedBox(height: 8),
+        ],
       ],
       _DangerSoftButton(label: ctx.t('message.deleteForMe'), onTap: () => Navigator.of(ctx).pop('me'), filled: !forEveryone),
       const SizedBox(height: 8),

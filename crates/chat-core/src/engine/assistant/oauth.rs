@@ -13,6 +13,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
@@ -22,6 +23,7 @@ use crate::util::now_ms;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the loopback listener waits for the browser.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// A token this close to its expiry is refreshed before use.
 const EXPIRY_MARGIN_MS: i64 = 60_000;
@@ -257,6 +259,7 @@ pub fn authorize_url(srv: &AuthServer, client_id: &str, redirect_uri: &str, chal
 }
 
 #[derive(Debug, PartialEq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub enum Callback {
     Code(String),
     /// The user refused (`access_denied`).
@@ -265,10 +268,13 @@ pub enum Callback {
     Error(String),
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const PAGE_OK: &str = "<!doctype html><meta charset=utf-8><title>Dialog</title><p style=\"font:16px system-ui;margin:3em\">You can return to Dialog.</p>";
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const PAGE_REFUSED: &str =
     "<!doctype html><meta charset=utf-8><title>Dialog</title><p style=\"font:16px system-ui;margin:3em\">Authorization was refused.</p>";
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn answer(sock: &mut tokio::net::TcpStream, status: &str, body: &str) {
     let resp = format!(
         "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n{body}",
@@ -278,15 +284,42 @@ async fn answer(sock: &mut tokio::net::TcpStream, status: &str, body: &str) {
     let _ = sock.shutdown().await;
 }
 
+/// Where the browser comes back after the sign-in: a socket on 127.0.0.1 (desktop).
+#[cfg(not(target_arch = "wasm32"))]
+pub type Listener = tokio::net::TcpListener;
+/// A web page cannot listen on a port: connectors that need a sign-in are added in the
+/// desktop app (they are not synced to the web client either; engine/assistant).
+#[cfg(target_arch = "wasm32")]
+pub enum Listener {}
+
+/// Listens for the sign-in callback; returns the port.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn listen() -> Res<(Listener, u16)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|_| "cannot listen for the sign-in".to_string())?;
+    let port = listener.local_addr().map_err(|_| "cannot listen for the sign-in".to_string())?.port();
+    Ok((listener, port))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn listen() -> Res<(Listener, u16)> {
+    Err("signing in to a connector is only possible in the desktop app".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn wait_callback(listener: Listener, _state: &str) -> Res<Callback> {
+    match listener {}
+}
+
 /// Waits for the browser to come back to `http://127.0.0.1:{port}/callback` with `state`.
 /// Anything else (another path, method or state) gets a 404 and the wait goes on.
-pub async fn wait_callback(listener: tokio::net::TcpListener, state: &str) -> Res<Callback> {
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn wait_callback(listener: Listener, state: &str) -> Res<Callback> {
     let wait = async {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else { continue };
             let mut buf = Vec::new();
             let mut tmp = [0u8; 2048];
-            let read = tokio::time::timeout(Duration::from_secs(5), async {
+            let read = crate::platform::rt::timeout(Duration::from_secs(5), async {
                 while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16 * 1024 {
                     match sock.read(&mut tmp).await {
                         Ok(0) | Err(_) => break,
@@ -331,7 +364,7 @@ pub async fn wait_callback(listener: tokio::net::TcpListener, state: &str) -> Re
             }
         }
     };
-    tokio::time::timeout(CALLBACK_TIMEOUT, wait).await.map_err(|_| "the sign-in was not completed in time".to_string())
+    crate::platform::rt::timeout(CALLBACK_TIMEOUT, wait).await.map_err(|_| "the sign-in was not completed in time".to_string())
 }
 
 async fn token_request(secret: &mut OAuthSecret, mut form: Vec<(&str, String)>) -> Res<()> {

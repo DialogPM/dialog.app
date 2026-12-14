@@ -15,6 +15,9 @@ typedef ThemePref = String;
 const double kMinTextScale = 0.85;
 const double kMaxTextScale = 1.3;
 
+/// Launcher icons (services/app_icon.dart): the standard one and the disguised ones.
+const List<String> kAppIcons = ['default', 'weather', 'notes', 'calc'];
+
 /// App lock "lock again after the app was in the background" choices, in minutes (0 = only at start).
 const List<int> kRelockChoicesMinutes = [0, 1, 5, 60];
 
@@ -34,10 +37,16 @@ class Prefs {
     this.screenSecurity = true,
     this.incognitoKeyboard = true,
     this.batteryAsked = false,
+    this.transferNoticeSeen = false,
+    this.transferLimit = 0,
     this.voiceMask = false,
     this.callDenoise = false,
     this.relockAfterMinutes = 0,
     this.dndUntil = 0,
+    this.callRatingCalls = 0,
+    this.callRatingAskedAt = 0,
+    this.appIcon = 'default',
+    this.neutralNotifications = false,
   });
 
   final Direction direction;
@@ -73,6 +82,12 @@ class Prefs {
   /// The battery optimization exemption was offered once (Android).
   final bool batteryAsked;
 
+  /// What a direct file transfer means was shown once and agreed to (state/transfers.dart).
+  final bool transferNoticeSeen;
+
+  /// The speed this device wants its direct file transfers held to, bytes per second (0: none).
+  final int transferLimit;
+
   /// Anonymize the voice in voice messages (features/conversation/voice.dart).
   final bool voiceMask;
 
@@ -86,6 +101,17 @@ class Prefs {
   /// Mirror of the account's do not disturb end (ms, 0 = off; see state/dnd.dart), here so the
   /// background push handler can stay silent without starting the core.
   final int dndUntil;
+
+  /// "Rate the call quality" (state/call_rating.dart): calls that could be rated since the
+  /// question was last shown, and when it was last shown (ms, 0 = never).
+  final int callRatingCalls;
+  final int callRatingAskedAt;
+
+  /// Launcher icon (services/app_icon.dart): "default" | "weather" | "notes" | "calc".
+  final String appIcon;
+
+  /// With a disguised icon: notifications are titled with the icon's name and say nothing else.
+  final bool neutralNotifications;
 
   Prefs copyWith({
     Direction? direction,
@@ -103,10 +129,16 @@ class Prefs {
     bool? screenSecurity,
     bool? incognitoKeyboard,
     bool? batteryAsked,
+    bool? transferNoticeSeen,
+    int? transferLimit,
     bool? voiceMask,
     bool? callDenoise,
     int? relockAfterMinutes,
     int? dndUntil,
+    int? callRatingCalls,
+    int? callRatingAskedAt,
+    String? appIcon,
+    bool? neutralNotifications,
   }) =>
       Prefs(
         direction: direction ?? this.direction,
@@ -123,10 +155,16 @@ class Prefs {
         screenSecurity: screenSecurity ?? this.screenSecurity,
         incognitoKeyboard: incognitoKeyboard ?? this.incognitoKeyboard,
         batteryAsked: batteryAsked ?? this.batteryAsked,
+        transferNoticeSeen: transferNoticeSeen ?? this.transferNoticeSeen,
+        transferLimit: transferLimit ?? this.transferLimit,
         voiceMask: voiceMask ?? this.voiceMask,
         callDenoise: callDenoise ?? this.callDenoise,
         relockAfterMinutes: relockAfterMinutes ?? this.relockAfterMinutes,
         dndUntil: dndUntil ?? this.dndUntil,
+        callRatingCalls: callRatingCalls ?? this.callRatingCalls,
+        callRatingAskedAt: callRatingAskedAt ?? this.callRatingAskedAt,
+        appIcon: appIcon ?? this.appIcon,
+        neutralNotifications: neutralNotifications ?? this.neutralNotifications,
       );
 
   Map<String, dynamic> toJson() => {
@@ -144,10 +182,16 @@ class Prefs {
         'screenSecurity': screenSecurity,
         'incognitoKeyboard': incognitoKeyboard,
         'batteryAsked': batteryAsked,
+        'transferNoticeSeen': transferNoticeSeen,
+        'transferLimit': transferLimit,
         'voiceMask': voiceMask,
         'callDenoise': callDenoise,
         'relockAfterMinutes': relockAfterMinutes,
         'dndUntil': dndUntil,
+        'callRatingCalls': callRatingCalls,
+        'callRatingAskedAt': callRatingAskedAt,
+        'appIcon': appIcon,
+        'neutralNotifications': neutralNotifications,
       };
 
   factory Prefs.fromJson(Map<String, dynamic> j) {
@@ -167,10 +211,16 @@ class Prefs {
       screenSecurity: j['screenSecurity'] != false,
       incognitoKeyboard: j['incognitoKeyboard'] != false,
       batteryAsked: j['batteryAsked'] == true,
+      transferNoticeSeen: j['transferNoticeSeen'] == true,
+      transferLimit: j['transferLimit'] is int ? j['transferLimit'] as int : 0,
       voiceMask: j['voiceMask'] == true,
       callDenoise: j['callDenoise'] == true,
       relockAfterMinutes: kRelockChoicesMinutes.contains(j['relockAfterMinutes']) ? j['relockAfterMinutes'] as int : 0,
       dndUntil: j['dndUntil'] is int ? j['dndUntil'] as int : 0,
+      callRatingCalls: j['callRatingCalls'] is int ? j['callRatingCalls'] as int : 0,
+      callRatingAskedAt: j['callRatingAskedAt'] is int ? j['callRatingAskedAt'] as int : 0,
+      appIcon: kAppIcons.contains(j['appIcon']) ? j['appIcon'] as String : 'default',
+      neutralNotifications: j['neutralNotifications'] == true,
     );
   }
 }

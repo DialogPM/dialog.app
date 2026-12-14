@@ -88,7 +88,7 @@ struct Worker {
     dirty: bool,
     /// Answer now, without the quiet time or the `when` rule (hand back).
     force: bool,
-    handle: Option<tokio::task::JoinHandle<()>>,
+    handle: Option<crate::platform::rt::JoinHandle<()>>,
 }
 
 /// Normalizes a received assistant label: the two known kinds; any other non-empty value is
@@ -221,7 +221,7 @@ impl Inner {
         }
         let me = self.clone();
         let id = conv_id.to_string();
-        let handle = tokio::task::spawn_local(async move { me.assistant_worker(id).await });
+        let handle = crate::platform::rt::spawn_local(async move { me.assistant_worker(id).await });
         workers.insert(conv_id.to_string(), Worker { dirty: false, force, handle: Some(handle) });
     }
 
@@ -230,7 +230,7 @@ impl Inner {
             let force = self.assistant.workers.borrow().get(&conv_id).is_some_and(|w| w.force);
             if !force {
                 for _ in 0..MAX_DEBOUNCES {
-                    tokio::time::sleep(DEBOUNCE).await;
+                    crate::platform::rt::sleep(DEBOUNCE).await;
                     let mut workers = self.assistant.workers.borrow_mut();
                     match workers.get_mut(&conv_id) {
                         Some(w) if w.dirty && !w.force => w.dirty = false,
@@ -259,7 +259,7 @@ impl Inner {
     /// Background: "late" answers and automatic hand-backs.
     pub(crate) async fn assistant_loop(self: Rc<Self>) {
         loop {
-            tokio::time::sleep(TICK).await;
+            crate::platform::rt::sleep(TICK).await;
             if let Err(e) = self.assistant_tick() {
                 log::warn!("assistant: {e}");
             }

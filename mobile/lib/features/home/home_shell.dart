@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../conversation/live_location.dart' show LiveLocationBanner;
 import '../../app/globals.dart';
 import '../../services/battery.dart';
 import '../../services/user_links.dart';
@@ -216,6 +217,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             const ConnectionBanner(),
             const KtAlertBanner(),
             const NewDeviceBanner(),
+            const LiveLocationBanner(),
             const LoginRequestWatcher(),
             Expanded(
               child: SafeArea(

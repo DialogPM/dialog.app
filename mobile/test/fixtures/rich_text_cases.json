@@ -569,5 +569,129 @@
    }
   ],
   "plain": "chatapp://join/Ab_d-fGhIjKlMnOpQrStUv"
+ },
+ {
+  "text": "join: https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv now _x_",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "text",
+    "text": "join: ",
+    "href": null,
+    "id": null
+   },
+   {
+    "k": "link",
+    "text": "https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv",
+    "href": "https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv",
+    "id": null
+   },
+   {
+    "k": "text",
+    "text": " now ",
+    "href": null,
+    "id": null
+   },
+   {
+    "k": "italic",
+    "c": [
+     {
+      "k": "text",
+      "text": "x",
+      "href": null,
+      "id": null
+     }
+    ]
+   }
+  ],
+  "plain": "join: https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv now x"
+ },
+ {
+  "text": "dialog://join/AbCdEfGhIjKlMnOpQrStUv",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "link",
+    "text": "dialog://join/AbCdEfGhIjKlMnOpQrStUv",
+    "href": "dialog://join/AbCdEfGhIjKlMnOpQrStUv",
+    "id": null
+   }
+  ],
+  "plain": "dialog://join/AbCdEfGhIjKlMnOpQrStUv"
+ },
+ {
+  "text": "*https://dialog.pm/join/#Ab_d-fGhIjKlMnOpQrStUv*",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "bold",
+    "c": [
+     {
+      "k": "link",
+      "text": "https://dialog.pm/join/#Ab_d-fGhIjKlMnOpQrStUv",
+      "href": "https://dialog.pm/join/#Ab_d-fGhIjKlMnOpQrStUv",
+      "id": null
+     }
+    ]
+   }
+  ],
+  "plain": "https://dialog.pm/join/#Ab_d-fGhIjKlMnOpQrStUv"
+ },
+ {
+  "text": "https://dialog.pm/join/#short_and_bad",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "link",
+    "text": "https://dialog.pm/join/#short_and_bad",
+    "href": "https://dialog.pm/join/#short_and_bad",
+    "id": null
+   }
+  ],
+  "plain": "https://dialog.pm/join/#short_and_bad"
+ },
+ {
+  "text": "https://evil.example/join/#AbCdEfGhIjKlMnOpQrStUv",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "link",
+    "text": "https://evil.example/join/#AbCdEfGhIjKlMnOpQrStUv",
+    "href": "https://evil.example/join/#AbCdEfGhIjKlMnOpQrStUv",
+    "id": null
+   }
+  ],
+  "plain": "https://evil.example/join/#AbCdEfGhIjKlMnOpQrStUv"
+ },
+ {
+  "text": "two: chatapp://join/AbCdEfGhIjKlMnOpQrStUv https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "text",
+    "text": "two: ",
+    "href": null,
+    "id": null
+   },
+   {
+    "k": "link",
+    "text": "chatapp://join/AbCdEfGhIjKlMnOpQrStUv",
+    "href": "chatapp://join/AbCdEfGhIjKlMnOpQrStUv",
+    "id": null
+   },
+   {
+    "k": "text",
+    "text": " ",
+    "href": null,
+    "id": null
+   },
+   {
+    "k": "link",
+    "text": "https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv",
+    "href": "https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv",
+    "id": null
+   }
+  ],
+  "plain": "two: chatapp://join/AbCdEfGhIjKlMnOpQrStUv https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv"
  }
 ]

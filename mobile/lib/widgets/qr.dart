@@ -54,12 +54,16 @@ class _Qr extends StatelessWidget {
       );
 }
 
+/// How a scanner result was obtained: [camera] only for a code read live with the camera. A
+/// picture or a pasted link may have been changed on its way, so it never verifies a contact.
+enum ScanSource { camera, other }
+
 /// Scanner: camera preview (Android / iOS) with the design's corner frame, "from image", and a
-/// field to paste the link. Calls [onResult] with the decoded text.
+/// field to paste the link. Calls [onResult] with the decoded text and where it came from.
 class QrScanner extends StatefulWidget {
   const QrScanner({super.key, required this.onResult, this.hint, this.pasteLabel, this.placeholder, this.submitLabel, this.busy = false});
 
-  final ValueChanged<String> onResult;
+  final void Function(String value, ScanSource source) onResult;
   final String? hint;
   final String? pasteLabel;
   final String? placeholder;
@@ -91,11 +95,11 @@ class _QrScannerState extends State<QrScanner> with SingleTickerProviderStateMix
     super.dispose();
   }
 
-  void _emit(String value) {
+  void _emit(String value, [ScanSource source = ScanSource.other]) {
     final v = value.trim();
     if (v.isEmpty || _done) return;
     _done = true;
-    widget.onResult(v);
+    widget.onResult(v, source);
     Future<void>.delayed(const Duration(seconds: 2), () => _done = false);
   }
 
@@ -128,7 +132,7 @@ class _QrScannerState extends State<QrScanner> with SingleTickerProviderStateMix
             controller: c,
             onDetect: (cap) {
               final v = cap.barcodes.map((b) => b.rawValue).whereType<String>().firstOrNull;
-              if (v != null) _emit(v);
+              if (v != null) _emit(v, ScanSource.camera);
             },
             errorBuilder: (context, e) => Center(
               child: Padding(
@@ -188,7 +192,7 @@ class _QrScannerState extends State<QrScanner> with SingleTickerProviderStateMix
             hint: widget.placeholder ?? 'chatapp://add?…',
             mono: true,
             fontSize: 13,
-            onSubmitted: _emit,
+            onSubmitted: (v) => _emit(v),
             suffix: IconButton(
               tooltip: context.t('mobile.paste'),
               onPressed: () async {

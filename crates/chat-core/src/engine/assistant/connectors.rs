@@ -77,7 +77,7 @@ pub(crate) struct ConnSession {
     auth: &'static str,
     specs: Vec<ToolSpec>,
     secret: Option<OAuthSecret>,
-    handle: Option<tokio::task::JoinHandle<()>>,
+    handle: Option<crate::platform::rt::JoinHandle<()>>,
 }
 
 impl Drop for ConnSession {
@@ -155,7 +155,7 @@ impl Inner {
         let secret = req.client_secret.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
         let me = self.clone();
         let (id2, url2) = (sid.clone(), url.clone());
-        let handle = tokio::task::spawn_local(async move {
+        let handle = crate::platform::rt::spawn_local(async move {
             let end = me.connector_flow(&id2, &url2, client, secret).await;
             if let Err(end) = end {
                 me.update_connector_session(&id2, |s| {
@@ -187,8 +187,7 @@ impl Inner {
             Err(McpError::Unauthorized(www)) => {
                 let mcp_url = url::Url::parse(url).map_err(|_| End::Error("not a valid address".into()))?;
                 let srv = oauth::discover(&mcp_url, www.as_deref()).await.map_err(End::Error)?;
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|_| End::Error("cannot listen for the sign-in".into()))?;
-                let port = listener.local_addr().map_err(|_| End::Error("cannot listen for the sign-in".into()))?.port();
+                let (listener, port) = oauth::listen().await.map_err(End::Error)?;
                 let redirect = format!("http://127.0.0.1:{port}/callback");
                 let (client_id, client_secret) = match client_id {
                     Some(id) => (id, client_secret),

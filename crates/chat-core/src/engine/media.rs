@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use super::Inner;
 use crate::crypto::{self, b64};
@@ -45,11 +45,11 @@ impl Inner {
     pub async fn write_media_file(&self, path: &Path, plain: Vec<u8>) -> Result<()> {
         let key = self.media_key()?;
         let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || -> Result<()> {
+        crate::platform::rt::spawn_blocking(move || -> Result<()> {
             let enc = media_crypto::encrypt(&key, &plain);
             let part = path.with_extension("part");
-            std::fs::write(&part, enc)?;
-            std::fs::rename(&part, &path)?;
+            crate::platform::fs::write(&part, enc)?;
+            crate::platform::fs::rename(&part, &path)?;
             Ok(())
         })
         .await
@@ -59,20 +59,20 @@ impl Inner {
     /// Reads a media file decrypted. Files that are not encrypted (outside our directories, or
     /// not migrated yet) are returned as they are.
     pub async fn read_media_file(&self, path: &Path) -> Result<Vec<u8>> {
-        let data = tokio::fs::read(path).await?;
+        let data = crate::platform::afs::read(path).await?;
         if !media_crypto::is_encrypted(&data) {
             return Ok(data);
         }
         let key = self.media_key()?;
-        tokio::task::spawn_blocking(move || media_crypto::decrypt(&key, &data)).await.ctx("media read task")?
+        crate::platform::rt::spawn_blocking(move || media_crypto::decrypt(&key, &data)).await.ctx("media read task")?
     }
 
     /// Decrypted bytes `start..end` (end exclusive, clamped) and the total plaintext size.
     pub async fn read_media_range(&self, path: &Path, start: u64, end: Option<u64>) -> Result<(Vec<u8>, u64)> {
         let key = self.media_key()?;
         let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64)> {
-            let mut f = std::fs::File::open(&path)?;
+        crate::platform::rt::spawn_blocking(move || -> Result<(Vec<u8>, u64)> {
+            let mut f = crate::platform::fs::File::open(&path)?;
             let mut head = [0u8; media_crypto::HEADER_LEN];
             let n = std::io::Read::read(&mut f, &mut head)?;
             if !media_crypto::is_encrypted(&head[..n]) {
@@ -99,7 +99,7 @@ impl Inner {
             return Err(CoreError::invalid("not a media file of this app"));
         }
         let plain = self.read_media_file(path).await?;
-        tokio::fs::write(dest, plain).await?;
+        crate::platform::afs::write(dest, plain).await?;
         Ok(())
     }
 
@@ -107,22 +107,22 @@ impl Inner {
     pub async fn encrypt_legacy_media(&self) -> Result<usize> {
         let key = self.media_key()?;
         let dirs = [self.media_dir(), self.temp_media_dir()];
-        tokio::task::spawn_blocking(move || -> Result<usize> {
+        crate::platform::rt::spawn_blocking(move || -> Result<usize> {
             let mut done = 0;
             for dir in dirs {
-                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                let Ok(entries) = crate::platform::fs::read_dir(&dir) else { continue };
                 for e in entries.flatten() {
                     let p = e.path();
-                    if !p.is_file() || p.extension().is_some_and(|x| x == "part") {
+                    if !crate::platform::fs::is_file(&p) || p.extension().is_some_and(|x| x == "part") {
                         continue;
                     }
-                    let data = std::fs::read(&p)?;
+                    let data = crate::platform::fs::read(&p)?;
                     if media_crypto::is_encrypted(&data) {
                         continue;
                     }
                     let part = p.with_extension("part");
-                    std::fs::write(&part, media_crypto::encrypt(&key, &data))?;
-                    std::fs::rename(&part, &p)?;
+                    crate::platform::fs::write(&part, media_crypto::encrypt(&key, &data))?;
+                    crate::platform::fs::rename(&part, &p)?;
                     done += 1;
                 }
             }
@@ -178,10 +178,10 @@ impl Inner {
     /// message disappeared, replaced avatars, ...).
     pub fn sweep_orphan_media(&self) -> Result<usize> {
         let referenced = self.referenced_media()?;
-        let now = SystemTime::now();
+        let now = crate::platform::time::now();
         let mut removed = 0;
         for dir in [self.media_dir(), self.temp_media_dir()] {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = crate::platform::fs::read_dir(&dir) else { continue };
             for e in entries.flatten() {
                 let p = e.path();
                 let old_enough = e
@@ -189,8 +189,8 @@ impl Inner {
                     .and_then(|m| m.modified())
                     .map(|t| now.duration_since(t).unwrap_or_default() >= SWEEP_MIN_AGE)
                     .unwrap_or(false);
-                if p.is_file() && old_enough && !referenced.contains(&p) {
-                    let _ = std::fs::remove_file(&p);
+                if crate::platform::fs::is_file(&p) && old_enough && !referenced.contains(&p) {
+                    let _ = crate::platform::fs::remove_file(&p);
                     removed += 1;
                 }
             }
@@ -239,7 +239,7 @@ impl Inner {
             if let Err(e) = self.tidy_recordings().await {
                 log::warn!("recordings: {e}");
             }
-            tokio::time::sleep(Duration::from_secs(600)).await;
+            crate::platform::rt::sleep(Duration::from_secs(600)).await;
         }
     }
 }

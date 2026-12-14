@@ -56,6 +56,10 @@ const STATUSES: &[&str] = &["answered", "missed", "declined", "busy", "failed", 
 /// `OFFER_WINDOW_MS`; more are dropped without a trace in the history.
 const OFFERS_PER_WINDOW: usize = 3;
 const OFFER_WINDOW_MS: i64 = 60_000;
+/// Calls from someone whose conversation we have not accepted that ring: the first few, so
+/// that a person who only wants to talk can reach us; after them a call needs the conversation
+/// accepted (answering one accepts it). Counted for good, per caller.
+const STRANGER_CALLS: usize = 3;
 
 #[derive(Debug, Deserialize)]
 pub struct CallSignalRequest {
@@ -81,6 +85,23 @@ pub struct RecordCallRequest {
     #[serde(default)]
     pub duration_ms: i64,
     pub started_at: i64,
+}
+
+/// How a call was, as the person answered when the app asked (`POST /v1/calls/feedback`).
+#[derive(Debug, Deserialize)]
+pub struct CallFeedbackRequest {
+    /// 1 to 5.
+    pub stars: u8,
+    /// A video call (otherwise audio).
+    #[serde(default)]
+    pub video: bool,
+    /// What went wrong, each one of: cut, echo, silent, delay, noise, frozen, blurry, dropped,
+    /// slow.
+    #[serde(default)]
+    pub issues: Vec<String>,
+    /// The app's version ("0.2.18").
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Payload of the `call_signal` event.
@@ -129,6 +150,12 @@ impl Inner {
                 self.accept_on_send(&conv)?;
             }
         }
+        // So does answering their call.
+        if req.kind == "answer" && !req.to_own_devices {
+            if let Some(conv) = self.conversation_id_for_peer(&to)? {
+                self.accept_on_send(&conv)?;
+            }
+        }
         let mut data = req.data;
         if !req.to_own_devices && self.relay_only() {
             match req.kind.as_str() {
@@ -155,6 +182,10 @@ impl Inner {
     }
 
     pub(super) async fn handle_call_signal(&self, from: &str, device: u32, sent_at: i64, mut s: CallSignal) -> Result<()> {
+        // Direct file transfers travel as call signals of their own kinds (engine/file_transfers.rs).
+        if s.kind.starts_with("file_") {
+            return self.handle_file_signal(from, device, sent_at, s).await;
+        }
         let session = self.session()?;
         if s.target_device.is_some_and(|d| d != session.account.device_id) {
             return Ok(());
@@ -212,9 +243,17 @@ impl Inner {
         if age > SIGNAL_MAX_AGE_MS {
             return Ok(());
         }
-        // Message request: the call does not ring. The caller learns it needs permission (no
-        // `ringing`/`busy` that would tell it more); other signals from it mean nothing to us.
-        if let Some(conv) = conversation_id.as_deref().filter(|c| !self.conversation_accepted_id(c)) {
+        // Message request: the first calls ring (STRANGER_CALLS), relayed, so that someone new
+        // can reach us by calling. After them the call does not ring: the caller learns it
+        // needs permission (no `ringing`/`busy` that would tell it more), and other signals
+        // from it mean nothing to us. With do-not-disturb on nothing rings and none is used up.
+        let request = conversation_id.as_deref().filter(|c| !self.conversation_accepted_id(c));
+        let rings = match s.kind.as_str() {
+            _ if request.is_none() => true,
+            "offer" => !self.dnd_active() && self.stranger_call_rings(from, &s.call_id),
+            _ => self.stranger_calls(from).iter().any(|c| *c == s.call_id),
+        };
+        if let Some(conv) = request.filter(|_| !rings) {
             if s.kind == "offer" {
                 self.record_call_message(conv, &s.call_id, from, "missed", 0, sent_at)?;
                 let reply = CallSignal {
@@ -249,6 +288,25 @@ impl Inner {
             },
         );
         Ok(())
+    }
+
+    /// The calls of `from` that rang while its conversation was not accepted (their ids).
+    fn stranger_calls(&self, from: &str) -> Vec<String> {
+        self.db.borrow().kv_get_json(&format!("stranger_calls:{from}")).ok().flatten().unwrap_or_default()
+    }
+
+    /// Whether this call of a stranger rings: one of its first STRANGER_CALLS (counted here),
+    /// or one already counted (a repeated offer).
+    fn stranger_call_rings(&self, from: &str, call_id: &str) -> bool {
+        let mut calls = self.stranger_calls(from);
+        if calls.iter().any(|c| c == call_id) {
+            return true;
+        }
+        if calls.len() >= STRANGER_CALLS {
+            return false;
+        }
+        calls.push(call_id.to_string());
+        self.db.borrow().kv_set_json(&format!("stranger_calls:{from}"), &calls).is_ok()
     }
 
     /// Counts a new call from `from` (a stranger); false when it exceeds the per-caller limit.
@@ -293,6 +351,18 @@ impl Inner {
         let value = json!({ "status": status, "duration_ms": duration_ms }).to_string();
         let timer = self.conversation_row(conv).map(|c| c.disappearing_seconds).unwrap_or(0);
         self.insert_system_message_expiring(conv, "call", Some(caller.to_string()), vec![], Some(value), Some(format!("call-{call_id}")), at, timer)
+    }
+
+    /// Sends the rating of a call. The server keeps only the day's totals: it does not record
+    /// which account rated, nor which call. Nothing about the call itself is sent.
+    pub async fn send_call_feedback(&self, req: CallFeedbackRequest) -> Result<()> {
+        if !(1..=5).contains(&req.stars) {
+            return Err(CoreError::invalid("stars must be 1 to 5"));
+        }
+        let s = self.session()?;
+        let version = req.version.filter(|v| crate::model::is_plain_version(v));
+        let body = json!({ "stars": req.stars, "video": req.video, "issues": req.issues, "version": version });
+        s.api.post::<_, Value>("/v1/calls/feedback", &body).await.map(|_| ())
     }
 
     /// ICE servers (STUN/TURN with short-lived credentials) from our server.

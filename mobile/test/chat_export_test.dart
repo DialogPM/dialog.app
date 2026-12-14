@@ -184,4 +184,28 @@ void main() {
     expect(long.endsWith('.jpeg'), isTrue);
     expect(exportBaseName('Ana / Pop?'), 'Dialog - Ana _ Pop_');
   });
+
+  test('a poll is written with the votes each option had', () {
+    final r = buildTranscript(
+      conv(),
+      [
+        msg({
+          'text': '📊 Where do we eat?\n\n1. Pizza\n2. Soup',
+          'poll': {
+            'question': 'Where do we eat?',
+            'options': [
+              {'id': '1', 'label': 'Pizza', 'votes': 2, 'voters': <dynamic>[]},
+              {'id': '2', 'label': 'Soup', 'votes': 0, 'voters': <dynamic>[]},
+            ],
+            'closed': true,
+            'voters': 2,
+          },
+        }),
+      ],
+      'en',
+      withMedia: false,
+      now: now,
+    );
+    expect(body(r.text), ['[2026-11-27 14:03] Ana Pop: Poll: Where do we eat? (Closed)', '1. Pizza: 2', '2. Soup: 0', ''].join('\n'));
+  });
 }

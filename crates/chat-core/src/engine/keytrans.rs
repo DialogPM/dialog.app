@@ -521,7 +521,7 @@ impl Inner {
     /// A contact's message carried their latest head: compare views of the log.
     pub(super) fn kt_on_gossip(self: &Rc<Self>, from: &str, head: TreeHead) {
         let (me, from) = (self.clone(), from.to_string());
-        tokio::task::spawn_local(async move {
+        crate::platform::rt::spawn_local(async move {
             if let Err(e) = me.kt_gossip(&from, head).await {
                 log::warn!("key transparency gossip from {from}: {e}");
             }
@@ -587,7 +587,7 @@ impl Inner {
                 Err(e) if e.code == ErrorCode::Forbidden => return,
                 Err(e) => log::debug!("key transparency setup: {e}"),
             }
-            tokio::time::sleep(TICK).await;
+            crate::platform::rt::sleep(TICK).await;
         }
         let mut last_full = 0;
         loop {
@@ -598,7 +598,7 @@ impl Inner {
                 }
             }
             self.kt_sweep().await;
-            tokio::time::sleep(TICK).await;
+            crate::platform::rt::sleep(TICK).await;
         }
     }
 
