@@ -128,6 +128,7 @@ pub(super) fn limit_view_once_fields(dm: &mut DataMessage) -> bool {
         dm.view_once = true;
         dm.body = dm.once_text.clone();
         dm.mentions.clear();
+        dm.everyone = None;
     }
     dm.visible_for == 0 || (dm.view_once && VISIBLE_FOR_CHOICES.contains(&dm.visible_for))
 }
@@ -516,7 +517,7 @@ mod tests {
             ("contacts", Box::new(|d| d.contacts.push(crate::model::SharedContact { account_id: "a".into(), number: "1".repeat(16), name: "A".into(), key_fp: None }))),
             ("poll", Box::new(|d| d.poll = Some(Default::default()))),
             ("prompt", Box::new(|d| d.prompt = Some(Default::default()))),
-            ("edit", Box::new(|d| d.edit = Some(crate::content::EditAction { target_id: "t".into(), body: "b".into(), mentions: vec![] }))),
+            ("edit", Box::new(|d| d.edit = Some(crate::content::EditAction { target_id: "t".into(), body: "b".into(), mentions: vec![], everyone: None }))),
             ("delete", Box::new(|d| d.delete = Some("t".into()))),
             ("forwarded", Box::new(|d| d.forwarded = true)),
             ("timer", Box::new(|d| d.timer_update = true)),

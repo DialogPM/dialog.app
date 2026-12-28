@@ -167,7 +167,8 @@ pub struct Conversation {
     pub left: bool,
     pub last_message: Option<MessagePreview>,
     pub unread_count: i64,
-    /// Unread messages that mention us.
+    /// Unread messages that mention us, or everyone (engine/everyone.rs: only those that get
+    /// through a mute, and only while `notify_everyone` is on).
     pub unread_mentions: i64,
     pub muted_until: Option<i64>,
     pub archived: bool,
@@ -222,6 +223,12 @@ pub struct Conversation {
     pub notify_mentions: bool,
     /// While muted, replies to our messages still notify.
     pub notify_replies: bool,
+    /// While muted, mentions of everyone still notify (engine/everyone.rs).
+    pub notify_everyone: bool,
+    /// Groups: we are an admin and may mention everyone.
+    pub can_mention_everyone: bool,
+    /// Everyone was mentioned here a short time ago: no other one until then (ms).
+    pub everyone_wait_until: Option<i64>,
     /// While muted, calls ring (true) or not (false); null = as before (direct calls ring,
     /// group calls do not).
     pub ring_calls: Option<bool>,
@@ -241,6 +248,8 @@ pub struct ScheduledMessage {
     pub send_at: i64,
     pub text: Option<String>,
     pub mentions: Vec<Mention>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub everyone: Option<EveryoneMention>,
     pub reply_to: Option<String>,
     pub attachments: Vec<ScheduledAttachment>,
     pub has_location: bool,
@@ -475,6 +484,13 @@ pub struct QuotedMessage {
     /// The name of that group, shown ("replying to ... in <group>") only while we are a member
     /// of it and have the message there.
     pub group_name: Option<String>,
+    /// The quoted message was deleted for everyone: its author, without text or thumbnail.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    /// The quoted message is not on this device: it disappeared, was deleted here or never
+    /// came. Only `id` is known; `sender_name` is empty and `kind` says nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -526,6 +542,13 @@ pub struct Message {
     pub mentions: Vec<Mention>,
     /// We are mentioned in this message.
     pub mentions_me: bool,
+    /// A group admin mentions everyone, by these words of `text` (engine/everyone.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub everyone: Option<EveryoneMention>,
+    /// That mention gets through a muted chat (unless its `notify_everyone` is off); false for
+    /// one that came too soon after another, and for our own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub everyone_alert: bool,
     /// An incoming reply to one of our messages.
     pub replies_to_me: bool,
     /// Pinned in its conversation (this device only) until this time (ms).
@@ -753,6 +776,14 @@ pub struct BotButton {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Mention {
     pub account_id: String,
+    pub start: u32,
+    pub length: u32,
+}
+
+/// The words of a text that mention everyone in the group (UTF-16 code units, as in
+/// [`Mention`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EveryoneMention {
     pub start: u32,
     pub length: u32,
 }
@@ -1004,6 +1035,9 @@ pub struct SendMessageRequest {
     /// @mentions inside `text`.
     #[serde(default)]
     pub mentions: Vec<Mention>,
+    /// Groups, admins only: these words of `text` mention everyone (engine/everyone.rs).
+    #[serde(default)]
+    pub everyone: Option<EveryoneMention>,
     pub reply_to: Option<String>,
     #[serde(default)]
     pub attachments: Vec<OutgoingAttachment>,
@@ -1059,6 +1093,8 @@ pub struct ConversationSettingsPatch {
     pub notify_mentions: Option<bool>,
     #[serde(default)]
     pub notify_replies: Option<bool>,
+    #[serde(default)]
+    pub notify_everyone: Option<bool>,
     /// Calls while muted; null = back to the default.
     #[serde(default, deserialize_with = "double_option")]
     pub ring_calls: Option<Option<bool>>,

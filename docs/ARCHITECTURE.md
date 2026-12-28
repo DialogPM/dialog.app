@@ -63,7 +63,12 @@ password → Argon2id(salt, 64 MiB, t=3) → auth_key (sent) ‖ wrap_key (never
   only admins can clear the history for every member (an end-to-end `GroupHistoryCleared`
   message that receivers accept only from an admin).
 * @mentions are UTF-16 ranges inside the message; text formatting (`*bold*`, `_italic_`,
-  `~strike~`, `` `code` ``) is display-only, with the same parser on desktop and mobile.
+  `~strike~`, `` `code` ``) is display-only, with the same parser on desktop and mobile. A tap
+  on a mention opens that person's profile from what the device already holds (the group's
+  members, our contacts); it never asks the server.
+* "@everyone" (`engine/everyone.rs`, API.md §7) is another range inside the message. Each
+  receiver checks that the sender is an admin of the group and how long ago everyone was last
+  mentioned; the server sees an ordinary message.
 * Payloads are JSON inside the Signal ciphertext, padded to 160-byte blocks.
 * Delivery / read receipts, typing, edits, deletes and reactions are all end-to-end
   encrypted messages; the server only sees opaque envelopes.

@@ -693,7 +693,7 @@ mod tests {
             i.apply_data_received("g", MEMBER, 1, unreact, false, late)?;
             assert_eq!(reactions(&i, &mid(1)), 1, "nor one taken back");
             // an edit,
-            let edit = DataMessage { edit: Some(EditAction { target_id: mid(1), body: "changed".into(), mentions: vec![] }), ..dm(104, before + 4) };
+            let edit = DataMessage { edit: Some(EditAction { target_id: mid(1), body: "changed".into(), mentions: vec![], everyone: None }), ..dm(104, before + 4) };
             i.apply_data_received("g", MEMBER, 1, edit, false, late)?;
             assert_eq!(i.message_row(&mid(1))?.unwrap().body.as_deref(), Some("hi"), "no edit after the end");
             // a deletion (by its author, and by the admin),

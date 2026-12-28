@@ -11,6 +11,7 @@ import '../../l10n/i18n.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
+import '../../util/mentions.dart' show shownMentions;
 import '../../widgets/ui.dart';
 import 'attachments.dart';
 import 'image_editor.dart';
@@ -114,7 +115,7 @@ class _LightboxState extends ConsumerState<Lightbox> {
               // As in the bubble: a ||spoiler|| stays hidden until tapped.
               child: RichMessageText(
                 text: message.text!,
-                mentions: message.mentions,
+                mentions: shownMentions(message),
                 textAlign: TextAlign.center,
                 link: Colors.white,
                 codeBg: Colors.white24,

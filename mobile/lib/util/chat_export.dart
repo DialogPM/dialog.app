@@ -110,7 +110,12 @@ Transcript buildTranscript(Conversation conv, List<Message> messages, String lan
     if (q != null) {
       // The core names us "You" in quotes.
       final who = q.senderName == 'You' ? t('common.you') : q.senderName;
-      parts.add('> $who: ${_oneLine((q.text?.isNotEmpty ?? false) ? q.text! : kindLabel(q.kind, lang, note: q.note))}');
+      final said = q.deleted
+          ? t('message.deleted')
+          : (q.text?.isNotEmpty ?? false)
+              ? q.text!
+              : kindLabel(q.kind, lang, note: q.note);
+      parts.add(q.missing ? '> ${t('message.quoteMissing')}' : '> $who: ${_oneLine(said)}');
     }
     if (m.forwarded) parts.add('(${t('message.forwarded')})');
     // A view-once text: its placeholder, never its text (the core never hands it out here).

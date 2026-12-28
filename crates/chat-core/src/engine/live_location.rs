@@ -162,6 +162,7 @@ pub(super) fn limit_live_fields(dm: &mut DataMessage) -> bool {
             l.accuracy = clean_accuracy(l.accuracy);
             dm.body = None;
             dm.mentions.clear();
+            dm.everyone = None;
             if let Some(loc) = dm.location.as_mut() {
                 loc.name = None;
                 loc.address = None;

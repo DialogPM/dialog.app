@@ -177,20 +177,22 @@ class _ComposerState extends ConsumerState<Composer> {
     final raw = _text.text;
     final value = raw.trim();
     if (value.isEmpty) return;
-    _stopTyping();
-    _draftTimer?.cancel();
     final editing = _editingId != null;
     // Mentions are computed on the untrimmed text, then shifted by the trimmed prefix.
     final lead = raw.length - raw.trimLeft().length;
-    final mentions = [
+    final (:mentions, :everyone) = splitMentions([
       for (final m in collectMentions(raw, _picks))
         if (m.start - lead >= 0 && m.start - lead + m.length <= value.length) Mention(accountId: m.accountId, start: m.start - lead, length: m.length),
-    ];
+    ]);
+    // Too soon after the last mention of everyone: the text stays, to be sent later or changed.
+    if (everyone != null && !editing && _everyoneTooSoon()) return;
+    _stopTyping();
+    _draftTimer?.cancel();
     _text.clear();
     _picks = [];
     _dismissed = null;
     if (editing) _beforeEdit = '';
-    unawaited(sendText(id, value, mentions: mentions, silent: silent));
+    unawaited(sendText(id, value, mentions: mentions, everyone: everyone, silent: silent));
     if (!editing) unawaited(backend.setDraft(id, null).catchError((_) {}));
   }
 
@@ -213,13 +215,13 @@ class _ComposerState extends ConsumerState<Composer> {
     final value = raw.trim();
     if (value.isEmpty) return;
     final lead = raw.length - raw.trimLeft().length;
-    final mentions = [
+    final (:mentions, :everyone) = splitMentions([
       for (final m in collectMentions(raw, _picks))
         if (m.start - lead >= 0 && m.start - lead + m.length <= value.length) Mention(accountId: m.accountId, start: m.start - lead, length: m.length),
-    ];
+    ]);
     _stopTyping();
     _draftTimer?.cancel();
-    final s = await scheduleMessage(conversationId: id, sendAt: at, text: value, mentions: mentions, silent: silent);
+    final s = await scheduleMessage(conversationId: id, sendAt: at, text: value, mentions: mentions, everyone: everyone, silent: silent);
     if (s == null || !mounted) return;
     _text.clear();
     _picks = [];
@@ -276,10 +278,31 @@ class _ComposerState extends ConsumerState<Composer> {
     if (!widget.conv.isGroup || !sel.isValid || !sel.isCollapsed) return (null, const []);
     final q = mentionQuery(_text.text, sel.baseOffset);
     if (q == null || q.$1 == _dismissed) return (q, const []);
-    return (q, filterMentionCandidates(_candidates(), (c) => c.$1.name, q.$2));
+    final list = filterMentionCandidates(_candidates(), (c) => c.$1.name, q.$2);
+    // Group admins may mention everyone. Last in the list, so that Enter never picks it by accident.
+    final word = context.t('mention.everyone');
+    if (widget.conv.canMentionEveryone && matchesEveryone(word, q.$2)) {
+      if (list.length >= maxMentionSuggestions) list.removeLast();
+      list.add((MentionPick(everyoneId, word), null));
+    }
+    return (q, list);
+  }
+
+  /// "Try again in 7 min", while everyone in the group was mentioned a short time ago.
+  String? get _everyoneWait {
+    final left = (widget.conv.everyoneWaitUntil ?? 0) - DateTime.now().millisecondsSinceEpoch;
+    return left > 0 ? context.t('mention.everyoneWait', args: {'minutes': (left / 60000).ceil()}) : null;
+  }
+
+  /// Tells the user when everyone was mentioned too short a time ago to do it again.
+  bool _everyoneTooSoon() {
+    final wait = _everyoneWait;
+    if (wait != null) showToast(wait);
+    return wait != null;
   }
 
   void _pickMention((int, String) q, MentionPick p) {
+    if (p.accountId == everyoneId && _everyoneTooSoon()) return;
     final caret = _text.selection.baseOffset;
     final insert = '@${p.name} ';
     final next = _text.text.replaceRange(q.$1, caret, insert);
@@ -417,7 +440,7 @@ class _ComposerState extends ConsumerState<Composer> {
             _beforeEditPicks = _picks;
           }
           _text.text = editing.text ?? '';
-          _picks = picksFromMentions(editing.text ?? '', editing.mentions);
+          _picks = picksFromMentions(editing.text ?? '', shownMentions(editing));
           _focus.requestFocus();
         } else {
           _text.text = _beforeEdit;
@@ -456,11 +479,13 @@ class _ComposerState extends ConsumerState<Composer> {
                       color: i == active ? t.sunk : null,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-                        child: Row(children: [
-                          Avatar(name: suggestions[i].$1.name, path: suggestions[i].$2, seed: suggestions[i].$1.accountId, size: 32),
-                          const SizedBox(width: 12),
-                          Expanded(child: Text(suggestions[i].$1.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(15, color: t.ink))),
-                        ]),
+                        child: suggestions[i].$1.accountId == everyoneId
+                            ? _EveryoneOption(word: suggestions[i].$1.name, wait: _everyoneWait)
+                            : Row(children: [
+                                Avatar(name: suggestions[i].$1.name, path: suggestions[i].$2, seed: suggestions[i].$1.accountId, size: 32),
+                                const SizedBox(width: 12),
+                                Expanded(child: Text(suggestions[i].$1.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(15, color: t.ink))),
+                              ]),
                       ),
                     ),
                 ],
@@ -721,6 +746,37 @@ class _ComposerState extends ConsumerState<Composer> {
             },
           ),
           ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// "@everyone" among the suggestions, for group admins; dimmed while it is too soon to use it again.
+class _EveryoneOption extends StatelessWidget {
+  const _EveryoneOption({required this.word, this.wait});
+  final String word;
+  final String? wait;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tk;
+    return Opacity(
+      opacity: wait == null ? 1 : .6,
+      child: Row(children: [
+        Container(
+          width: 32,
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(color: t.accentText.withValues(alpha: .14), shape: BoxShape.circle),
+          child: AppIcon('users', size: 17, color: t.accentText),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('@$word', style: ts(15, color: t.ink)),
+            Text(wait ?? context.t('mention.everyoneHint'), style: ts(12.5, color: t.muted)),
+          ]),
         ),
       ]),
     );

@@ -62,6 +62,9 @@ pub struct MessageRow {
     pub location: Option<Location>,
     pub contacts: Vec<SharedContact>,
     pub mentions: Vec<Mention>,
+    /// The words that mention everyone (engine/everyone.rs), and whether they get through a mute.
+    pub everyone: Option<EveryoneMention>,
+    pub everyone_alert: bool,
     pub reply_to_id: Option<String>,
     pub forwarded: bool,
     pub status: String,
@@ -102,7 +105,7 @@ impl MessageRow {
 
 pub const MESSAGE_COLUMNS: &str = "id, conversation_id, sender_account_id, outgoing, kind, body, attachments_json, \
     location_json, reply_to_id, forwarded, status, sent_at, received_at, edited_at, deleted, expires_in, expires_at, system_json, contacts_json, mentions_json, view_once, status_reason, \
-    assistant, wants_human, assistant_meta, session_id, deleted_by, visible_for, silent, nearby";
+    assistant, wants_human, assistant_meta, session_id, deleted_by, visible_for, silent, nearby, everyone_json, everyone_alert";
 
 pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
     let atts: String = r.get(6)?;
@@ -111,6 +114,7 @@ pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
     let contacts: Option<String> = r.get(18)?;
     let mentions: Option<String> = r.get(19)?;
     let assistant_meta: Option<String> = r.get(24)?;
+    let everyone: Option<String> = r.get(30)?;
     Ok(MessageRow {
         id: r.get(0)?,
         conversation_id: r.get(1)?,
@@ -122,6 +126,8 @@ pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
         location: loc.and_then(|l| serde_json::from_str(&l).ok()),
         contacts: contacts.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default(),
         mentions: mentions.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default(),
+        everyone: everyone.and_then(|e| serde_json::from_str(&e).ok()),
+        everyone_alert: r.get(31)?,
         reply_to_id: r.get(8)?,
         forwarded: r.get(9)?,
         status: r.get(10)?,
@@ -290,6 +296,21 @@ impl Inner {
             note: !q.deleted && q.attachments.first().is_some_and(|a| a.note),
             group_id,
             group_name,
+            deleted: q.deleted,
+            missing: false,
+        };
+        // The reply is one, but what it answers is not here: nothing about it is made up.
+        let missing = |id: &str, group_id: Option<String>| QuotedMessage {
+            id: id.to_string(),
+            sender_name: String::new(),
+            kind: "text".into(),
+            text: None,
+            thumbnail: None,
+            note: false,
+            group_id,
+            group_name: None,
+            deleted: false,
+            missing: true,
         };
         // Whether the quoted message is one of ours. Only a message that is on this device,
         // by its author's account id: never the name shown (a member may be called "You"), and
@@ -305,29 +326,37 @@ impl Inner {
                         mine(&q);
                         Some(quoted_model(q, Some(v.group_id), v.group_name))
                     }
-                    None => v.text.map(|text| QuotedMessage {
-                        id: qid.clone(),
-                        // Our own reply quoted the peer (checked when it was sent). A received
-                        // one has only the sender's word for what it quotes: anyone can send a
-                        // made-up id and text, so the quote has no author (and is not "a reply
-                        // to us").
-                        sender_name: if row.outgoing {
-                            let peer = self.conversation_row(&row.conversation_id).ok().and_then(|c| c.peer_account_id);
-                            peer.map(|p| self.member_name(&row.conversation_id, &p)).unwrap_or_default()
-                        } else {
-                            String::new()
+                    None => Some(match v.text {
+                        None => missing(qid, Some(v.group_id)),
+                        Some(text) => QuotedMessage {
+                            id: qid.clone(),
+                            // Our own reply quoted the peer (checked when it was sent). A received
+                            // one has only the sender's word for what it quotes: anyone can send a
+                            // made-up id and text, so the quote has no author (and is not "a reply
+                            // to us").
+                            sender_name: if row.outgoing {
+                                let peer = self.conversation_row(&row.conversation_id).ok().and_then(|c| c.peer_account_id);
+                                peer.map(|p| self.member_name(&row.conversation_id, &p)).unwrap_or_default()
+                            } else {
+                                String::new()
+                            },
+                            kind: "text".into(),
+                            text: Some(text),
+                            thumbnail: None,
+                            note: false,
+                            group_id: Some(v.group_id),
+                            group_name: None,
+                            deleted: false,
+                            missing: false,
                         },
-                        kind: "text".into(),
-                        text: Some(text),
-                        thumbnail: None,
-                        note: false,
-                        group_id: Some(v.group_id),
-                        group_name: None,
                     }),
                 },
-                None => self.message_row(qid)?.map(|q| {
-                    mine(&q);
-                    quoted_model(q, None, None)
+                None => Some(match self.message_row(qid)? {
+                    Some(q) => {
+                        mine(&q);
+                        quoted_model(q, None, None)
+                    }
+                    None => missing(qid, None),
                 }),
             },
             None => None,
@@ -402,6 +431,8 @@ impl Inner {
             expires_at: row.expires_at,
             system,
             mentions_me: !row.deleted && row.mentions.iter().any(|m| m.account_id == me),
+            everyone: row.everyone.clone().filter(|_| !row.deleted),
+            everyone_alert: row.everyone_alert && row.everyone.is_some() && !row.deleted,
             replies_to_me,
             mentions: if row.deleted { vec![] } else { row.mentions.clone() },
             pinned_until: marks.pinned_until,
@@ -556,7 +587,7 @@ impl Inner {
         self.drop_marks(id);
         let db = self.db.borrow();
         db.conn.execute(
-            "UPDATE messages SET deleted = 1, body = NULL, attachments_json = '[]', location_json = NULL, contacts_json = NULL, mentions_json = NULL,
+            "UPDATE messages SET deleted = 1, body = NULL, attachments_json = '[]', location_json = NULL, contacts_json = NULL, mentions_json = NULL, everyone_json = NULL,
                 edit_history_json = NULL WHERE id = ?1",
             [id],
         )?;
@@ -568,7 +599,24 @@ impl Inner {
             self.emit_live_locations();
         }
         // A poll goes with its votes (engine/polls.rs).
-        self.drop_poll(id)
+        self.drop_poll(id)?;
+        self.emit_replies_to(id);
+        Ok(())
+    }
+
+    /// Shows again the replies to a message that came, was deleted or disappeared: what they
+    /// quote changed.
+    pub(super) fn emit_replies_to(&self, id: &str) {
+        let replies: Vec<String> = self
+            .db
+            .borrow()
+            .conn
+            .prepare("SELECT id FROM messages WHERE reply_to_id = ?1 AND deleted = 0")
+            .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        for r in replies {
+            self.emit_message(&r, false);
+        }
     }
 
     /// Records that a group admin (not the author) deleted the message for everyone.
@@ -595,6 +643,7 @@ impl Inner {
     /// Deletes a message locally (no network).
     pub fn delete_message_local(&self, id: &str) -> Result<()> {
         if let Some(conv) = self.delete_message_quiet(id)? {
+            self.emit_replies_to(id);
             self.emit_conversation(&conv);
         }
         Ok(())
@@ -616,6 +665,10 @@ impl Inner {
                     first_err.get_or_insert(e);
                 }
             }
+        }
+        // Once all are gone: the replies that go with them are not shown again first.
+        for id in ids {
+            self.emit_replies_to(id);
         }
         for conv in convs {
             self.emit_conversation(&conv);
@@ -805,6 +858,9 @@ impl Inner {
 
     pub async fn send_message(self: &Rc<Self>, req: SendMessageRequest) -> Result<Message> {
         let conv_id = req.conversation_id.clone();
+        if req.everyone.is_some() {
+            self.require_everyone(&self.conversation_row(&conv_id)?)?;
+        }
         let m = self.send_message_as(req, new_id(), None).await?;
         // Replying ends reading without receipts (engine/chat_alerts.rs): the chat is read now.
         if self.read_incognito(&conv_id) {
@@ -826,7 +882,7 @@ impl Inner {
         // Mentions are ranges in the text as typed; trimming would shift them.
         let text = req.text.clone().filter(|t| !t.trim().is_empty());
         let mentions = sanitize_mentions(text.as_deref(), &req.mentions);
-        let text = if mentions.is_empty() { text.map(|t| t.trim().to_string()) } else { text };
+        let text = if mentions.is_empty() && req.everyone.is_none() { text.map(|t| t.trim().to_string()) } else { text };
         if text.as_ref().map(|t| t.chars().count() > MAX_TEXT).unwrap_or(false) {
             return Err(CoreError::invalid("message is too long"));
         }
@@ -886,6 +942,10 @@ impl Inner {
             None => req.attachments.iter().map(|a| a.kind.clone()).collect(),
         };
         let (text, mentions, contacts, visible_for) = self.check_send_request(&conv, &req, &kinds)?;
+        // Scheduled by an admin who is not one anymore: an ordinary message.
+        let me = self.me()?;
+        let everyone = super::everyone::sanitize_everyone(text.as_deref(), req.everyone.as_ref(), &mentions)
+            .filter(|_| !req.view_once && self.may_mention_everyone(&conv, &me));
         // Replying to a message request accepts it.
         self.accept_on_send(&conv.id)?;
         let mut attachments = match prepared {
@@ -924,14 +984,13 @@ impl Inner {
             self.auto_title_session(&conv.id, s, t)?;
         }
         let now = now_ms();
-        let me = self.me()?;
         if let Some(s) = &session_id {
             self.announce_session_start(&conv.id, s, now)?;
         }
         self.insert_message(NewMessage {
             id: id.clone(),
             conversation_id: conv.id.clone(),
-            sender_account_id: me,
+            sender_account_id: me.clone(),
             sender_device: self.session()?.account.device_id,
             outgoing: true,
             body: text,
@@ -954,6 +1013,9 @@ impl Inner {
         })?;
         if let Some(pq) = &private_quote {
             self.store_private_quote(&id, pq)?;
+        }
+        if let Some(e) = &everyone {
+            self.store_everyone(&id, &conv.id, &me, e, true, 0)?;
         }
         // The user wrote here themself: our assistant steps back (engine/assistant).
         self.assistant_on_human_outgoing(&conv.id);
@@ -1009,6 +1071,7 @@ impl Inner {
                 location: row.location.clone(),
                 contacts: row.contacts.clone(),
                 mentions: if once_text { vec![] } else { row.mentions.clone() },
+                everyone: row.everyone.clone(),
                 quote: row.reply_to_id.clone(),
                 private_quote: self.private_quote_of(&row.id),
                 expire_timer: row.expires_in,
@@ -1048,9 +1111,19 @@ impl Inner {
     }
 
     pub fn edit_message(&self, id: &str, text: &str, mentions: &[Mention]) -> Result<Message> {
+        self.edit_message_with(id, text, mentions, None)
+    }
+
+    /// [`Self::edit_message`] with the words of the new text that mention everyone (only kept
+    /// for an admin; an edit alerts nobody).
+    pub fn edit_message_with(&self, id: &str, text: &str, mentions: &[Mention], everyone: Option<&EveryoneMention>) -> Result<Message> {
         let row = self.require_message(id)?;
         let mentions = sanitize_mentions(Some(text), mentions);
-        let text = if mentions.is_empty() { text.trim() } else { text };
+        let everyone = match super::everyone::sanitize_everyone(Some(text), everyone, &mentions) {
+            Some(e) if self.may_mention_everyone(&self.conversation_row(&row.conversation_id)?, &self.me()?) => Some(e),
+            _ => None,
+        };
+        let text = if mentions.is_empty() && everyone.is_none() { text.trim() } else { text };
         if !row.outgoing || row.deleted || row.kind == "system" || row.view_once != 0 {
             return Err(CoreError::invalid("only your own messages can be edited"));
         }
@@ -1072,9 +1145,9 @@ impl Inner {
         self.require_conversation_not_ended(&row.conversation_id)?;
         let now = now_ms();
         let mentions_json = (!mentions.is_empty()).then(|| serde_json::to_string(&mentions)).transpose()?;
-        self.apply_edit(id, text, mentions_json, now)?;
+        self.apply_edit(id, text, mentions_json, everyone.as_ref(), now)?;
         let mut dm = self.modification(&row.conversation_id);
-        dm.edit = Some(EditAction { target_id: id.to_string(), body: text.to_string(), mentions });
+        dm.edit = Some(EditAction { target_id: id.to_string(), body: text.to_string(), mentions, everyone });
         self.enqueue(&Job::Data { conversation_id: row.conversation_id.clone(), data: dm })?;
         self.emit_message(id, false);
         self.emit_conversation(&row.conversation_id);
@@ -1520,4 +1593,63 @@ pub fn sanitize_mentions(text: Option<&str>, mentions: &[Mention]) -> Vec<Mentio
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use crate::content::DataMessage;
+    use crate::engine::backup::test_support::{add_chat, core, sign_in, uuid};
+    use crate::engine::Inner;
+    use crate::util::now_ms;
+
+    /// A reply says what became of the message it answers: deleted for everyone (its author is
+    /// known), or not here at all (nothing is). The replies are shown again when that changes.
+    #[tokio::test]
+    async fn quotes_of_messages_that_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, events) = core(dir.path());
+        let ev = events.clone();
+        c.run(|i: Rc<Inner>| async move {
+            sign_in(&i)?;
+            let peer = uuid(1);
+            add_chat(&i, &peer, "a")?;
+            let dm = |n: u32, body: &str, quote: Option<u32>| DataMessage {
+                id: uuid(n),
+                body: Some(body.into()),
+                quote: quote.map(uuid),
+                sent_at: now_ms(),
+                ..Default::default()
+            };
+            let shown = |id: u32| ev.named("message").iter().rev().find(|v| v["message"]["id"] == uuid(id)).map(|v| v["message"]["reply_to"].clone()).unwrap();
+
+            // The reply first: it is one, but nothing about the original is known.
+            i.apply_data("a", &peer, 1, dm(11, "yes", Some(10)), false)?;
+            let q = i.get_message(&uuid(11))?.reply_to.unwrap();
+            assert!(q.missing && !q.deleted && q.sender_name.is_empty() && q.text.is_none());
+            assert_eq!(q.id, uuid(10));
+            // The original comes: the reply is shown again with it, without any flag.
+            i.apply_data("a", &peer, 1, dm(10, "lunch?", None), false)?;
+            let q = shown(11);
+            assert_eq!((q["text"].as_str(), q.get("missing"), q.get("deleted")), (Some("lunch?"), None, None));
+
+            // Deleted for everyone: the author stays, the text does not.
+            i.apply_data("a", &peer, 1, DataMessage { body: None, delete: Some(uuid(10)), ..dm(12, "", None) }, false)?;
+            let q = shown(11);
+            assert_eq!((q["deleted"].as_bool(), q["text"].is_null(), q.get("missing")), (Some(true), true, None));
+            assert!(!q["sender_name"].as_str().unwrap().is_empty());
+
+            // Gone from this device (deleted here, disappeared).
+            i.delete_messages_local(&[uuid(10)])?;
+            let q = shown(11);
+            assert_eq!((q["missing"].as_bool(), q["sender_name"].as_str(), q.get("deleted")), (Some(true), Some(""), None));
+            let m = i.get_message(&uuid(11))?;
+            assert!(!m.replies_to_me, "nobody knows whose it was");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        c.shutdown().await;
+    }
 }

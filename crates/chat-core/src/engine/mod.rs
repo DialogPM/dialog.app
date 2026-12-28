@@ -36,6 +36,7 @@ mod zk;
 mod contacts;
 mod conversations;
 mod edits;
+mod everyone;
 pub mod export;
 mod integrity;
 mod group_admin;

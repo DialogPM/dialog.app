@@ -408,6 +408,8 @@ pub struct EditReq {
     text: String,
     #[serde(default)]
     mentions: Vec<Mention>,
+    #[serde(default)]
+    everyone: Option<EveryoneMention>,
 }
 #[derive(Deserialize)]
 pub struct DeleteMsgReq {
@@ -841,7 +843,7 @@ rpc_table! {
     // Map tiles through the server (engine/maps.rs); the tile as base64 PNG.
     map_info() -> crate::engine::maps::MapInfo => |i| i.map_info().await;
     map_tile(req: TileReq) -> String => |i| Ok(crate::crypto::b64(&i.map_tile(req.z, req.x, req.y).await?));
-    edit_message(req: EditReq) -> Message => |i| i.edit_message(&req.message_id, &req.text, &req.mentions);
+    edit_message(req: EditReq) -> Message => |i| i.edit_message_with(&req.message_id, &req.text, &req.mentions, req.everyone.as_ref());
     delete_message(req: DeleteMsgReq) -> () => |i| i.delete_message(&req.message_id, req.for_everyone);
     react(req: ReactReq) -> Message => |i| i.react(&req.message_id, req.emoji);
     pin_message(req: PinReq) -> Message => |i| i.pin_message(&req.message_id, req.seconds);

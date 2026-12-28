@@ -26,12 +26,14 @@ import '../../theme/app_theme.dart';
 import '../../theme/oklch.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
+import '../../util/mentions.dart' show everyoneId, shownMentions;
 import '../../util/rich_text.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/emoji_data.dart';
 import '../../widgets/emoji_picker.dart';
 import '../../widgets/official_badge.dart';
+import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
 import '../chats/chat_list.dart';
 import '../groups/invite_pages.dart';
@@ -39,6 +41,7 @@ import 'assistant.dart';
 import 'attachments.dart';
 import 'location.dart';
 import 'live_location.dart' show LiveLocationMapNote, LiveLocationStatus;
+import 'mention_profile.dart';
 import 'message_dialogs.dart';
 import 'message_list.dart';
 import 'share_contacts.dart';
@@ -85,7 +88,12 @@ class QuoteBlock extends StatelessWidget {
     final you = q.senderName == 'You';
     // Without formatting markers, and never the text of a spoiler.
     final plain = (q.text?.isNotEmpty ?? false) ? plainText(q.text!) : '';
-    final text = plain.isNotEmpty ? plain : kindLabel(q.kind, lang, note: q.note);
+    final gone = q.missing
+        ? context.t('message.quoteMissing')
+        : q.deleted
+            ? context.t('message.deleted')
+            : null;
+    final text = gone ?? (plain.isNotEmpty ? plain : kindLabel(q.kind, lang, note: q.note));
     final thumb = thumbBytes(q.thumbnail);
     return GestureDetector(
       onTap: onTap,
@@ -114,7 +122,7 @@ class QuoteBlock extends StatelessWidget {
               // No author: a private quote of a message that is not on this device.
               if (you || q.senderName.isNotEmpty)
                 Text(you ? context.t('common.you') : q.senderName, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, weight: 700, color: bar)),
-              Opacity(opacity: .82, child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, style: ts(13, height: 1.35))),
+              Opacity(opacity: .82, child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, style: ts(13, height: 1.35, fontStyle: gone == null ? null : FontStyle.italic))),
             ]),
           ),
           if (thumb != null) ...[
@@ -125,6 +133,12 @@ class QuoteBlock extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A tap on a quote: goes to the original, or says that it is gone.
+void _openQuoted(QuotedMessage q) {
+  if (q.missing) return showToast(tr('message.quoteMissing'));
+  store.set((d) => d.copyWith(highlightId: q.id));
 }
 
 class _Meta extends StatelessWidget {
@@ -165,11 +179,14 @@ class _Meta extends StatelessWidget {
 /// bubble, and wherever else a message's text is shown in full (a photo's caption in the
 /// viewer, the edit history).
 class RichMessageText extends StatefulWidget {
-  const RichMessageText({super.key, required this.text, required this.style, required this.link, this.mentions = const [], required this.codeBg, this.textAlign, this.selectable = false});
+  const RichMessageText({super.key, required this.text, required this.style, required this.link, this.mentions = const [], this.mentionChat, required this.codeBg, this.textAlign, this.selectable = false});
   final String text;
   final TextStyle style;
   final Color link;
   final List<Mention> mentions;
+
+  /// The chat the text is from: a tap on a mention opens that person's profile. Null: it does not.
+  final String? mentionChat;
   final Color codeBg;
   final TextAlign? textAlign;
 
@@ -250,8 +267,11 @@ class _RichMessageTextState extends State<RichMessageText> {
                   color: widget.link,
                   fontWeight: FontWeight.w600,
                   fontVariations: const [FontVariation.weight(600)],
-                  backgroundColor: g.accountId == me ? widget.link.withValues(alpha: .14) : null,
+                  backgroundColor: g.accountId == me || g.accountId == everyoneId ? widget.link.withValues(alpha: .14) : null,
                 ),
+                recognizer: widget.mentionChat == null || g.accountId == everyoneId
+                    ? null
+                    : (TapGestureRecognizer()..onTap = () => openMentionProfile(context, widget.mentionChat!, g.accountId!)).also(_recognizers.add),
               ),
             SegKind.code || SegKind.pre => TextSpan(
                 text: g.text,
@@ -463,7 +483,7 @@ class MessageRow extends ConsumerWidget {
           q: m.replyTo!,
           bg: c.replyBg,
           bar: c.replyBar,
-          onTap: selecting || m.replyTo!.groupId != null ? null : () => store.set((d) => d.copyWith(highlightId: m.replyTo!.id)),
+          onTap: selecting || m.replyTo!.groupId != null ? null : () => _openQuoted(m.replyTo!),
         ));
       }
       if (viewOnce) children.add(ViewOnceBody(m: m, fg: c.fg, meta: c.meta, accent: t.accent, enabled: !selecting));
@@ -519,7 +539,8 @@ class MessageRow extends ConsumerWidget {
           padding: innerPad.add(EdgeInsets.only(top: media ? 7 : 0)),
           child: RichMessageText(
             text: m.text!,
-            mentions: m.mentions,
+            mentions: shownMentions(m),
+            mentionChat: selecting ? null : m.conversationId,
             codeBg: c.replyBg,
             link: c.link,
             style: emojiOnly ? const TextStyle(fontSize: 42, height: 1.15) : ts(15, color: c.fg, height: 1.42),
@@ -936,7 +957,7 @@ Future<void> showSelectText(BuildContext context, Message m) => showAppDialog<vo
         return RichMessageText(
           key: const ValueKey('select-text'),
           text: m.text ?? '',
-          mentions: m.mentions,
+          mentions: shownMentions(m),
           link: t.accentText,
           codeBg: t.sunk,
           style: ts(16, color: t.ink, height: 1.45),

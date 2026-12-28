@@ -12,7 +12,10 @@ class MentionPick {
 
 const maxMentionSuggestions = 8;
 
-final _queryRe = RegExp(r'(^|\s)@([\p{L}\p{N}_.\- ]{0,30})$', unicode: true);
+/// Stands for "everyone in the group" where an account id is expected; it is never sent.
+const everyoneId = 'everyone';
+
+final _queryRe = RegExp(r'(^|\s)@([\p{L}\p{M}\p{N}_.\- ]{0,30})$', unicode: true);
 final _wordRe = RegExp(r'[\p{L}\p{N}_]', unicode: true);
 final _marksRe = RegExp(r'\p{M}', unicode: true);
 
@@ -147,6 +150,12 @@ String _stripDiacritics(String s) {
   return out.toString().replaceAll(_marksRe, '');
 }
 
+/// Whether "@query" may be the start of "@everyone", in our language or in English.
+bool matchesEveryone(String word, String query) {
+  final q = _fold(query.trim());
+  return [word, 'everyone', 'all'].any((w) => _fold(w).startsWith(q));
+}
+
 /// Candidates whose name (or any word of it) starts with the query.
 List<T> filterMentionCandidates<T>(List<T> list, String Function(T) name, String query) {
   final q = _fold(query.trim());
@@ -182,6 +191,35 @@ List<Mention> collectMentions(String text, List<MentionPick> picks) {
   }
   out.sort((a, b) => a.start.compareTo(b.start));
   return out;
+}
+
+/// What a message carries for the ranges of [collectMentions]: the mentions of members, and the
+/// mention of everyone (the first one: a message has at most one).
+({List<Mention> mentions, EveryoneMention? everyone}) splitMentions(List<Mention> ranges) {
+  final all = ranges.where((m) => m.accountId == everyoneId).firstOrNull;
+  return (
+    mentions: [
+      for (final m in ranges)
+        if (m.accountId != everyoneId) m,
+    ],
+    everyone: all == null ? null : EveryoneMention(start: all.start, length: all.length),
+  );
+}
+
+/// Every range to highlight in a message's text: its mentions, and the mention of everyone.
+List<Mention> shownMentions(Message m) {
+  final e = m.everyone;
+  return e == null ? m.mentions : [...m.mentions, Mention(accountId: everyoneId, start: e.start, length: e.length)];
+}
+
+/// What we know of a mentioned account, or null when it is neither a member nor a contact.
+({GroupMember? member, Contact? contact, bool firstNames})? knownPerson(GroupInfo? group, Map<String, Contact> contacts, String accountId) {
+  final member = group?.members.where((m) => m.accountId == accountId).firstOrNull;
+  final firstNames = group?.settings.firstNames ?? false;
+  final contact = contacts[accountId];
+  // First-name groups: someone who is not a member is not told apart as one of our contacts.
+  if (member == null && (contact == null || firstNames)) return null;
+  return (member: member, contact: contact, firstNames: firstNames);
 }
 
 /// The picks behind existing mentions (editing a message keeps its mentions).

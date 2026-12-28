@@ -262,6 +262,7 @@ Future<ScheduledMessage?> scheduleMessage({
   String? text,
   List<OutgoingAttachment>? attachments,
   List<Mention>? mentions,
+  EveryoneMention? everyone,
   bool silent = false,
 }) async {
   final reply = appData.composing[conversationId]?.replyTo?.id;
@@ -272,6 +273,7 @@ Future<ScheduledMessage?> scheduleMessage({
         replyTo: reply,
         attachments: attachments,
         mentions: mentions,
+        everyone: everyone,
         silent: silent,
       ));
   if (s != null) store.setComposing(conversationId, replyTo: null);
@@ -385,18 +387,19 @@ void _refreshCurrentSession(String conversationId, Session s) {
   unawaited(backend.getConversation(conversationId).then(applyConversation).catchError((_) {}));
 }
 
-Future<void> sendText(String conversationId, String text, {List<Mention> mentions = const [], bool silent = false}) async {
+Future<void> sendText(String conversationId, String text, {List<Mention> mentions = const [], EveryoneMention? everyone, bool silent = false}) async {
   final comp = appData.composing[conversationId];
   final editing = comp?.editing;
   if (editing != null) {
-    final edited = await attempt(() => backend.editMessage(editing.id, text, mentions: mentions));
+    final edited = await attempt(() => backend.editMessage(editing.id, text, mentions: mentions, everyone: everyone));
     if (edited != null) store.upsertMessage(edited);
     store.setComposing(conversationId, editing: null);
     return;
   }
   final replyTo = comp?.replyTo?.id;
   store.setComposing(conversationId, replyTo: null);
-  final m = await attempt(() => backend.sendMessage(conversationId: conversationId, text: text, replyTo: replyTo, mentions: mentions, silent: silent));
+  final m = await attempt(
+      () => backend.sendMessage(conversationId: conversationId, text: text, replyTo: replyTo, mentions: mentions, everyone: everyone, silent: silent));
   if (m != null) store.upsertMessage(m);
 }
 

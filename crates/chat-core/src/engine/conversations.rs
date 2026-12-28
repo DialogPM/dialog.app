@@ -228,6 +228,9 @@ impl Inner {
             call_link: row.group_id.as_deref().is_some_and(|g| self.is_call_link_group(g)),
             notify_mentions: true,
             notify_replies: false,
+            notify_everyone: self.notify_everyone(&row.id),
+            can_mention_everyone: false,
+            everyone_wait_until: None,
             ring_calls: None,
             read_incognito: self.read_incognito(&row.id),
             marked_unread: row.marked_unread,
@@ -272,6 +275,10 @@ impl Inner {
                 conv.member_count = Some(members.len() as i64);
                 conv.is_admin = members.iter().any(|m| m.account_id == me && m.role == "admin");
                 conv.left = left;
+                conv.can_mention_everyone = !left && self.may_mention_everyone(row, &me);
+                if conv.can_mention_everyone {
+                    conv.everyone_wait_until = self.everyone_wait_until(&row.id);
+                }
                 conv.can_pin = !left && self.may_pin(&row.id, &me).unwrap_or(false);
             } else {
                 conv.title = "Group".into();
@@ -378,6 +385,9 @@ impl Inner {
             }
             self.set_chat_notify(&row.id, n)?;
         }
+        if let Some(on) = patch.notify_everyone {
+            self.set_notify_everyone(&row.id, on)?;
+        }
         self.vault_put_conversation(&row.id);
         let c = self.get_conversation(&row.id)?;
         self.emit("conversation_updated", &c);
@@ -445,15 +455,17 @@ impl Inner {
         }
     }
 
-    /// Unread incoming messages that mention `me`.
+    /// Unread incoming messages that mention `me`, or everyone where that alerts us
+    /// (engine/everyone.rs).
     fn unread_mentions(&self, conv_id: &str, me: &str) -> i64 {
         self.db
             .borrow()
             .conn
             .query_row(
                 "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1 AND outgoing = 0 AND read_local = 0 AND deleted = 0
-                 AND mentions_json IS NOT NULL AND instr(mentions_json, ?2) > 0",
-                rusqlite::params![conv_id, format!("\"{me}\"")],
+                 AND ((mentions_json IS NOT NULL AND instr(mentions_json, ?2) > 0)
+                      OR (?3 AND everyone_alert = 1 AND everyone_json IS NOT NULL))",
+                rusqlite::params![conv_id, format!("\"{me}\""), self.notify_everyone(conv_id)],
                 |r| r.get(0),
             )
             .unwrap_or(0)

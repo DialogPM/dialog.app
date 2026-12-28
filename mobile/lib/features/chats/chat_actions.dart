@@ -53,7 +53,7 @@ Future<void> toggleMute(BuildContext context, Conversation conv) async {
 }
 
 /// A muted chat's exceptions (crates/chat-core/src/engine/chat_alerts.rs): @mentions of us,
-/// replies to our messages and calls can still notify. Synced to our other devices.
+/// replies to our messages, mentions of everyone and calls can still notify. Synced to our other devices.
 Future<void> openMuteExceptions(BuildContext context, Conversation conv) => showAppDialog<void>(
       context,
       title: context.t('chat.exceptions.title'),
@@ -70,6 +70,13 @@ Future<void> openMuteExceptions(BuildContext context, Conversation conv) => show
               on: c.notifyMentions,
               onToggle: () => unawaited(patchConversation(c.id, ConversationSettingsPatch(notifyMentions: !c.notifyMentions))),
             ),
+            if (c.isGroup)
+              ToggleRow(
+                icon: 'users',
+                label: ctx.t('chat.exceptions.everyone'),
+                on: c.notifyEveryone,
+                onToggle: () => unawaited(patchConversation(c.id, ConversationSettingsPatch(notifyEveryone: !c.notifyEveryone))),
+              ),
             ToggleRow(
               icon: 'reply',
               label: ctx.t('chat.exceptions.replies'),

@@ -42,6 +42,20 @@ Map<String, dynamic> file(Map<String, dynamic> over) => {
 String body(String text) => text.split('\n').skip(4).join('\n');
 
 void main() {
+  test('a reply whose original is gone says so', () {
+    final q = {'id': 'x', 'sender_name': 'Bogdan', 'kind': 'text', 'text': null, 'thumbnail': null};
+    final r = buildTranscript(
+      conv(),
+      [msg({'text': 'a', 'reply_to': {...q, 'deleted': true}}), msg({'text': 'b', 'reply_to': {...q, 'sender_name': '', 'missing': true}})],
+      'en',
+      withMedia: false,
+      now: now,
+    );
+    expect(r.text, contains('> Bogdan: This message was deleted'));
+    expect(r.text, contains('> The original message is no longer available'));
+    expect(r.text, isNot(contains('> :')));
+  });
+
   test('a header and one dated line per message, oldest first', () {
     final r = buildTranscript(
       conv(),

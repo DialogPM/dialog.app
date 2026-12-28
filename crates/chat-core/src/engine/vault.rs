@@ -223,6 +223,11 @@ enum Record {
         /// change. Absent when it never changed and in records from older versions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unread_mark: Option<super::mark_unread::UnreadMark>,
+        /// Whether mentions of everyone get through the mute (engine/everyone.rs). Next to
+        /// `notify` and not in it: an app that knows only the older exceptions writes `notify`
+        /// without this, which must not read as "on". Absent then, and nothing changes here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notify_everyone: Option<bool>,
     },
     Message(Box<VaultMessage>),
     /// Versions of the records (messages aside) as a device knew them when it linked another.
@@ -268,8 +273,8 @@ const MAX_LABELS: usize = 1024;
 const LATER_SECTIONS: &[(&str, &[&str])] = &[
     ("settings", &["media", "chat_folders", "notification_profiles"]),
     ("group", &["ended", "labels", "labels_rule"]),
-    ("conversation", &["notify", "unread_mark"]),
-    ("message", &["private_quote"]),
+    ("conversation", &["notify", "unread_mark", "notify_everyone"]),
+    ("message", &["private_quote", "everyone"]),
 ];
 
 /// Whether a received record lacks a part that ours (what this device would write) has.
@@ -285,6 +290,7 @@ fn lost_sections(received: &serde_json::Value, ours: &Record) -> bool {
     let nothing = |section: &str, v: &serde_json::Value| match section {
         "notify" => serde_json::to_value(super::chat_alerts::ChatNotify::default()).is_ok_and(|d| d == *v),
         "unread_mark" => v["unread"] == false,
+        "notify_everyone" => *v == true,
         _ => false,
     };
     LATER_SECTIONS.iter().filter(|(k, _)| *k == kind).flat_map(|(_, s)| s.iter()).any(|s| {
@@ -349,6 +355,9 @@ struct VaultMessage {
     /// Reply privately (engine/private_replies.rs): the group of the quoted message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     private_quote: Option<crate::content::PrivateQuote>,
+    /// The words that mention everyone (engine/everyone.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    everyone: Option<EveryoneMention>,
 }
 
 impl Inner {
@@ -543,6 +552,7 @@ impl Inner {
                             screenshot_notices: r.get(5)?,
                             notify: Some(self.chat_notify(&r.get::<_, String>(6)?)),
                             unread_mark: Some(super::mark_unread::UnreadMark { unread: r.get(7)?, at: r.get(8)? }).filter(|m| m.at > 0),
+                            notify_everyone: Some(self.notify_everyone(&r.get::<_, String>(6)?)),
                         })
                     },
                 )
@@ -1029,6 +1039,7 @@ impl Inner {
                         self.db.borrow().conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
                         if let Some(c) = conv {
                             self.emit("message_deleted", &json!({ "conversation_id": c, "message_id": id }));
+                            self.emit_replies_to(id);
                             self.emit_conversation(&c);
                         }
                     }
@@ -1159,7 +1170,7 @@ impl Inner {
                     }
                 }
             }
-            Record::Conversation { target, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices, notify, unread_mark } => {
+            Record::Conversation { target, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices, notify, unread_mark, notify_everyone } => {
                 let conv = self.conv_for_target(&target).await?;
                 // Acceptance only ever goes one way (a stale record must not turn a chat back
                 // into a request).
@@ -1172,6 +1183,9 @@ impl Inner {
                 if let Some(n) = notify {
                     self.set_chat_notify(&conv, n)?;
                 }
+                if let Some(on) = notify_everyone {
+                    self.set_notify_everyone(&conv, on)?;
+                }
                 if let Some(m) = unread_mark {
                     self.merge_unread_mark(&conv, m)?;
                 }
@@ -1183,6 +1197,7 @@ impl Inner {
                     return Ok(());
                 }
                 let conv = self.conv_for_target(&m.target).await?;
+                let everyone = super::everyone::sanitize_everyone(m.body.as_deref(), m.everyone.as_ref(), &m.mentions).filter(|_| !m.deleted);
                 let exists = self.message_row(&m.id)?;
                 if let Some(existing) = exists {
                     // A record only moves a message forward (newer edit, deletion): a stale copy
@@ -1199,12 +1214,13 @@ impl Inner {
                         )?;
                         // A deleted poll goes with its votes (engine/polls.rs).
                         self.drop_poll(&m.id)?;
+                        self.emit_replies_to(&m.id);
                         if let Some(by) = m.deleted_by.as_deref().filter(|b| crate::util::is_id(b)) {
                             self.set_deleted_by(&m.id, by)?;
                         }
                     } else if newer_edit && !existing.deleted {
                         let mentions_json = (!m.mentions.is_empty()).then(|| serde_json::to_string(&m.mentions)).transpose()?;
-                        self.apply_edit(&m.id, m.body.as_deref().unwrap_or(""), mentions_json, m.edited_at.unwrap_or(m.sent_at))?;
+                        self.apply_edit(&m.id, m.body.as_deref().unwrap_or(""), mentions_json, everyone.as_ref(), m.edited_at.unwrap_or(m.sent_at))?;
                     }
                     let db = self.db.borrow();
                     db.conn.execute("UPDATE messages SET read_local = MAX(read_local, ?2) WHERE id = ?1", params![m.id, m.read])?;
@@ -1261,6 +1277,10 @@ impl Inner {
                             deleted_by = CASE WHEN ?4 THEN ?5 END WHERE id = ?1",
                         params![m.id, m.read || m.outgoing, m.edited_at, m.deleted, m.deleted_by.as_deref().filter(|b| crate::util::is_id(b))],
                     )?;
+                    drop(db);
+                    if let Some(e) = &everyone {
+                        self.restore_everyone(&m.id, e)?;
+                    }
                 }
                 if let Some(vp) = m.poll.as_ref().filter(|_| !m.deleted) {
                     self.restore_vault_poll(&m.id, &conv, vp)?;
@@ -1380,6 +1400,7 @@ fn vault_message(m: MessageRow, target: Target, reactions: Vec<(String, String)>
         deleted_by: m.deleted_by,
         live: None,
         private_quote: None,
+        everyone: m.everyone,
     }
 }
 
@@ -1753,6 +1774,60 @@ mod tests {
         core.shutdown().await;
     }
 
+    /// Ignoring mentions of everyone reaches our other devices, and a device on an app that
+    /// knows only the older exceptions takes nothing away: it writes `notify` without it.
+    #[tokio::test]
+    async fn an_older_app_keeps_mentions_of_everyone_off() {
+        use super::super::backup::test_support::{add_chat, core, uuid};
+        use super::super::chat_alerts::ChatNotify;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(|i| async move {
+            let peer = uuid(1);
+            add_chat(&i, &peer, "a")?;
+            let lid = format!("conv:peer:{peer}");
+            let on = i.backup_record(&lid)?.unwrap();
+            assert!(String::from_utf8_lossy(&on).contains(r#""notify_everyone":true"#));
+            i.set_notify_everyone("a", false)?;
+            let off = i.backup_record(&lid)?.unwrap();
+
+            // The older app reads our record (the field is unknown to it), changes an
+            // exception of its own and writes the record without the field.
+            #[derive(serde::Serialize, serde::Deserialize)]
+            struct Older {
+                r: String,
+                target: Target,
+                muted_until: Option<i64>,
+                archived: bool,
+                pinned: bool,
+                disappearing_seconds: i64,
+                notify: ChatNotify,
+            }
+            let mut older: Older = serde_json::from_slice(&off)?;
+            older.notify.replies = true;
+            let older = serde_json::to_vec(&older)?;
+            assert!(!String::from_utf8_lossy(&older).contains("everyone"));
+            let key = [3u8; 32];
+            let id = crypto::vault_record_id(&key, &lid);
+            i.db.borrow().conn.execute("DELETE FROM vault_dirty", [])?;
+            assert!(i.vault_take(&key, &id, &b64(seal_record(&key, &id, (11, 2), &older).unwrap())).await?);
+            assert!(i.chat_notify("a").replies, "its change is taken");
+            assert!(!i.notify_everyone("a"), "ours stays");
+            let dirty: i64 = i.db.borrow().conn.query_row("SELECT COUNT(*) FROM vault_dirty WHERE logical_id = ?1", [&lid], |r| r.get(0))?;
+            assert_eq!(dirty, 1, "and goes up again, for the devices linked later");
+
+            // Between devices of this version both ways sync.
+            i.apply_record(serde_json::from_slice(&on)?, false).await?;
+            assert!(i.notify_everyone("a"));
+            i.apply_record(serde_json::from_slice(&off)?, false).await?;
+            assert!(!i.notify_everyone("a"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
+    }
+
     /// The record of a group carries its end, its members' labels and who may set them, so a
     /// newly linked device or a restore does not show an ended group as open. A record from
     /// an older app (without them) changes nothing, and an older app reads the new record
@@ -1969,6 +2044,7 @@ mod tests {
             screenshot_notices: true,
             notify: None,
             unread_mark: None,
+            notify_everyone: None,
         };
         assert_eq!(lid_of(&peer), "conv:peer:p");
         assert_eq!(lid_of(&Record::Deleted { lid: "msg:x".into() }), "msg:x");

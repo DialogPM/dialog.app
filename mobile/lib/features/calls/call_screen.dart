@@ -332,9 +332,9 @@ class _CallScreenState extends State<_CallScreen> {
         Text(context.t('call.askedScreen', args: {'name': call.peerName}), style: ts(13, color: _fg.withValues(alpha: 0.75))),
       ],
       // Sharing this phone's screen (Android), and the peer asking for it.
-      if (call.screenOn) _ScreenShareNotice(text: context.t('call.sharingScreen'), action: context.t('call.stopSharing'), onAction: () => unawaited(stopScreenShare())),
+      if (call.screenOn) ScreenShareNotice(text: context.t('call.sharingScreen'), action: context.t('call.stopSharing'), onAction: () => unawaited(stopScreenShare())),
       if (call.screenRequest && !call.screenOn)
-        _ScreenShareNotice(
+        ScreenShareNotice(
           text: context.t('call.screenRequest', args: {'name': call.peerName}),
           action: context.t('call.screenRequestShare'),
           onAction: () => unawaited(answerScreenRequest(true)),
@@ -602,9 +602,9 @@ class _CallScreenState extends State<_CallScreen> {
 }
 
 /// A line under the call's status with a button or two: we share our screen (Stop sharing), or
-/// the peer asks to see it (Share / Not now).
-class _ScreenShareNotice extends StatelessWidget {
-  const _ScreenShareNotice({required this.text, required this.action, required this.onAction, this.secondary, this.onSecondary});
+/// the peer asks to see it (Share / Not now). Group calls show it too, while we share.
+class ScreenShareNotice extends StatelessWidget {
+  const ScreenShareNotice({super.key, required this.text, required this.action, required this.onAction, this.secondary, this.onSecondary});
   final String text;
   final String action;
   final VoidCallback onAction;

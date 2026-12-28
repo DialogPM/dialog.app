@@ -1653,6 +1653,8 @@ class Backend {
     Location? location,
     List<String>? contactIds,
     List<Mention>? mentions,
+    // The mention of everyone in the text: group admins only, and not too often.
+    EveryoneMention? everyone,
     bool viewOnce = false,
     // View-once only: seconds it stays visible once opened (kVisibleForChoices).
     int? visibleFor,
@@ -1669,6 +1671,7 @@ class Backend {
         'location': ?location?.toJson(),
         if (contactIds != null && contactIds.isNotEmpty) 'contact_ids': contactIds,
         if (mentions != null && mentions.isNotEmpty) 'mentions': mentions.map((m) => m.toJson()).toList(),
+        'everyone': ?everyone?.toJson(),
         if (viewOnce) 'view_once': true,
         if (visibleFor != null && visibleFor > 0) 'visible_for': visibleFor,
         if (wantsHuman) 'wants_human': true,
@@ -1684,6 +1687,8 @@ class Backend {
     String? replyTo,
     List<OutgoingAttachment>? attachments,
     List<Mention>? mentions,
+    // The mention of everyone in the text: group admins only, and not too often.
+    EveryoneMention? everyone,
     // Without sound for the recipients when it goes.
     bool silent = false,
   }) async =>
@@ -1694,6 +1699,7 @@ class Backend {
         'reply_to': ?replyTo,
         if (attachments != null && attachments.isNotEmpty) 'attachments': attachments.map((a) => a.toJson()).toList(),
         if (mentions != null && mentions.isNotEmpty) 'mentions': mentions.map((m) => m.toJson()).toList(),
+        'everyone': ?everyone?.toJson(),
         if (silent) 'silent': true,
       }));
   Future<List<ScheduledMessage>> listScheduledMessages(String conversationId) async =>
@@ -1720,8 +1726,8 @@ class Backend {
   /// (crates/chat-core/src/engine/screen_capture.rs decides).
   Future<bool> reportScreenCapture(String conversationId, String kind, {bool viewOnce = false}) async =>
       (await call('report_screen_capture', {'conversation_id': conversationId, 'kind': kind, 'view_once': viewOnce})) == true;
-  Future<Message> editMessage(String messageId, String text, {List<Mention> mentions = const []}) async => Message.fromJson(
-      await _obj('edit_message', {'message_id': messageId, 'text': text, 'mentions': mentions.map((m) => m.toJson()).toList()}));
+  Future<Message> editMessage(String messageId, String text, {List<Mention> mentions = const [], EveryoneMention? everyone}) async => Message.fromJson(
+      await _obj('edit_message', {'message_id': messageId, 'text': text, 'mentions': mentions.map((m) => m.toJson()).toList(), 'everyone': ?everyone?.toJson()}));
   /// Every version of an edited message, oldest first (empty if it was never edited).
   Future<List<EditVersion>> getEditHistory(String messageId) async =>
       (await _list('get_edit_history', {'message_id': messageId})).map(EditVersion.fromJson).toList();

@@ -496,6 +496,15 @@ class Conversation {
   final bool notifyReplies;
   final bool? ringCalls;
 
+  /// Groups: while muted, a mention of everyone still notifies (on unless turned off).
+  final bool notifyEveryone;
+
+  /// We may mention everyone here (group admins only).
+  final bool canMentionEveryone;
+
+  /// Everyone was mentioned a short time ago: not again before this time (ms).
+  final int? everyoneWaitUntil;
+
   /// Reading without receipts is on (this device only): opening the chat marks nothing read.
   final bool readIncognito;
 
@@ -544,6 +553,9 @@ class Conversation {
     this.notifyMentions = true,
     this.notifyReplies = false,
     this.ringCalls,
+    this.notifyEveryone = true,
+    this.canMentionEveryone = false,
+    this.everyoneWaitUntil,
     this.readIncognito = false,
     this.markedUnread = false,
     // A private field cannot be a named initializing formal.
@@ -618,6 +630,9 @@ class Conversation {
         notifyMentions: j['notify_mentions'] != false,
         notifyReplies: _bool(j['notify_replies']),
         ringCalls: j['ring_calls'] is bool ? j['ring_calls'] as bool : null,
+        notifyEveryone: j['notify_everyone'] != false,
+        canMentionEveryone: _str(j['kind']) == 'group' && _bool(j['can_mention_everyone']),
+        everyoneWaitUntil: _intOrNull(j['everyone_wait_until']),
         readIncognito: _bool(j['read_incognito']),
         markedUnread: _bool(j['marked_unread']),
       );
@@ -868,8 +883,25 @@ class QuotedMessage {
   /// A video message is quoted ([Message.isVideoNote]).
   final bool note;
 
-  const QuotedMessage(
-      {required this.id, required this.senderName, required this.kind, this.text, this.thumbnail, this.groupId, this.groupName, this.note = false});
+  /// The quoted message was deleted for everyone: its author stays, its text is gone.
+  final bool deleted;
+
+  /// The quoted message is not on this phone (it expired, was deleted here, or never came):
+  /// neither its author nor its text is known.
+  final bool missing;
+
+  const QuotedMessage({
+    required this.id,
+    required this.senderName,
+    required this.kind,
+    this.text,
+    this.thumbnail,
+    this.groupId,
+    this.groupName,
+    this.note = false,
+    this.deleted = false,
+    this.missing = false,
+  });
 
   factory QuotedMessage.fromJson(Json j) => QuotedMessage(
         id: _str(j['id']) ?? '',
@@ -880,6 +912,8 @@ class QuotedMessage {
         groupId: _str(j['group_id']),
         groupName: _str(j['group_name']),
         note: _bool(j['note']),
+        deleted: _bool(j['deleted']),
+        missing: _bool(j['missing']),
       );
 }
 
@@ -934,6 +968,12 @@ class Message {
 
   /// We are mentioned.
   final bool mentionsMe;
+
+  /// Where [text] mentions everyone in the group (written by an admin).
+  final EveryoneMention? everyone;
+
+  /// That mention notifies like one of us; false when everyone was mentioned a short time before.
+  final bool everyoneAlert;
 
   /// An incoming reply to one of our messages.
   final bool repliesToMe;
@@ -1023,6 +1063,8 @@ class Message {
     this.system,
     this.mentions = const [],
     this.mentionsMe = false,
+    this.everyone,
+    this.everyoneAlert = false,
     this.repliesToMe = false,
     this.pinnedUntil,
     this.starred = false,
@@ -1065,6 +1107,8 @@ class Message {
         system: _map(j['system']) == null ? null : SystemEvent.fromJson(_map(j['system'])!),
         mentions: _list(j['mentions'], Mention.fromJson),
         mentionsMe: _bool(j['mentions_me']),
+        everyone: _map(j['everyone']) == null ? null : EveryoneMention.fromJson(_map(j['everyone'])!),
+        everyoneAlert: _bool(j['everyone_alert']),
         repliesToMe: _bool(j['replies_to_me']),
         pinnedUntil: _intOrNull(j['pinned_until']),
         starred: _bool(j['starred']),
@@ -1287,6 +1331,18 @@ class Mention {
   factory Mention.fromJson(Json j) => Mention(accountId: _str(j['account_id']) ?? '', start: _int(j['start']), length: _int(j['length']));
 
   Json toJson() => {'account_id': accountId, 'start': start, 'length': length};
+}
+
+/// The "@everyone" of a message, in the sender's language (UTF-16 range, "@" included).
+class EveryoneMention {
+  final int start;
+  final int length;
+
+  const EveryoneMention({required this.start, required this.length});
+
+  factory EveryoneMention.fromJson(Json j) => EveryoneMention(start: _int(j['start']), length: _int(j['length']));
+
+  Json toJson() => {'start': start, 'length': length};
 }
 
 class MessageReceipt {
@@ -2515,6 +2571,7 @@ class ConversationSettingsPatch {
   final bool? notifyMentions;
   final bool? notifyReplies;
   final bool? ringCalls;
+  final bool? notifyEveryone;
 
   const ConversationSettingsPatch({
     this.setMuted = false,
@@ -2526,6 +2583,7 @@ class ConversationSettingsPatch {
     this.notifyMentions,
     this.notifyReplies,
     this.ringCalls,
+    this.notifyEveryone,
   });
 
   Json toJson() => {
@@ -2537,6 +2595,7 @@ class ConversationSettingsPatch {
         'notify_mentions': ?notifyMentions,
         'notify_replies': ?notifyReplies,
         'ring_calls': ?ringCalls,
+        'notify_everyone': ?notifyEveryone,
       };
 }
 

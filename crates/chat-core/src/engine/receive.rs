@@ -576,8 +576,13 @@ impl Inner {
                 if author == sender && dm.sent_at.saturating_sub(sent_at) <= EDIT_WINDOW_MS && !structured {
                     let mentions = super::messages::sanitize_mentions(Some(&edit.body), &edit.mentions);
                     let mentions_json = (!mentions.is_empty()).then(|| serde_json::to_string(&mentions)).transpose()?;
+                    let everyone = super::everyone::sanitize_everyone(Some(&edit.body), edit.everyone.as_ref(), &mentions);
+                    let everyone = match everyone {
+                        Some(e) if self.may_mention_everyone(&self.conversation_row(conv_id)?, sender) => Some(e),
+                        _ => None,
+                    };
                     // Keeps the previous text; past MAX_EDITS edits the message stays as is.
-                    if !self.apply_edit(&edit.target_id, &edit.body, mentions_json, dm.sent_at)? {
+                    if !self.apply_edit(&edit.target_id, &edit.body, mentions_json, everyone.as_ref(), dm.sent_at)? {
                         return Ok(());
                     }
                     self.emit_message(&edit.target_id, false);
@@ -683,6 +688,7 @@ impl Inner {
             // Exactly one photo, video or voice note, nothing else (engine/view_once.rs).
             dm.body = None;
             dm.mentions.clear();
+            dm.everyone = None;
             dm.contacts.clear();
             dm.location = None;
             dm.attachments.truncate(1);
@@ -729,6 +735,8 @@ impl Inner {
         if outgoing && self.deleted_with_member(conv_id, sender, dm.sent_at) {
             return Ok(());
         }
+        let mentions = super::messages::sanitize_mentions(dm.body.as_deref(), &dm.mentions);
+        let everyone = super::everyone::sanitize_everyone(dm.body.as_deref(), dm.everyone.as_ref(), &mentions);
         let session_id = self.session_for_received(conv_id, dm.session.as_ref(), outgoing, &id)?;
         let inserted = self.insert_message(NewMessage {
             id: dm.id.clone(),
@@ -756,7 +764,7 @@ impl Inner {
                 .collect(),
             location: dm.location.clone(),
             contacts,
-            mentions: super::messages::sanitize_mentions(dm.body.as_deref(), &dm.mentions),
+            mentions,
             reply_to_id: dm.quote.clone(),
             forwarded: dm.forwarded,
             status: if outgoing { "sent".into() } else { "delivered".into() },
@@ -795,6 +803,9 @@ impl Inner {
         if dm.silent {
             self.mark_silent(&id)?;
         }
+        if let Some(e) = &everyone {
+            self.store_everyone(&id, conv_id, sender, e, outgoing, received)?;
+        }
         if !outgoing && self.came_nearby(&id) {
             self.mark_nearby(&id)?;
         }
@@ -817,6 +828,8 @@ impl Inner {
             self.assistant_on_incoming(conv_id);
         }
         self.emit_message(&id, !outgoing);
+        // A reply that came before the message it answers.
+        self.emit_replies_to(&id);
         self.emit_conversation(conv_id);
         self.vault_put_message(&id);
         for att_id in auto_download {

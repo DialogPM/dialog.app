@@ -76,15 +76,17 @@ bool profileAllows(NotificationProfile p, Conversation? conv) {
 
 /// Whether a new incoming message notifies (sound and notification): not during do not disturb;
 /// in a muted chat only for its exceptions (@mentions, on unless turned off; replies to our
-/// messages, off unless turned on); while a profile is on only from the chats it allows, or when
-/// it lets @mentions through.
-bool messageNotifies(Conversation? conv, {required bool mentionsMe, required bool repliesToMe, required bool dnd, NotificationProfile? profile, int? now}) {
+/// messages, off unless turned on; mentions of everyone, on unless turned off); while a profile
+/// is on only from the chats it allows, or when it lets @mentions through. A mention of everyone
+/// ([everyoneAlert]) counts as a mention of us, unless this chat turned it off.
+bool messageNotifies(Conversation? conv, {required bool mentionsMe, required bool repliesToMe, bool everyoneAlert = false, required bool dnd, NotificationProfile? profile, int? now}) {
   if (dnd) return false;
+  final everyone = everyoneAlert && (conv?.notifyEveryone ?? true);
   if (conv != null && conv.isMuted(now)) {
-    final exception = (conv.notifyMentions && mentionsMe) || (conv.notifyReplies && repliesToMe);
+    final exception = everyone || (conv.notifyMentions && mentionsMe) || (conv.notifyReplies && repliesToMe);
     if (!exception) return false;
   }
-  if (profile != null) return profileAllows(profile, conv) || (profile.mentions && mentionsMe);
+  if (profile != null) return profileAllows(profile, conv) || (profile.mentions && (mentionsMe || everyone));
   return true;
 }
 

@@ -14,6 +14,7 @@ import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
+import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
 import '../sessions/sessions.dart' show SessionEmptyState;
 import 'agent_status.dart';
@@ -123,6 +124,7 @@ class _MessageListState extends ConsumerState<MessageList> {
   Future<void> _jumpTo(String messageId) async {
     if (_jumping) return;
     _jumping = true;
+    var found = false;
     try {
       for (var i = 0; i < 25 && mounted; i++) {
         final cm = appData.convMessages[id];
@@ -140,6 +142,7 @@ class _MessageListState extends ConsumerState<MessageList> {
         await WidgetsBinding.instance.endOfFrame;
         final ctx = _keys[messageId]?.currentContext;
         if (ctx != null) {
+          found = true;
           if (!ctx.mounted) break;
           await Scrollable.ensureVisible(ctx, alignment: .5, duration: const Duration(milliseconds: 250));
           setState(() => _flash = messageId);
@@ -158,6 +161,7 @@ class _MessageListState extends ConsumerState<MessageList> {
       _jumping = false;
       store.set((d) => d.copyWith(highlightId: null));
     }
+    if (!found && mounted) showToast(tr('message.notFound'));
   }
 
   @override

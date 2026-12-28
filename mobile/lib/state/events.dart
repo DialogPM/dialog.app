@@ -62,7 +62,11 @@ void startEventBridge() {
       // muted chats keep their exceptions (@mentions, replies to us); a notification profile
       // lets only its chats through (state/notification_profiles.dart).
       final muted = !messageNotifies(conv,
-          mentionsMe: ev.message.mentionsMe, repliesToMe: ev.message.repliesToMe, dnd: dndActive(), profile: activeProfile());
+          mentionsMe: ev.message.mentionsMe,
+          repliesToMe: ev.message.repliesToMe,
+          everyoneAlert: ev.message.everyoneAlert,
+          dnd: dndActive(),
+          profile: activeProfile());
       // With sessions on, a message of another session than the one on screen is not seen:
       // it stays unread in its session and is announced like any other.
       final active = s.activeId == ev.conversationId && messageOnScreen(ev.message);

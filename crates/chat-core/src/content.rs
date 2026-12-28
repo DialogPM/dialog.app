@@ -124,6 +124,10 @@ pub struct DataMessage {
     /// @mentions inside `body`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<crate::model::Mention>,
+    /// Groups: everyone is mentioned, by these words of `body` (engine/everyone.rs). Receivers
+    /// check that the sender is an attested admin. Older apps ignore it: an ordinary message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub everyone: Option<crate::model::EveryoneMention>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentPointer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -456,6 +460,9 @@ pub struct EditAction {
     pub body: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<crate::model::Mention>,
+    /// As in [`DataMessage::everyone`]; an edit alerts nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub everyone: Option<crate::model::EveryoneMention>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

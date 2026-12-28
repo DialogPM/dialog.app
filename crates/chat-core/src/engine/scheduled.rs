@@ -35,6 +35,9 @@ struct Payload {
     text: Option<String>,
     #[serde(default)]
     mentions: Vec<Mention>,
+    /// The words that mention everyone (engine/everyone.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    everyone: Option<EveryoneMention>,
     reply_to: Option<String>,
     location: Option<Location>,
     #[serde(default)]
@@ -105,6 +108,7 @@ impl Inner {
             send_at: r.send_at,
             text: r.payload.text.clone(),
             mentions: r.payload.mentions.clone(),
+            everyone: r.payload.everyone.clone(),
             reply_to: r.payload.reply_to.clone(),
             attachments: r
                 .attachments
@@ -145,6 +149,11 @@ impl Inner {
                 return Err(CoreError::invalid("quoted message not found"));
             }
         }
+        // Whether it still alerts everyone is up to the recipients when it goes.
+        let everyone = super::everyone::sanitize_everyone(text.as_deref(), req.everyone.as_ref(), &mentions).filter(|_| !req.view_once);
+        if everyone.is_some() && !self.may_mention_everyone(&conv, &self.me()?) {
+            return Err(CoreError::new(crate::error::ErrorCode::Forbidden, "only group admins can mention everyone"));
+        }
         let id = new_id();
         let mut attachments = Vec::new();
         for (i, a) in req.attachments.into_iter().enumerate() {
@@ -160,6 +169,7 @@ impl Inner {
         let payload = Payload {
             text,
             mentions,
+            everyone,
             reply_to: req.reply_to,
             location: req.location,
             contact_ids: req.contact_ids,
@@ -214,7 +224,9 @@ impl Inner {
             if payload.text.as_deref() != Some(t.as_str()) {
                 // The mentions are ranges of the old text: those whose words are still in the
                 // new text move to where they are now, the others go.
-                payload.mentions = moved_mentions(payload.text.as_deref().unwrap_or_default(), &t, &payload.mentions);
+                let old = payload.text.clone().unwrap_or_default();
+                payload.mentions = moved_mentions(&old, &t, &payload.mentions);
+                payload.everyone = payload.everyone.and_then(|e| moved_everyone(&old, &t, &e, &payload.mentions));
                 payload.text = (!t.is_empty()).then_some(t);
             }
         }
@@ -299,6 +311,7 @@ impl Inner {
             conversation_id: row.conversation_id.clone(),
             text: p.text,
             mentions: p.mentions,
+            everyone: p.everyone,
             reply_to,
             attachments: vec![],
             location: p.location,
@@ -402,6 +415,15 @@ fn moved_mentions(old: &str, new: &str, mentions: &[Mention]) -> Vec<Mention> {
         }
     }
     super::messages::sanitize_mentions(Some(new), &out)
+}
+
+/// The words that mention everyone after the text changed: where they are now, if still there.
+fn moved_everyone(old: &str, new: &str, e: &EveryoneMention, mentions: &[Mention]) -> Option<EveryoneMention> {
+    let old16: Vec<u16> = old.encode_utf16().collect();
+    let new16: Vec<u16> = new.encode_utf16().collect();
+    let word = old16.get(e.start as usize..e.start.checked_add(e.length)? as usize).filter(|w| !w.is_empty())?;
+    let start = new16.windows(word.len()).position(|w| w == word)?;
+    super::everyone::sanitize_everyone(Some(new), Some(&EveryoneMention { start: start as u32, length: e.length }), mentions)
 }
 
 #[cfg(test)]

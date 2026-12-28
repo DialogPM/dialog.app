@@ -795,6 +795,35 @@ the options or the votes. Rules in crates/chat-core/src/engine/polls.rs.
   such claim) nor from the server's member list. Apps from before admin deletes ignore an
   admin's delete of someone else's message and keep showing it.
 
+### Mentions, mentions of everyone and chat alerts (client side, informative)
+
+End-to-end encrypted content like the above; rules in crates/chat-core/src/engine/everyone.rs and
+chat_alerts.rs. The server learns neither who is mentioned nor who is answered.
+
+* A mention of a member: `DataMessage.mentions = [{"account_id", "start", "length"}]`, UTF-16
+  ranges of `body` with the "@" included. Tapping one opens what the device already knows of that
+  account (the group's members, our contacts); it never looks the account up on the server.
+* A mention of everyone in a group: `DataMessage.everyone = {"start", "length"}`, the range of the
+  words in `body`, in the sender's language (`"@everyone"`, `"@toți"`), 1–64 units, apart from the
+  mentions. The same field in an edit keeps it highlighted; an edit never alerts anyone. Apps
+  from before it ignore the field and show an ordinary message.
+* Every receiver drops the field unless the sender is an admin of the group in its own attested
+  member list (as for deletes by an admin). The first one alerts, then none for 10 minutes in
+  that group (30 seconds of slack), by the time the server received the message; one that comes
+  sooner is shown and highlighted, but notifies like an ordinary message. The sender's app
+  refuses to send one that soon (`forbidden` to a member who is not an admin, `rate_limited` too
+  soon).
+* An alerting one is treated as a mention of us by a muted chat, notification profiles and the
+  "@" mark in the chat list (`unread_mentions`), unless the chat's `notify_everyone` is off; do not
+  disturb silences it.
+* A muted chat's exceptions, per chat, synced to our own devices in the vault's conversation
+  record: `notify: {"mentions", "replies", "calls"}` and, next to it, `notify_everyone` (on unless
+  turned off). It is outside `notify` because apps from before it write `notify` anew without
+  the fields they do not know; a record without it leaves the setting as it is.
+* A reply (`DataMessage.quote = "<message id>"`) names only its original. The quote is built on the
+  receiving device: an original deleted for everyone is shown as deleted, with its author; one that
+  is not there (expired, deleted here, never received) as no longer available, without either.
+
 ### View-once texts, "visible for" and screenshot notices (client side, informative)
 
 End-to-end encrypted content like the above; rules in crates/chat-core/src/engine/view_once.rs

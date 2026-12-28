@@ -6,7 +6,7 @@ use rusqlite::{params, OptionalExtension};
 
 use super::Inner;
 use crate::error::Result;
-use crate::model::EditVersion;
+use crate::model::{EditVersion, EveryoneMention};
 
 pub const MAX_EDITS: usize = 10;
 
@@ -28,7 +28,7 @@ impl Inner {
 
     /// Replaces the text of a message, keeping the current one in its history. Returns false
     /// (nothing changed) for a deleted message or one that reached `MAX_EDITS`.
-    pub(super) fn apply_edit(&self, id: &str, text: &str, mentions_json: Option<String>, at: i64) -> Result<bool> {
+    pub(super) fn apply_edit(&self, id: &str, text: &str, mentions_json: Option<String>, everyone: Option<&EveryoneMention>, at: i64) -> Result<bool> {
         let current: Option<(Option<String>, i64, Option<i64>, bool)> = self
             .db
             .borrow()
@@ -50,8 +50,8 @@ impl Inner {
         }
         history.push(EditVersion { text: body.unwrap_or_default(), at: edited_at.unwrap_or(sent_at) });
         self.db.borrow().conn.execute(
-            "UPDATE messages SET body = ?2, edited_at = ?3, mentions_json = ?4, edit_history_json = ?5 WHERE id = ?1 AND deleted = 0",
-            params![id, text, at, mentions_json, serde_json::to_string(&history)?],
+            "UPDATE messages SET body = ?2, edited_at = ?3, mentions_json = ?4, edit_history_json = ?5, everyone_json = ?6 WHERE id = ?1 AND deleted = 0",
+            params![id, text, at, mentions_json, serde_json::to_string(&history)?, everyone.map(serde_json::to_string).transpose()?],
         )?;
         Ok(true)
     }

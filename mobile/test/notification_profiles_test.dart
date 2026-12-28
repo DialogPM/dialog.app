@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:chatapp/core/models.dart';
 import 'package:chatapp/state/notification_profiles.dart';
 
-Conversation conv({String kind = 'direct', String? peer = 'p', String? group, int? mutedUntil, bool? mentions, bool? replies, bool? calls}) =>
+Conversation conv({String kind = 'direct', String? peer = 'p', String? group, int? mutedUntil, bool? mentions, bool? replies, bool? everyone, bool? calls}) =>
     Conversation.fromJson({
       'id': 'c',
       'kind': kind,
@@ -15,6 +15,7 @@ Conversation conv({String kind = 'direct', String? peer = 'p', String? group, in
       'muted_until': mutedUntil,
       'notify_mentions': ?mentions,
       'notify_replies': ?replies,
+      'notify_everyone': ?everyone,
       'ring_calls': ?calls,
     });
 
@@ -40,6 +41,23 @@ void main() {
     expect(messageNotifies(conv(mutedUntil: -1, mentions: false), mentionsMe: true, repliesToMe: false, dnd: false), isFalse);
     expect(messageNotifies(muted, mentionsMe: false, repliesToMe: true, dnd: false), isFalse);
     expect(messageNotifies(conv(mutedUntil: -1, replies: true), mentionsMe: false, repliesToMe: true, dnd: false), isTrue);
+  });
+
+  test('a mention of everyone counts as a mention of us, unless turned off', () {
+    bool notifies(Conversation c, {bool alert = true, bool mentionsMe = false, bool dnd = false, NotificationProfile? profile}) =>
+        messageNotifies(c, mentionsMe: mentionsMe, repliesToMe: false, everyoneAlert: alert, dnd: dnd, profile: profile);
+    Conversation g({bool? everyone, bool? mentions, int? mutedUntil = -1}) =>
+        conv(kind: 'group', group: 'g', mutedUntil: mutedUntil, everyone: everyone, mentions: mentions);
+    expect(g().notifyEveryone, isTrue, reason: 'an older core does not say');
+    expect(notifies(g()), isTrue);
+    expect(notifies(g(everyone: false)), isFalse);
+    expect(notifies(g(everyone: false), mentionsMe: true), isTrue, reason: 'our own mention stays');
+    expect(notifies(g(mentions: false)), isTrue, reason: 'its own switch');
+    expect(notifies(g(), alert: false), isFalse, reason: 'too soon after the last one');
+    expect(notifies(group, dnd: true), isFalse);
+    expect(notifies(group, profile: work), isTrue);
+    expect(notifies(group, profile: const NotificationProfile(id: 'w', mentions: false)), isFalse);
+    expect(notifies(g(everyone: false, mutedUntil: null), profile: work), isFalse);
   });
 
   test('a profile lets only its chats through', () {

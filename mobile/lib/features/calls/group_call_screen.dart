@@ -470,6 +470,16 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
               ]),
             ),
             Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 8), child: _header(context, status, mono: call.joinedAt != null)),
+            if (call.screenOn)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: ScreenShareNotice(
+                  key: const ValueKey('group-call-sharing'),
+                  text: context.t('call.sharingScreen'),
+                  action: context.t('call.stopSharing'),
+                  onAction: () => unawaited(stopGroupScreenShare()),
+                ),
+              ),
             RaisedHands(call: call),
             if (active && call.videoReduced) const _VideoReducedNotice(),
             ...stage,

@@ -526,6 +526,14 @@ CREATE TABLE nearby_seen (
     at INTEGER NOT NULL,
     PRIMARY KEY (sender, id)
 );
+"#, r#"
+-- 42: mentions of everyone in a group (engine/everyone.rs). `everyone_json`: the words of the
+-- text (a JSON EveryoneMention), only from a sender who was an admin; `everyone_alert`: it
+-- gets through a muted chat (not when another one came shortly before).
+ALTER TABLE messages ADD COLUMN everyone_json TEXT;
+ALTER TABLE messages ADD COLUMN everyone_alert INTEGER NOT NULL DEFAULT 0;
+-- The replies to a message, shown again when it arrives or goes (engine/messages.rs).
+CREATE INDEX messages_reply_to ON messages (reply_to_id) WHERE reply_to_id IS NOT NULL;
 "#];
 
 pub struct Db {
