@@ -12,6 +12,7 @@ import android.os.Build
 class DialogApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        LateFrameJni.install()
         blockAudioCapture(this)
     }
 }

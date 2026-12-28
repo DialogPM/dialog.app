@@ -38,6 +38,8 @@ class KeepAliveService : Service() {
         private const val NOTIFICATION_ID = 7303
         private const val ACTION_START = "pm.dialog.chat.keepalive.START"
 
+        private val starts = ForegroundStarts()
+
         fun start(context: Context, title: String, text: String, channelName: String) {
             val intent = Intent(context, KeepAliveService::class.java).apply {
                 action = ACTION_START
@@ -45,20 +47,12 @@ class KeepAliveService : Service() {
                 putExtra("text", text)
                 putExtra("channelName", channelName)
             }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
-            } catch (e: Exception) {
-                // Not allowed from the background: asked again the next time the app is shown.
-                Log.w(TAG, "cannot start the keep-alive service: $e")
-            }
+            // Refused from the background: asked again the next time the app is shown.
+            starts.start(context, intent, TAG)
         }
 
         fun stop(context: Context) {
-            try {
-                context.stopService(Intent(context, KeepAliveService::class.java))
-            } catch (e: Exception) {
-                Log.w(TAG, "cannot stop the keep-alive service: $e")
-            }
+            starts.stop(context, KeepAliveService::class.java, TAG)
         }
 
         /**
@@ -83,7 +77,7 @@ class KeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action != ACTION_START) {
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         val notification = buildNotification(intent)
@@ -95,8 +89,10 @@ class KeepAliveService : Service() {
             }
         } catch (e: Exception) {
             Log.w(TAG, "startForeground refused: $e")
-            stopSelf()
+            stopSelf(startId)
         }
+        // Over before the service was up (ForegroundStarts).
+        if (starts.arrived(intent)) stopSelf(startId)
         return START_NOT_STICKY
     }
 

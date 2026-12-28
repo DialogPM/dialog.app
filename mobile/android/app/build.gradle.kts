@@ -55,6 +55,9 @@ android {
         }
     }
 
+    // Unit tests of the Kotlin code run on the computer, against an empty Android.
+    testOptions { unitTests.isReturnDefaultValues = true }
+
     buildTypes {
         release {
             // Never signed with the debug key: without android/key.properties the release
@@ -95,6 +98,7 @@ dependencies {
     val credentials = "1.6.0"
     implementation("androidx.credentials:credentials:$credentials")
     implementation("androidx.credentials:credentials-play-services-auth:$credentials")
+    testImplementation("junit:junit:4.13.2")
 }
 
 // Push notifications are optional: the Google services plugin is applied only when a Firebase

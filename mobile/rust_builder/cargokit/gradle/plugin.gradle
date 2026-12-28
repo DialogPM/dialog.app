@@ -85,6 +85,12 @@ abstract class CargoKitBuildTask extends DefaultTask {
             environment "CARGOKIT_MIN_SDK_VERSION", minSdkVersion
             environment "CARGOKIT_TARGET_PLATFORMS", targetPlatforms.join(",")
             environment "CARGOKIT_JAVA_HOME", System.properties['java.home']
+            // Dialog: the library keeps its symbol table and gets a build id, so that the bundle
+            // carries its symbols and a crash inside it is readable in the Play Console. The
+            // Android build strips the library that goes to the phones (a plain cargo build
+            // already comes out stripped, with nothing left to take the symbols from).
+            environment "CARGO_PROFILE_RELEASE_STRIP", "none"
+            environment "CARGO_ENCODED_RUSTFLAGS", ["-C", "link-arg=-Wl,--build-id=sha1"].join(String.valueOf((char) 0x1f))
         }
     }
 }

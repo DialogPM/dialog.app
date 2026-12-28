@@ -31,6 +31,8 @@ class TransferService : Service() {
         private const val CHANNEL_ID = "file_transfer"
         private const val NOTIFICATION_ID = 7302
         private const val ACTION_START = "pm.dialog.chat.transfer.START"
+
+        private val starts = ForegroundStarts()
         private const val WAKE_LIMIT_MS = 24 * 60 * 60 * 1000L
 
         private var wake: PowerManager.WakeLock? = null
@@ -41,21 +43,13 @@ class TransferService : Service() {
                 putExtra("title", title)
                 putExtra("channelName", channelName)
             }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
-            } catch (e: Exception) {
-                // Not allowed from the background: the transfer goes on while the app is open.
-                Log.w(TAG, "cannot start the transfer service: $e")
-            }
+            // Refused from the background: the transfer goes on while the app is open.
+            starts.start(context, intent, TAG)
         }
 
         fun stop(context: Context) {
             setWake(context, false)
-            try {
-                context.stopService(Intent(context, TransferService::class.java))
-            } catch (e: Exception) {
-                Log.w(TAG, "cannot stop the transfer service: $e")
-            }
+            starts.stop(context, TransferService::class.java, TAG)
         }
 
         @Synchronized
@@ -87,7 +81,7 @@ class TransferService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action != ACTION_START) {
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         val notification = buildNotification(intent)
@@ -100,8 +94,10 @@ class TransferService : Service() {
             setWake(this, true)
         } catch (e: Exception) {
             Log.w(TAG, "startForeground refused: $e")
-            stopSelf()
+            stopSelf(startId)
         }
+        // Over before the service was up (ForegroundStarts).
+        if (starts.arrived(intent)) stopSelf(startId)
         return START_NOT_STICKY
     }
 

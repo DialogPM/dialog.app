@@ -67,6 +67,7 @@ class AutoAnswerService : Service() {
         @Volatile
         private var instance: AutoAnswerService? = null
 
+        private val starts = ForegroundStarts()
         private var wakeLock: PowerManager.WakeLock? = null
         private val main = Handler(Looper.getMainLooper())
 
@@ -93,23 +94,13 @@ class AutoAnswerService : Service() {
                 putExtra("channelName", channelName)
                 putExtra("video", video)
             }
-            return try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
-                true
-            } catch (e: Exception) {
-                // Not allowed from the background: asked again the next time the app is shown.
-                Log.w(TAG, "cannot start the auto-answer service: $e")
-                false
-            }
+            // Refused from the background: asked again the next time the app is shown.
+            return starts.start(context, intent, TAG)
         }
 
         fun stop(context: Context) {
             setWake(context, 0)
-            try {
-                context.stopService(Intent(context, AutoAnswerService::class.java))
-            } catch (e: Exception) {
-                Log.w(TAG, "cannot stop the auto-answer service: $e")
-            }
+            starts.stop(context, AutoAnswerService::class.java, TAG)
         }
 
         /**
@@ -171,7 +162,7 @@ class AutoAnswerService : Service() {
             ACTION_HANGUP -> {
                 val hangUp = onHangUp
                 if (hangUp == null || !inForeground) {
-                    if (!inForeground) stopSelf()
+                    if (!inForeground) stopSelf(startId)
                 } else if (call != null) {
                     hangUp()
                 }
@@ -182,10 +173,12 @@ class AutoAnswerService : Service() {
                 val current = call
                 val notification = if (current != null) buildCall(current) else buildIdle(intent)
                 inForeground = goForeground(notification, intent.getBooleanExtra("video", false))
-                if (inForeground) instance = this else stopSelf()
+                // Turned off before the service was up (ForegroundStarts).
+                val over = starts.arrived(intent)
+                if (inForeground && !over) instance = this else stopSelf(startId)
             }
             // Restarted by the system without its extras (should not happen with START_NOT_STICKY).
-            else -> stopSelf()
+            else -> stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -206,8 +199,18 @@ class AutoAnswerService : Service() {
                 false
             }
         }
-        if (!granted(Manifest.permission.RECORD_AUDIO)) return false
         val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            // Taken away since the start was asked for. startForeground is owed all the same: a
+            // service that stops without it ends the process (Android 14+ refuses the type,
+            // which counts as called).
+            try {
+                startForeground(NOTIFICATION_ID, notification, mic)
+            } catch (e: Exception) {
+                Log.w(TAG, "startForeground without the microphone: $e")
+            }
+            return false
+        }
         val attempts = if (video && granted(Manifest.permission.CAMERA)) {
             listOf(mic or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA, mic)
         } else {

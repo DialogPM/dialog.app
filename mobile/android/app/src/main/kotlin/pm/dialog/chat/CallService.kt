@@ -47,6 +47,7 @@ class CallService : Service() {
         @Volatile
         var onHangUp: (() -> Unit)? = null
 
+        private val starts = ForegroundStarts()
         private var proximity: PowerManager.WakeLock? = null
 
         /** The running service (null when no call is in progress). */
@@ -72,16 +73,8 @@ class CallService : Service() {
                 putExtra("channelName", channelName)
                 putExtra("video", video)
             }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (e: Exception) {
-                // Not allowed from the background (Android 12+): the call goes on without it.
-                Log.w(TAG, "cannot start the call service: $e")
-            }
+            // Refused from the background (Android 12+): the call goes on without it.
+            starts.start(context, intent, TAG)
         }
 
         /** Extras of the call in progress (for alert()). */
@@ -106,11 +99,7 @@ class CallService : Service() {
         fun stop(context: Context) {
             current = null
             setProximity(context, false)
-            try {
-                context.stopService(Intent(context, CallService::class.java))
-            } catch (e: Exception) {
-                Log.w(TAG, "cannot stop the call service: $e")
-            }
+            starts.stop(context, CallService::class.java, TAG)
         }
 
         /** Proximity wake lock (voice call on the earpiece): on / off. */
@@ -154,7 +143,7 @@ class CallService : Service() {
             ACTION_HANGUP -> {
                 val hangUp = onHangUp
                 // A stale notification (no call any more): nothing to keep running.
-                if (hangUp == null || !inForeground) stopSelf() else hangUp()
+                if (hangUp == null || !inForeground) stopSelf(startId) else hangUp()
                 return START_NOT_STICKY
             }
             ACTION_START -> {
@@ -163,10 +152,13 @@ class CallService : Service() {
                 this.notification = notification
                 video = intent.getBooleanExtra("video", false)
                 inForeground = goForeground(notification, video)
-                if (inForeground) instance = this else stopSelf()
+                // The call ended before the service was up (ForegroundStarts).
+                val over = starts.arrived(intent)
+                if (over) current = null
+                if (inForeground && !over) instance = this else stopSelf(startId)
             }
             // Restarted by the system without a call (should not happen with START_NOT_STICKY).
-            else -> stopSelf()
+            else -> stopSelf(startId)
         }
         return START_NOT_STICKY
     }
