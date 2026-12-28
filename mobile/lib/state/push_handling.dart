@@ -17,7 +17,9 @@ import 'package:flutter/foundation.dart';
 
 import '../app/globals.dart';
 import '../l10n/i18n.dart';
+import '../services/call_action_tag.dart';
 import '../services/callkit.dart';
+import '../services/keep_alive.dart';
 import '../services/notifications.dart';
 import '../services/push.dart';
 import 'call_settings.dart' show callsAllowed;
@@ -40,6 +42,9 @@ bool _otherAccount(String? tag) => tag != null && tag.isNotEmpty && _activeTag !
 void initPushHandling() {
   Push.instance.onData = (data, {required background}) => unawaited(_onData(data, background: background));
   Push.instance.onOpened = _onOpened;
+  // The notification's own buttons, pressed while the app was in the background; pushes
+  // come through onData and are never treated as an answer or a decline.
+  Push.instance.onCallAction = (action, callId) => unawaited(handleCallAction(action, callId));
   Notifications.instance.onCallAction = (action, callId) => unawaited(handleCallAction(action, callId));
   Notifications.instance.onOpenProfiles = _openProfiles;
   CallKit.onIncoming = (callId, tag) => unawaited(_onCallKitIncoming(callId, tag));
@@ -66,6 +71,8 @@ Future<void> onPushSessionStarted() async {
     _activeTag = null;
   }
   unawaited(Push.instance.register((provider, token) => backend.setPushToken(provider: provider, token: token)));
+  // A phone without Google services: the connection stays open in the background instead.
+  unawaited(StayConnected.start(title: tr('mobile.keepAlive.title'), text: '', channelName: tr('mobile.keepAlive.channel')));
   await _applyStoredCallActions();
   final n = Notifications.instance;
   final launchCall = n.launchCallAction;
@@ -78,14 +85,14 @@ Future<void> onPushSessionStarted() async {
 }
 
 /// The open account is about to change (switch account, log out).
-void onPushSessionEnded() => _activeTag = null;
+void onPushSessionEnded() {
+  _activeTag = null;
+  Push.instance.sessionEnded();
+  unawaited(StayConnected.stop());
+}
 
 Future<void> _onData(Map<String, dynamic> data, {required bool background}) async {
   final type = data['type'];
-  if (type == 'call_action') {
-    await handleCallAction(data['action'] as String? ?? '', data['call_id'] as String? ?? '');
-    return;
-  }
   final tag = data['p'] as String?;
   if (!_sessionOpen) {
     // Start screen: nothing can be fetched before an account is opened with its password.
@@ -138,19 +145,16 @@ Future<void> _onCallKitIncoming(String callId, String? tag) async {
 }
 
 /// Declines decided while the app was not running (notification action), once the account
-/// is open; entries older than the ring time are dropped.
+/// is open; entries older than the ring time, or without our tag, are dropped.
 Future<void> _applyStoredCallActions() async {
   try {
     final f = File('$dataDir/$kCallActionsFile');
     if (!f.existsSync()) return;
     final m = jsonDecode(f.readAsStringSync());
     f.deleteSync();
-    if (m is! Map) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    m.forEach((id, v) {
-      if (id is String && v is Map && v['action'] == 'decline' && v['at'] is int && now - (v['at'] as int) < 120000) {
-        unawaited(handleCallAction('decline', id));
-      }
-    });
+    await CallActionTags.prepare();
+    for (final id in storedDeclines(m, now: DateTime.now().millisecondsSinceEpoch)) {
+      unawaited(handleCallAction('decline', id));
+    }
   } catch (_) {}
 }

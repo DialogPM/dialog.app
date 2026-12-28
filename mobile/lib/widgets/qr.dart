@@ -1,14 +1,17 @@
 // QR code display (white card, like the design's "Cod QR" modal) and the camera scanner with a
 // paste fallback.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app/globals.dart';
 import '../l10n/i18n.dart';
+import '../services/files.dart';
+import '../services/media.dart';
 import '../theme/app_theme.dart';
 import 'app_icon.dart';
 import 'ui.dart';
@@ -106,9 +109,14 @@ class _QrScannerState extends State<QrScanner> with SingleTickerProviderStateMix
   Future<void> _fromImage() async {
     final c = _controller;
     if (c == null) return;
-    final img = await ImagePicker().pickImage(source: ImageSource.gallery);
+    final img = await pickGalleryImage();
     if (img == null) return;
-    final res = await c.analyzeImage(img.path);
+    final BarcodeCapture? res;
+    try {
+      res = await c.analyzeImage(img.path);
+    } finally {
+      unawaited(deleteTempCopy(img.path));
+    }
     final v = res?.barcodes.map((b) => b.rawValue).whereType<String>().firstOrNull;
     if (v == null) {
       setState(() => _error = tr('qr.notFound'));

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use super::messages::{message_from_row, MessageRow, MESSAGE_COLUMNS};
 use super::Inner;
 use crate::api::{ApiClient, ApiErrorOrNet, DeviceDto, DeviceInfoDto, LoginResp};
 use crate::crypto::{self, b64, unb64, KdfParams};
@@ -26,6 +27,40 @@ const DEVICE_NAME_KEY: &str = "device_name";
 const MAX_DEVICE_ALERTS: usize = 20;
 /// A server asking for more work than this is refused (it would freeze the app).
 const MAX_POW_BITS: u32 = 28;
+
+/// Messages sent with a report, the longest text of one (characters) and the latest time the
+/// server takes.
+const REPORT_MESSAGES: i64 = 20;
+const REPORT_TEXT: usize = 2000;
+const REPORT_MAX_SENT_AT: i64 = 8_640_000_000_000_000;
+
+/// A message as POST /v1/report takes it.
+#[derive(Debug, Serialize, PartialEq)]
+struct ReportMessage {
+    from_reporter: bool,
+    sent_at: i64,
+    kind: &'static str,
+    text: String,
+}
+
+fn report_message(m: &MessageRow) -> ReportMessage {
+    let text: String = match &m.body {
+        Some(b) if m.view_once == 0 => b.chars().take(REPORT_TEXT).collect(),
+        _ => String::new(),
+    };
+    let kind = match m.kind.as_str() {
+        // The server refuses a text message without text (here: a view-once text).
+        "text" if text.trim().is_empty() => "other",
+        "text" => "text",
+        "image" => "image",
+        "video" => "video",
+        "voice" => "audio",
+        "file" => "file",
+        _ => "other",
+    };
+    // The sender's clock: an absurd time must not make the server refuse the report.
+    ReportMessage { from_reporter: m.outgoing, sent_at: m.sent_at.clamp(0, REPORT_MAX_SENT_AT), kind, text }
+}
 
 /// A device that joined the account after this one (shown until dismissed).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -294,14 +329,35 @@ impl Inner {
 
     // --- abuse ------------------------------------------------------------------------------
 
-    /// Reports an account for spam (stored on the server for review) and, with `block`,
-    /// blocks it.
-    pub async fn report_spam(&self, account_id: &str, block: bool) -> Result<Contact> {
+    /// Reports an account (stored on the server for review) and, with `block`, blocks it.
+    /// `include_messages`: also send the last messages of the conversation with it, which the
+    /// server's operator can then read; only when the user asked for it.
+    pub async fn report_spam(
+        &self,
+        account_id: &str,
+        block: bool,
+        reason: Option<&str>,
+        comment: Option<&str>,
+        include_messages: bool,
+    ) -> Result<Contact> {
         let s = self.session()?;
         if account_id == s.account.account_id {
             return Err(CoreError::invalid("cannot report your own account"));
         }
-        let _: Value = s.api.post("/v1/report", &json!({ "account_id": account_id })).await?;
+        let mut req = json!({ "account_id": account_id });
+        if let Some(r) = reason {
+            req["reason"] = r.into();
+        }
+        if let Some(c) = comment.map(str::trim).filter(|c| !c.is_empty()) {
+            req["comment"] = c.into();
+        }
+        if include_messages {
+            let messages = self.messages_for_report(account_id)?;
+            if !messages.is_empty() {
+                req["messages"] = serde_json::to_value(messages)?;
+            }
+        }
+        let _: Value = s.api.post("/v1/report", &req).await?;
         if block {
             // Blocking needs the contact row (it may not exist for a stranger's request).
             self.ensure_contact(account_id).await?;
@@ -309,6 +365,29 @@ impl Inner {
         } else {
             self.contact_model(account_id)
         }
+    }
+
+    /// The last messages of the direct conversation with `account_id`, oldest first, as a report
+    /// carries them: no deleted, expired or system rows, and nothing of a view-once message but
+    /// that there was one.
+    fn messages_for_report(&self, account_id: &str) -> Result<Vec<ReportMessage>> {
+        let Some(conv_id) = self.conversation_id_for_peer(account_id)? else {
+            return Ok(Vec::new());
+        };
+        let mut rows: Vec<MessageRow> = {
+            let db = self.db.borrow();
+            let mut st = db.conn.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+                 WHERE conversation_id = ?1 AND deleted = 0 AND kind <> 'system' AND (expires_at IS NULL OR expires_at > ?2)
+                 ORDER BY received_at DESC, rowid DESC LIMIT ?3"
+            ))?;
+            let rows = st
+                .query_map(rusqlite::params![conv_id, crate::util::now_ms(), REPORT_MESSAGES], message_from_row)?
+                .collect::<rusqlite::Result<_>>()?;
+            rows
+        };
+        rows.reverse();
+        Ok(rows.iter().map(report_message).collect())
     }
 
     /// Solves the server's registration proof-of-work, if it asks for one. Older servers
@@ -338,5 +417,75 @@ impl Inner {
             .await
             .map_err(|e| CoreError::internal(format!("proof-of-work task: {e}")))?;
         Ok(Some(json!({ "challenge": challenge_b64, "nonce": nonce })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Core, CoreConfig, EventSink};
+    use rusqlite::params;
+    use std::sync::Arc;
+
+    struct NoEvents;
+    impl EventSink for NoEvents {
+        fn emit(&self, _: &str, _: serde_json::Value) {}
+    }
+
+    const PEER: &str = "11111111-1111-4111-8111-111111111111";
+
+    /// (kind, body, outgoing, deleted, view_once), received in this order.
+    fn insert(i: &Inner, n: i64, kind: &str, body: Option<&str>, outgoing: bool, deleted: bool, view_once: i64) {
+        i.db.borrow()
+            .conn
+            .execute(
+                "INSERT INTO messages (id, conversation_id, sender_account_id, outgoing, kind, body, status, sent_at, received_at, deleted, view_once)
+                 VALUES (?1, 'c1', ?2, ?3, ?4, ?5, 'received', ?6, ?6, ?7, ?8)",
+                params![format!("00000000-0000-4000-8000-{n:012}"), PEER, outgoing, kind, body, n, deleted, view_once],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_report_takes_the_last_messages_of_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start(CoreConfig {
+            data_dir: dir.path().to_path_buf(),
+            db_key: [5u8; 32],
+            default_server_url: String::new(),
+            platform: "test".into(),
+            events: Arc::new(NoEvents),
+        })
+        .unwrap();
+        core.run(|i| async move {
+            assert!(i.messages_for_report(PEER)?.is_empty(), "no conversation");
+            {
+                let db = i.db.borrow();
+                db.conn.execute("INSERT INTO contacts (account_id, number, updated_at) VALUES (?1, '1234567812345678', 0)", [PEER]).unwrap();
+                db.conn
+                    .execute("INSERT INTO conversations (id, kind, peer_account_id, created_at, updated_at, accepted) VALUES ('c1', 'direct', ?1, 0, 0, 1)", [PEER])
+                    .unwrap();
+            }
+            for n in 1..=20 {
+                insert(&i, n, "text", Some("old"), false, false, 0);
+            }
+            insert(&i, 21, "text", Some(&"a".repeat(3000)), true, false, 0);
+            insert(&i, 22, "voice", None, false, false, 0);
+            insert(&i, 23, "image", Some("caption"), false, false, 0);
+            insert(&i, 24, "text", Some("secret"), false, false, 1);
+            insert(&i, 25, "text", Some("gone"), false, true, 0);
+            insert(&i, 26, "system", None, false, false, 0);
+
+            let m = i.messages_for_report(PEER)?;
+            assert_eq!(m.len(), 20);
+            assert_eq!(m[0].sent_at, 5, "oldest first, deleted and system rows skipped");
+            assert_eq!((m[16].from_reporter, m[16].kind, m[16].text.len()), (true, "text", REPORT_TEXT));
+            assert_eq!((m[17].kind, m[17].text.as_str()), ("audio", ""));
+            assert_eq!((m[18].kind, m[18].text.as_str()), ("image", "caption"));
+            assert_eq!((m[19].kind, m[19].text.as_str()), ("other", ""), "nothing of a view-once message");
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

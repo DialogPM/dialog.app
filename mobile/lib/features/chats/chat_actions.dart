@@ -5,20 +5,27 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/globals.dart';
+import '../../app/nav.dart' show openChat;
 import '../../core/backend.dart' show parseError;
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../services/files.dart';
 import '../../services/media.dart';
 import '../../state/actions.dart';
+import '../../state/notification_profiles.dart' show ringsWhileMuted;
+import '../../state/store.dart' show storeProvider;
+import '../../state/unread.dart';
 import '../../theme/app_theme.dart';
 import '../../util/chat_export.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
+import 'folders.dart' show showAddToFolder;
+import 'report_sheet.dart';
 import '../../util/format.dart' show kDisappearingOptions;
 
 const _hour = 3600000;
@@ -44,6 +51,94 @@ Future<void> toggleMute(BuildContext context, Conversation conv) async {
     await openMuteDialog(context, conv);
   }
 }
+
+/// A muted chat's exceptions (crates/chat-core/src/engine/chat_alerts.rs): @mentions of us,
+/// replies to our messages and calls can still notify. Synced to our other devices.
+Future<void> openMuteExceptions(BuildContext context, Conversation conv) => showAppDialog<void>(
+      context,
+      title: context.t('chat.exceptions.title'),
+      builder: (ctx) => Consumer(builder: (ctx, ref, _) {
+        final c = ref.watch(storeProvider.select((s) => s.conversations[conv.id])) ?? conv;
+        final calls = ringsWhileMuted(c);
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(ctx.t('chat.exceptions.hint'), style: ts(13.5, color: ctx.tk.muted, height: 1.45)),
+          const SizedBox(height: 12),
+          ListCard(children: [
+            ToggleRow(
+              icon: 'user',
+              label: ctx.t('chat.exceptions.mentions'),
+              on: c.notifyMentions,
+              onToggle: () => unawaited(patchConversation(c.id, ConversationSettingsPatch(notifyMentions: !c.notifyMentions))),
+            ),
+            ToggleRow(
+              icon: 'reply',
+              label: ctx.t('chat.exceptions.replies'),
+              on: c.notifyReplies,
+              onToggle: () => unawaited(patchConversation(c.id, ConversationSettingsPatch(notifyReplies: !c.notifyReplies))),
+            ),
+            ToggleRow(
+              icon: 'phone',
+              label: ctx.t('chat.exceptions.calls'),
+              on: calls,
+              onToggle: () => unawaited(patchConversation(c.id, ConversationSettingsPatch(ringCalls: !calls))),
+            ),
+          ]),
+          const SizedBox(height: 12),
+          DialogActions(children: [Btn(label: ctx.t('common.ok'), height: 42, expand: false, onPressed: () => Navigator.of(ctx).pop())]),
+        ]);
+      }),
+    );
+
+/// The chat opened with "Peek" (read without receipts until it is left), if any.
+String? _peekedChat;
+
+/// Peek (long press in the chat list): opens a chat without sending read receipts or marking it
+/// read on our other devices; leaving it ends that (a chat already read without receipts keeps
+/// the mode).
+Future<void> peekChat(Conversation conv) async {
+  if (!conv.readIncognito) {
+    final ok = await attempt(() async {
+      await backend.setReadIncognito(conv.id, true);
+      return true;
+    });
+    if (ok != true) return;
+    _peekedChat = conv.id;
+  }
+  // Already on screen (a wide layout): only the mode changes.
+  if (appData.activeId != conv.id) openChat(conv.id);
+}
+
+/// The conversation page closed: a peek ends there (the chat stays unread).
+void endPeek(String conversationId) {
+  if (_peekedChat != conversationId) return;
+  _peekedChat = null;
+  unawaited(backend.setReadIncognito(conversationId, false).catchError((_) {}));
+}
+
+/// Reading without receipts on or off; turned off in the open chat, the chat is read now.
+Future<void> setChatIncognito(String conversationId, bool on) async {
+  final ok = await attempt(() async {
+    await backend.setReadIncognito(conversationId, on);
+    return true;
+  });
+  if (ok != true) return;
+  if (_peekedChat == conversationId) _peekedChat = null;
+  if (!on && appData.activeId == conversationId) unawaited(backend.markRead(conversationId).catchError((_) {}));
+}
+
+SheetAction incognitoAction(BuildContext context, Conversation conv) => SheetAction(
+      label: context.t(conv.readIncognito ? 'chat.incognito.menuOff' : 'chat.incognito.turnOn'),
+      icon: 'eyeoff',
+      hidden: conv.noteToSelf,
+      onTap: () => unawaited(setChatIncognito(conv.id, !conv.readIncognito)),
+    );
+
+SheetAction exceptionsAction(BuildContext context, Conversation conv) => SheetAction(
+      label: context.t('chat.exceptions.title'),
+      icon: 'bell',
+      hidden: !conv.isMuted(),
+      onTap: () => unawaited(openMuteExceptions(context, conv)),
+    );
 
 Future<void> openDisappearingDialog(BuildContext context, Conversation conv) async {
   final v = await showOptions(
@@ -146,6 +241,23 @@ Future<bool> confirmDeleteChat(BuildContext context, Conversation conv) async {
   return done == true;
 }
 
+/// An ended group: the member leaves it and its chat goes from this device.
+Future<bool> confirmDeleteEndedGroup(BuildContext context, Conversation conv) async {
+  final ok = await showConfirm(
+    context,
+    title: context.t('chat.delete.title', args: {'name': conv.title}),
+    body: context.t('chat.delete.body'),
+    confirmLabel: context.t('chat.delete.confirm'),
+  );
+  if (!ok) return false;
+  final done = await attempt(() async {
+    await backend.deleteEndedGroup(conv.id);
+    return true;
+  });
+  if (done == true) store.removeConversation(conv.id);
+  return done == true;
+}
+
 Future<void> confirmClearChat(BuildContext context, Conversation conv) async {
   final group = conv.isGroup && !conv.left;
   var everyone = false;
@@ -201,17 +313,14 @@ Future<void> confirmBlock(BuildContext context, String accountId, String name, b
   if (ok) await setBlocked(accountId, true);
 }
 
-/// Reports the account to the server for review and blocks it.
+/// Asks why, then reports the account to the server for review and blocks it.
 Future<void> confirmReportSpam(BuildContext context, String accountId) async {
-  final ok = await showConfirm(
-    context,
-    title: context.t('security.reportTitle'),
-    body: context.t('security.reportBody'),
-    confirmLabel: context.t('security.reportSpam'),
-  );
-  if (!ok || !context.mounted) return;
+  final report = await showReportSheet(context);
+  if (report == null || !context.mounted) return;
   final reported = context.t('security.reported');
-  final c = await attempt(() => backend.reportSpam(accountId));
+  final c = await attempt(
+    () => backend.reportSpam(accountId, reason: report.reason, comment: report.comment, includeMessages: report.includeMessages),
+  );
   if (c != null) {
     store.upsertContact(c);
     notifyOk(reported);
@@ -361,14 +470,34 @@ Future<void> addToContacts(Conversation conv) async {
   notifyOk(tr('contactCard.added'));
 }
 
+/// Archives a chat (it is unpinned too) or takes it out of the archive.
+Future<void> toggleArchived(Conversation conv) =>
+    patchConversation(conv.id, ConversationSettingsPatch(archived: !conv.archived, pinned: conv.archived ? conv.pinned : false));
+
+/// "Mark as read" or "Mark as unread", whichever applies; null for a chat with unread messages
+/// being read without receipts, where neither would change anything.
+SheetAction? readToggle(BuildContext context, Conversation conv) {
+  if (conv.canMarkRead) {
+    return SheetAction(label: context.t('chat.markRead'), icon: 'check', onTap: () => unawaited(attempt(() => backend.markRead(conv.id))));
+  }
+  if (!conv.canMarkUnread) return null;
+  return SheetAction(label: context.t('mobile.markUnread'), icon: 'chat', onTap: () => unawaited(attempt(() => backend.markUnread(conv.id))));
+}
+
 List<SheetAction> listActions(BuildContext context, Conversation conv) {
   final muted = conv.isMuted();
   return [
+    SheetAction(
+      label: context.t('chat.incognito.peek'),
+      icon: 'eye',
+      hidden: conv.unreadCount == 0 || conv.noteToSelf || conv.readIncognito,
+      onTap: () => unawaited(peekChat(conv)),
+    ),
     addContactAction(context, conv),
     SheetAction(
       label: context.t(conv.archived ? 'chat.unarchive' : 'chat.archive'),
       icon: conv.archived ? 'unarchive' : 'archive',
-      onTap: () => patchConversation(conv.id, ConversationSettingsPatch(archived: !conv.archived, pinned: conv.archived ? conv.pinned : false)),
+      onTap: () => unawaited(toggleArchived(conv)),
     ),
     SheetAction(
       label: context.t(conv.pinned ? 'chat.unpin' : 'chat.pin'),
@@ -376,18 +505,15 @@ List<SheetAction> listActions(BuildContext context, Conversation conv) {
       hidden: conv.archived,
       onTap: () => patchConversation(conv.id, ConversationSettingsPatch(pinned: !conv.pinned)),
     ),
+    SheetAction(label: context.t('folders.addTo'), icon: 'folderplus', onTap: () => showAddToFolder(context, conv)),
     SheetAction(
       label: context.t(muted ? 'chat.unmute' : 'chat.muteAction'),
       icon: muted ? 'bell' : 'mute',
       onTap: () => toggleMute(context, conv),
     ),
+    exceptionsAction(context, conv),
     sessionsToggleAction(context, conv),
-    SheetAction(
-      label: context.t('chat.markRead'),
-      icon: 'check',
-      hidden: conv.unreadCount == 0,
-      onTap: () => attempt(() => backend.markRead(conv.id)),
-    ),
+    ?readToggle(context, conv),
     SheetAction(label: context.t('chat.export.action'), icon: 'share', onTap: () => exportChat(context, conv)),
     if (conv.isGroup && !conv.left)
       SheetAction(label: context.t('chat.clear.action'), icon: 'eraser', danger: true, onTap: () => confirmClearChat(context, conv))

@@ -43,3 +43,10 @@ path = "fuzz_targets/display_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "media_scrub"
+path = "fuzz_targets/media_scrub.rs"
+test = false
+doc = false
+bench = false

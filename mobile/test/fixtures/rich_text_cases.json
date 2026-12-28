@@ -693,5 +693,308 @@
    }
   ],
   "plain": "two: chatapp://join/AbCdEfGhIjKlMnOpQrStUv https://dialog.pm/join/#AbCdEfGhIjKlMnOpQrStUv"
+ },
+ {
+  "text": "a ||secret *b* _c_|| d",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "text",
+    "text": "a ",
+    "href": null,
+    "id": null
+   },
+   {
+    "k": "spoiler",
+    "c": [
+     {
+      "k": "text",
+      "text": "secret ",
+      "href": null,
+      "id": null
+     },
+     {
+      "k": "bold",
+      "c": [
+       {
+        "k": "text",
+        "text": "b",
+        "href": null,
+        "id": null
+       }
+      ]
+     },
+     {
+      "k": "text",
+      "text": " ",
+      "href": null,
+      "id": null
+     },
+     {
+      "k": "italic",
+      "c": [
+       {
+        "k": "text",
+        "text": "c",
+        "href": null,
+        "id": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "text": " d",
+    "href": null,
+    "id": null
+   }
+  ],
+  "plain": "a ••• d"
+ },
+ {
+  "text": "||https://example.org/a_b|| x",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "spoiler",
+    "c": [
+     {
+      "k": "link",
+      "text": "https://example.org/a_b",
+      "href": "https://example.org/a_b",
+      "id": null
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "text": " x",
+    "href": null,
+    "id": null
+   }
+  ],
+  "plain": "••• x"
+ },
+ {
+  "text": "`||code||` and ||x||",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "code",
+    "text": "||code||",
+    "href": null,
+    "id": null
+   },
+   {
+    "k": "text",
+    "text": " and ",
+    "href": null,
+    "id": null
+   },
+   {
+    "k": "spoiler",
+    "c": [
+     {
+      "k": "text",
+      "text": "x",
+      "href": null,
+      "id": null
+     }
+    ]
+   }
+  ],
+  "plain": "||code|| and •••"
+ },
+ {
+  "text": "a || b || c",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "text",
+    "text": "a || b || c",
+    "href": null,
+    "id": null
+   }
+  ],
+  "plain": "a || b || c"
+ },
+ {
+  "text": "||a\nb||",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "text",
+    "text": "||a\nb||",
+    "href": null,
+    "id": null
+   }
+  ],
+  "plain": "||a\nb||"
+ },
+ {
+  "text": "|||a|||",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "text",
+    "text": "|||a|||",
+    "href": null,
+    "id": null
+   }
+  ],
+  "plain": "|||a|||"
+ },
+ {
+  "text": "||a|| ||b|| ||",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "spoiler",
+    "c": [
+     {
+      "k": "text",
+      "text": "a",
+      "href": null,
+      "id": null
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "text": " ",
+    "href": null,
+    "id": null
+   },
+   {
+    "k": "spoiler",
+    "c": [
+     {
+      "k": "text",
+      "text": "b",
+      "href": null,
+      "id": null
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "text": " ||",
+    "href": null,
+    "id": null
+   }
+  ],
+  "plain": "••• ••• ||"
+ },
+ {
+  "text": "||*||",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "spoiler",
+    "c": [
+     {
+      "k": "text",
+      "text": "*",
+      "href": null,
+      "id": null
+     }
+    ]
+   }
+  ],
+  "plain": "•••"
+ },
+ {
+  "text": "||aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|| b",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "spoiler",
+    "c": [
+     {
+      "k": "text",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "href": null,
+      "id": null
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "text": " b",
+    "href": null,
+    "id": null
+   }
+  ],
+  "plain": "••• b"
+ },
+ {
+  "text": "*_~*_||x||_*~_*",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "bold",
+    "c": [
+     {
+      "k": "text",
+      "text": "_~",
+      "href": null,
+      "id": null
+     }
+    ]
+   },
+   {
+    "k": "italic",
+    "c": [
+     {
+      "k": "spoiler",
+      "c": [
+       {
+        "k": "text",
+        "text": "x",
+        "href": null,
+        "id": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "k": "bold",
+    "c": [
+     {
+      "k": "text",
+      "text": "~_",
+      "href": null,
+      "id": null
+     }
+    ]
+   }
+  ],
+  "plain": "_~•••~_"
+ },
+ {
+  "text": "||secret||\n---",
+  "mentions": [],
+  "segs": [
+   {
+    "k": "spoiler",
+    "c": [
+     {
+      "k": "text",
+      "text": "secret",
+      "href": null,
+      "id": null
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "text": "\n---",
+    "href": null,
+    "id": null
+   }
+  ],
+  "plain": "•••\n---"
  }
 ]

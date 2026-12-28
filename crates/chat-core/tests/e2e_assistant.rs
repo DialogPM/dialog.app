@@ -415,7 +415,7 @@ async fn fake_http(answer: Answer) -> String {
     url
 }
 
-/// The connector: `lookup` (read-only → allow), `book` (→ ask), `wipe` (destructive → block).
+/// The connector: `lookup` (read-only → ask, like `book`), `wipe` (destructive → block).
 /// Logs the tools/call requests.
 async fn fake_mcp() -> (String, Arc<Mutex<Vec<Value>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -522,8 +522,10 @@ async fn assistant_uses_connector_tools() {
     }
     assert_eq!(ok["state"], "ok", "{ok}");
     let perms: Vec<&str> = ok["tools"].as_array().unwrap().iter().map(|t| t["permission"].as_str().unwrap()).collect();
-    assert_eq!(perms, vec!["allow", "ask", "block"]);
+    assert_eq!(perms, vec!["ask", "ask", "block"], "a read-only mark allows nothing by itself");
     let connector = b.rpc("assistant_connector_save", json!({ "session_id": sid })).await;
+    // The owner allows the look-up.
+    b.rpc("assistant_connector_set_permission", json!({ "id": connector["id"], "tool": "lookup", "permission": "allow" })).await;
     let mut assistant = b.rpc("assistant_list", json!({})).await[0].clone();
     assistant["connector_ids"] = json!([connector["id"]]);
     b.rpc("assistant_save", assistant).await;

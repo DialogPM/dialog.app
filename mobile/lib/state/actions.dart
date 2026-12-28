@@ -9,13 +9,23 @@ import '../core/backend.dart';
 import '../core/models.dart';
 import '../l10n/i18n.dart';
 import '../widgets/toast.dart';
+import 'auto_answer.dart';
 import 'call_settings.dart';
+import 'chat_background.dart';
+import 'chat_folders.dart';
 import 'default_timer.dart';
 import 'hidden_close.dart';
 import 'media_retention.dart';
+import 'media_settings.dart';
 import 'dnd.dart';
+import 'notification_profiles.dart';
+import 'call_links.dart' show resetCallLinks;
+import 'calls.dart' show callState;
+import 'call_log.dart';
 import 'notices.dart';
 import 'store.dart';
+import 'unread.dart';
+import '../services/boot_clock.dart';
 import '../services/remote_wipe.dart';
 
 const _page = 40;
@@ -92,10 +102,16 @@ Future<void> loadSession() async {
   }).catchError((_) {}));
   unawaited(loadDnd());
   unawaited(loadCallSettings());
+  unawaited(loadAutoAnswer());
   unawaited(loadDefaultTimer());
+  unawaited(loadChatFolders());
+  unawaited(loadProfiles());
   unawaited(loadHiddenClose());
+  unawaited(loadChatBackgrounds());
   unawaited(loadNotices());
+  unawaited(loadCallLog());
   startMediaChecks();
+  startMediaSettings();
   onSessionStarted?.call();
 }
 
@@ -116,8 +132,13 @@ Future<void> logout() async {
 void signedOut(String? reason) {
   final defaultServer = appData.appState?.defaultServerUrl ?? kDefaultServer;
   store.resetSession();
+  resetChatBackgrounds();
+  resetAutoAnswer();
   applyDnd(0);
+  applyProfiles(const NotificationProfiles());
   resetNotices();
+  resetCallLog();
+  resetCallLinks();
   store.set((d) => d.copyWith(
         loggedOutReason: reason,
         locked: false,
@@ -137,12 +158,31 @@ void initAppLock(String? accountId, {required bool atStartup}) {
 
 void unlockApp() => store.set((d) => d.copyWith(locked: false));
 
-DateTime? _hiddenAt;
+Moment? _hiddenAt;
 
 /// Called by the lifecycle observer.
 void onAppHidden() {
-  _hiddenAt ??= DateTime.now();
+  _hiddenAt ??= Moment.now();
   hiddenCloseOnHidden();
+}
+
+void _lock({bool asked = false}) {
+  final h = hiddenClose.value;
+  // "When the app lock comes on": a hidden account closes instead of being locked. During
+  // a call it stays open (closing hangs up); then "Lock now" still locks it.
+  if (closesOnLock(h.hidden, h.policy) && !(asked && callState.value != null)) {
+    unawaited(closeHiddenNow());
+  } else {
+    store.set((d) => d.copyWith(locked: true));
+  }
+}
+
+/// Whether "Lock now" can be offered: the app lock is on for the open account.
+bool get canLockNow => isLockEnabled(appData.appState?.account?.accountId) && !appData.locked;
+
+/// "Lock now": the app lock, right away.
+void lockNow() {
+  if (canLockNow) _lock(asked: true);
 }
 
 void onAppVisible() {
@@ -151,16 +191,12 @@ void onAppVisible() {
   final id = appData.appState?.account?.accountId;
   // An open hidden account whose time in the background is up goes back to the start screen.
   final closing = hiddenCloseOnVisible();
+  // Wi-Fi or mobile data may have changed while away (auto-download rules).
+  if (id != null) unawaited(syncNetworkMetered());
   // Default (0): the app lock only asks at app start (cold start), never while the app runs.
   final relockMinutes = prefs.relockAfterMinutes;
-  if (!closing && at != null && relockMinutes > 0 && isLockEnabled(id) && DateTime.now().difference(at) > Duration(minutes: relockMinutes)) {
-    final h = hiddenClose.value;
-    // "When the app lock comes on": a hidden account closes instead of being locked.
-    if (closesOnLock(h.hidden, h.policy)) {
-      unawaited(closeHiddenNow());
-    } else {
-      store.set((d) => d.copyWith(locked: true));
-    }
+  if (!closing && at != null && relockMinutes > 0 && isLockEnabled(id) && at.until(Moment.now()) > Duration(minutes: relockMinutes)) {
+    _lock();
   }
   markActiveRead();
   unawaited(checkRemoteWipe());
@@ -177,14 +213,16 @@ void prepareConversation(String id) {
   final s = appData;
   final c = s.conversations[id];
   if (s.convMessages[id]?.loaded != true) unawaited(loadMessages(id));
-  if ((c?.unreadCount ?? 0) > 0) unawaited(backend.markRead(id).catchError((_) {}));
+  // Opening it also takes back "marked as unread".
+  if (c?.isUnread ?? false) unawaited(backend.markRead(id).catchError((_) {}));
   if (c != null && !c.isGroup && c.peerAccountId != null) {
     unawaited(backend.watchPresence([c.peerAccountId!]).catchError((_) {}));
   }
   if (c?.isGroup == true) unawaited(loadGroup(id));
 }
 
-/// Marks the conversation on screen as read (app back in the foreground).
+/// Marks the conversation on screen as read (app back in the foreground). A chat marked unread by
+/// hand meanwhile, on another device, keeps its mark: it was not opened again.
 void markActiveRead() {
   final s = appData;
   final id = s.activeId;
@@ -200,6 +238,44 @@ Future<Conversation?> openDirectConversation(String accountId) async {
   final f = appData.chatFilter;
   store.set((d) => d.copyWith(chatFilter: c.archived ? 'archived' : f == 'archived' ? 'all' : f));
   return c;
+}
+
+/// Opens (or creates) "Note to Self", our conversation with ourselves (linked devices only).
+Future<Conversation?> openNoteToSelfConversation() async {
+  final c = await attempt(() => backend.openNoteToSelf());
+  if (c == null) return null;
+  store.upsertConversation(c);
+  final f = appData.chatFilter;
+  store.set((d) => d.copyWith(chatFilter: c.archived ? 'archived' : f == 'archived' ? 'all' : f));
+  return c;
+}
+
+/// Schedules a message to be sent from this device at [sendAt] (features/conversation/scheduled.dart).
+/// Whether the reply being written in a conversation quotes a message of another one ("reply
+/// privately" to a group message). Such a message cannot be sent later: a scheduled message
+/// keeps only the id of the quoted one, which the core looks up in its own conversation.
+bool isPrivateReply(Message? replyTo, String conversationId) => replyTo != null && replyTo.conversationId != conversationId;
+
+Future<ScheduledMessage?> scheduleMessage({
+  required String conversationId,
+  required int sendAt,
+  String? text,
+  List<OutgoingAttachment>? attachments,
+  List<Mention>? mentions,
+  bool silent = false,
+}) async {
+  final reply = appData.composing[conversationId]?.replyTo?.id;
+  final s = await attempt(() => backend.scheduleMessage(
+        conversationId,
+        sendAt: sendAt,
+        text: text,
+        replyTo: reply,
+        attachments: attachments,
+        mentions: mentions,
+        silent: silent,
+      ));
+  if (s != null) store.setComposing(conversationId, replyTo: null);
+  return s;
 }
 
 Future<void> loadMessages(String conversationId) async {
@@ -279,7 +355,7 @@ Future<Conversation?> openSession(String conversationId, String sessionId) async
   final c = await attempt(() => backend.sessionOpen(conversationId, sessionId));
   if (c == null) return null;
   applyConversation(c);
-  if (c.unreadCount > 0 && appData.activeId == conversationId) unawaited(backend.markRead(conversationId).catchError((_) {}));
+  if (c.isUnread && appData.activeId == conversationId) unawaited(backend.markRead(conversationId).catchError((_) {}));
   return c;
 }
 
@@ -309,7 +385,7 @@ void _refreshCurrentSession(String conversationId, Session s) {
   unawaited(backend.getConversation(conversationId).then(applyConversation).catchError((_) {}));
 }
 
-Future<void> sendText(String conversationId, String text, {List<Mention> mentions = const []}) async {
+Future<void> sendText(String conversationId, String text, {List<Mention> mentions = const [], bool silent = false}) async {
   final comp = appData.composing[conversationId];
   final editing = comp?.editing;
   if (editing != null) {
@@ -320,7 +396,7 @@ Future<void> sendText(String conversationId, String text, {List<Mention> mention
   }
   final replyTo = comp?.replyTo?.id;
   store.setComposing(conversationId, replyTo: null);
-  final m = await attempt(() => backend.sendMessage(conversationId: conversationId, text: text, replyTo: replyTo, mentions: mentions));
+  final m = await attempt(() => backend.sendMessage(conversationId: conversationId, text: text, replyTo: replyTo, mentions: mentions, silent: silent));
   if (m != null) store.upsertMessage(m);
 }
 
@@ -333,6 +409,7 @@ Future<Message?> sendMessage({
   List<String>? contactIds,
   bool viewOnce = false,
   bool wantsHuman = false,
+  bool silent = false,
 }) async {
   final comp = appData.composing[conversationId];
   final reply = replyTo ?? comp?.replyTo?.id;
@@ -346,6 +423,7 @@ Future<Message?> sendMessage({
         contactIds: contactIds,
         viewOnce: viewOnce,
         wantsHuman: wantsHuman,
+        silent: silent,
       ));
   if (m != null) store.upsertMessage(m);
   return m;

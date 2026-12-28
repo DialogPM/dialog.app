@@ -226,7 +226,10 @@ async fn inactive_accounts_are_deleted_and_restored_from_the_recovery_phrase() {
     assert_eq!(restored.number, a.number, "the same account number");
     assert_eq!(restored.account_id, a.account_id, "the same account");
     ana2.wait_online().await;
-    assert_eq!(ana2.core.run(|i| async move { i.reveal_mnemonic(NEW_PASSWORD).await }).await.unwrap(), a_words);
+    // Restoring is recovering: the account gets new words, shown to be written down.
+    let new_words = ana2.core.run(|i| async move { Ok(i.app_state().pending_mnemonic) }).await.unwrap().unwrap();
+    assert_ne!(new_words, a_words);
+    assert_eq!(ana2.core.run(|i| async move { i.reveal_mnemonic(NEW_PASSWORD).await }).await.unwrap(), new_words);
     let details = ana2.core.run(|i| async move { i.account_details().await }).await.unwrap();
     assert_eq!(details.inactive_delete_days, Some(365));
     assert_eq!(details.username, None, "the username was deleted with the account");

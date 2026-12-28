@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/globals.dart';
 import '../../app/nav.dart';
+import '../../core/backend.dart' show parseError;
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart';
@@ -18,7 +19,9 @@ import '../../util/conference.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
+import '../../widgets/link_qr.dart';
 import '../../widgets/ui.dart';
+import '../calls/pre_join.dart' show openCallLinkPreJoin;
 
 /// An invite link inside some text.
 /// An invite link in any of its forms (chat-core engine/invites.rs): the web address admins
@@ -93,6 +96,13 @@ class _InviteLinkPageState extends ConsumerState<InviteLinkPage> {
             },
           ),
           const SizedBox(height: 8),
+          Btn(
+            label: context.t('mobile.qrShow'),
+            icon: 'qr',
+            kind: BtnKind.secondary,
+            onPressed: () => showLinkQr(context, title: appData.conversations[widget.conversationId]?.title ?? context.t('invite.title'), link: link),
+          ),
+          const SizedBox(height: 8),
           Text(context.t('invite.shareHint'), style: ts(13, color: t.muted, height: 1.4)),
           const SizedBox(height: 14),
           ListCard(children: [
@@ -119,9 +129,130 @@ class _InviteLinkPageState extends ConsumerState<InviteLinkPage> {
             ),
             ListRow(icon: 'x', title: context.t('invite.turnOff'), titleColor: t.danger, onTap: _busy ? null : () => _set(enabled: false)),
           ]),
+          // A conference is never public (the core refuses it).
+          if (group.conference == null) ...[
+            const SizedBox(height: 22),
+            _PublicGroupSection(group: group),
+          ],
         ],
       ]),
     );
+  }
+}
+
+/// A public group's name as typed ("@name" or "name"), lower case and without "@"; null when
+/// it is not a valid one (publicGroupName in app/src/lib/inviteLinks.ts).
+String? publicGroupName(String text) {
+  final m = RegExp(r'^@?([a-z][a-z0-9_.]{2,31})$').firstMatch(text.trim().toLowerCase());
+  final name = m?.group(1);
+  return name == null || name.contains('..') ? null : name;
+}
+
+/// Public group: the link under a name anyone can look up (chat-core engine/invites.rs).
+/// Optional, below the link's own settings: a group stays private unless an admin names it here.
+class _PublicGroupSection extends StatefulWidget {
+  const _PublicGroupSection({required this.group});
+  final GroupInfo group;
+
+  @override
+  State<_PublicGroupSection> createState() => _PublicGroupSectionState();
+}
+
+class _PublicGroupSectionState extends State<_PublicGroupSection> {
+  final _name = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _set(String? value) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      store.upsertGroup(await backend.setGroupPublic(widget.group.conversationId, value));
+      _name.clear();
+    } catch (e) {
+      final code = parseError(e).code;
+      _error = code == 'conflict'
+          ? tr('invite.publicTaken')
+          : code == 'invalid_input'
+              ? tr('invite.publicInvalid')
+              : errorText(e);
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tk;
+    final public = widget.group.publicName;
+    final title = Padding(padding: const EdgeInsets.only(left: 4, bottom: 8), child: Eyebrow(context.t('invite.publicTitle')));
+    if (public != null) {
+      final shown = widget.group.publicLink ?? '@$public';
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        title,
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: t.sunk, borderRadius: BorderRadius.circular(12)),
+          child: SelectableText(shown, key: const ValueKey('public-link'), style: ts(13, color: t.ink, mono: true)),
+        ),
+        const SizedBox(height: 10),
+        Btn(
+          label: context.t('common.copy'),
+          icon: 'copy',
+          kind: BtnKind.secondary,
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: shown));
+            notifyOk(tr('common.copied'));
+          },
+        ),
+        // The public link, when the server gives one (the bare name leads nowhere by itself).
+        if (widget.group.publicLink != null) ...[
+          const SizedBox(height: 8),
+          Btn(
+            label: context.t('mobile.qrShow'),
+            icon: 'qr',
+            kind: BtnKind.secondary,
+            onPressed: () => showLinkQr(context, title: '@$public', link: widget.group.publicLink!),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Text(context.t('invite.publicOnHint', args: {'name': '@$public'}), style: ts(13, color: t.muted, height: 1.4)),
+        if (_error != null) ...[
+          const SizedBox(height: 8),
+          Text(_error!, style: ts(13, color: t.danger)),
+        ],
+        const SizedBox(height: 10),
+        Btn(label: context.t('invite.publicOff'), kind: BtnKind.secondary, busy: _busy, onPressed: () => _set(null)),
+      ]);
+    }
+    final typed = _name.text.trim();
+    final clean = publicGroupName(typed);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      title,
+      Text(context.t('invite.publicHint'), style: ts(13, color: t.muted, height: 1.4)),
+      const SizedBox(height: 10),
+      AppField(
+        controller: _name,
+        label: context.t('invite.publicName'),
+        hint: '@',
+        mono: true,
+        maxLength: 33,
+        error: _error ?? (typed.replaceFirst('@', '').isNotEmpty && clean == null ? context.t('invite.publicInvalid') : null),
+        onChanged: (_) => setState(() => _error = null),
+        onSubmitted: (_) {
+          if (clean != null && !_busy) _set(clean);
+        },
+      ),
+      const SizedBox(height: 10),
+      Btn(label: context.t('invite.publicMake'), kind: BtnKind.secondary, busy: _busy, onPressed: clean == null ? null : () => _set(clean)),
+    ]);
   }
 }
 
@@ -382,6 +513,11 @@ class _JoinLinkPageState extends State<JoinLinkPage> {
     try {
       final p = await backend.previewGroupInvite(link);
       if (!mounted || _previewFor != link) return;
+      // A call link's link leads to its call: the pre-join screen (and lobby) instead.
+      if (p.callLink != null) {
+        openCallLinkPreJoin(link, p, replace: true);
+        return;
+      }
       setState(() {
         _preview = p;
         _requested = p.requested;

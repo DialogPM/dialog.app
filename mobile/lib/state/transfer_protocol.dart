@@ -183,3 +183,21 @@ String transferTimeLeft(int remaining, double rate) {
   final sec = (s % 60).toString().padLeft(2, '0');
   return h > 0 ? '$h:${m.toString().padLeft(2, '0')}:$sec' : '$m:$sec';
 }
+
+/// The `.part` a transfer made for its file number [index], as the native side names it.
+class TransferPart {
+  const TransferPart(this.index, this.name);
+  final int index;
+  final String name;
+
+  /// Its name, if it is the one of file number [i].
+  String? of(int i) => i == index ? name : null;
+
+  /// What the core keeps of it: `[index, name]`.
+  List<Object> toJson() => [index, name];
+
+  static TransferPart? parse(Object? kept) => switch (kept) {
+        [final int index, final String name] when index >= 0 && name.isNotEmpty => TransferPart(index, name),
+        _ => null,
+      };
+}

@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+import '../conversation/chat_backdrop.dart';
 import '../bots/bots_page.dart';
 import '../../services/user_links.dart';
 import 'package:flutter_contacts/flutter_contacts.dart' as fc;
@@ -18,12 +19,16 @@ import '../../app/nav.dart';
 import '../../core/backend.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
+import '../../services/accessibility_access.dart';
 import '../../services/battery.dart';
+import '../../services/delivery_check.dart';
+import '../../services/keep_alive.dart';
 import '../../services/files.dart';
 import '../../services/media.dart';
 import '../../services/notifications.dart';
 import '../../services/push.dart';
 import '../../state/actions.dart';
+import '../../state/call_identity.dart';
 import '../../state/call_settings.dart';
 import '../../state/default_timer.dart';
 import '../../state/dnd.dart';
@@ -33,8 +38,13 @@ import '../../state/prefs.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../lock/remember_password.dart';
+import 'accessibility_notice.dart';
+import 'auto_answer_page.dart';
+import 'delivery_page.dart';
 import 'disguise_card.dart';
 import 'guard_card.dart';
+import 'backups_card.dart';
+import 'media_settings_card.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
@@ -42,9 +52,15 @@ import '../../widgets/dialogs.dart';
 import '../../widgets/official_badge.dart';
 import '../../widgets/ui.dart';
 import '../chats/contact_picker.dart';
+import '../chats/folders.dart' show FoldersCard;
+import 'profiles.dart' show ProfilesCard;
 import '../chats/new_group_page.dart';
 import '../devices/link_device.dart';
 import 'aliases_page.dart';
+import 'proxy_page.dart';
+import 'storage_page.dart';
+import 'passkeys_page.dart';
+import 'two_step.dart';
 import 'username_link.dart';
 import 'voice_mask_card.dart';
 
@@ -55,6 +71,7 @@ class SettingsSectionPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (section == 'bots') return const BotsPage();
+    if (section == 'proxy') return const ProxyPage();
     final Widget body = switch (section) {
       'profile' => const _ProfileSection(),
       'account' => const _AccountSection(),
@@ -318,7 +335,7 @@ class _AccountSection extends ConsumerWidget {
           icon: 'user',
           title: context.t('mobile.username'),
           sub: username != null ? '@$username' : context.t('mobile.usernameNone'),
-          onTap: () => _editUsername(context, username),
+          onTap: () => editUsername(context, username),
         ),
         // The public link of the username (services/user_links.dart): a tap copies it, ready to
         // send to someone; the button shares it.
@@ -361,6 +378,10 @@ class _AccountSection extends ConsumerWidget {
           sub: context.t('mobile.alias.rowHint'),
           onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AliasesPage())),
         ),
+        // Two-step verification (two_step.dart): off unless turned on here.
+        const TwoStepRow(),
+        // Passkeys (passkeys_page.dart): none unless added here; no row where the phone has none.
+        const PasskeysRow(),
         ListRow(icon: 'key', title: context.t('settings.account.changePassword'), sub: context.t('settings.account.changePasswordHint'), onTap: () => _changePassword(context)),
         ListRow(icon: 'eye', title: context.t('settings.account.recovery'), sub: context.t('settings.account.recoveryHint'), onTap: () => _revealMnemonic(context)),
         ListRow(icon: 'qr', title: context.t('qr.myCode'), sub: context.t('settings.account.qrHint'), onTap: () => openQr()),
@@ -386,7 +407,8 @@ class _AccountSection extends ConsumerWidget {
   }
 }
 
-Future<void> _editUsername(BuildContext context, String? current) async {
+/// Setting, changing or removing the username (also from "Invite friends").
+Future<void> editUsername(BuildContext context, String? current) async {
   final c = TextEditingController(text: current ?? '');
   await showAppDialog<void>(context, title: context.t('mobile.username'), builder: (ctx) {
     String? error;
@@ -970,82 +992,99 @@ class _PrivacySection extends ConsumerWidget {
     final autoUnlockPlain = ref.watch(storeProvider.select((s) => s.appState?.autoUnlockPlain ?? false));
     final p = ref.watch(prefsProvider);
     if (privacy == null) return const Spinner();
-    Future<void> update({String? lastSeen, bool? readReceipts, bool? typing}) async {
-      final res = await attempt(() => backend.setPrivacy(lastSeen: lastSeen, readReceipts: readReceipts, typingIndicators: typing));
+    Future<void> update({String? lastSeen, bool? readReceipts, bool? typing, MessagesFrom? messagesFrom}) async {
+      final res = await attempt(
+          () => backend.setPrivacy(lastSeen: lastSeen, readReceipts: readReceipts, typingIndicators: typing, messagesFrom: messagesFrom));
       if (res != null) store.set((d) => d.copyWith(details: d.details?.copyWith(privacy: res)));
     }
 
     final lockOn = accountId != null && p.lockedAccounts.contains(accountId);
     return _Body(children: [
-      ListCard(children: [
-        ToggleRow(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-          label: context.t('settings.privacy.readReceipts'),
-          sub: context.t('settings.privacy.readReceiptsHint'),
-          on: privacy.readReceipts,
-          onToggle: () => update(readReceipts: !privacy.readReceipts),
-        ),
-        ToggleRow(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-          label: context.t('settings.privacy.typing'),
-          sub: context.t('settings.privacy.typingHint'),
-          on: privacy.typingIndicators,
-          onToggle: () => update(typing: !privacy.typingIndicators),
-        ),
-        ToggleRow(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-          label: context.t('settings.privacy.online'),
-          sub: context.t('settings.privacy.onlineHint'),
-          on: privacy.lastSeen == 'everyone',
-          onToggle: () => update(lastSeen: privacy.lastSeen == 'everyone' ? 'nobody' : 'everyone'),
-        ),
-        ToggleRow(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-          label: context.t('settings.privacy.preview'),
-          sub: context.t('settings.privacy.previewHint'),
-          on: p.notifPreview,
-          onToggle: () => prefsNotifier.update((x) => x.copyWith(notifPreview: !x.notifPreview)),
-        ),
-        ToggleRow(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-          label: context.t('settings.privacy.lock'),
-          sub: lockOn
-              ? '${context.t('settings.privacy.lockHint')} ${context.t('settings.privacy.relock.again.${_relockKey(p.relockAfterMinutes)}')}'
-              : context.t('settings.privacy.lockHint'),
-          on: lockOn,
-          onToggle: accountId == null ? null : () => lockOn ? prefsNotifier.setLock(accountId, false) : _enableLock(context, accountId),
-        ),
-        if (lockOn)
-          ListRow(
-            title: context.t('settings.privacy.relock.title'),
-            sub: context.t('settings.privacy.relock.${_relockKey(p.relockAfterMinutes)}'),
-            onTap: () => _chooseRelock(context, p.relockAfterMinutes),
-          ),
-        if (localProtected)
+      // Android: apps with accessibility access that can read the screen, when there are any
+      // (in one column with the first card: it takes no room, gap included, when there are none).
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (AccessibilityAccess.supported) const AccessibilityAppsCard(),
+        ListCard(children: [
           ToggleRow(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-            label: context.t('autoUnlock.remember'),
-            sub: context.t(!autoUnlock ? 'autoUnlock.hintOff' : (autoUnlockPlain ? 'autoUnlock.hintLegacy' : 'autoUnlock.hintOn')),
-            on: autoUnlock,
-            onToggle: () => autoUnlock ? disableAutoUnlock() : enableAutoUnlock(context),
+            label: context.t('settings.privacy.readReceipts'),
+            sub: context.t('settings.privacy.readReceiptsHint'),
+            on: privacy.readReceipts,
+            onToggle: () => update(readReceipts: !privacy.readReceipts),
           ),
-        ToggleRow(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-          label: context.t('mobile.screenSecurity'),
-          sub: context.t(Platform.isIOS ? 'mobile.screenSecurityHintIos' : 'mobile.screenSecurityHint'),
-          on: p.screenSecurity,
-          onToggle: () => prefsNotifier.update((x) => x.copyWith(screenSecurity: !x.screenSecurity)),
-        ),
-        if (Platform.isAndroid)
           ToggleRow(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-            label: context.t('mobile.incognitoKeyboard'),
-            sub: context.t('mobile.incognitoKeyboardHint'),
-            on: p.incognitoKeyboard,
-            onToggle: () => prefsNotifier.update((x) => x.copyWith(incognitoKeyboard: !x.incognitoKeyboard)),
+            label: context.t('settings.privacy.typing'),
+            sub: context.t('settings.privacy.typingHint'),
+            on: privacy.typingIndicators,
+            onToggle: () => update(typing: !privacy.typingIndicators),
           ),
-        const _TemporaryModeRow(),
+          ToggleRow(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            label: context.t('settings.privacy.online'),
+            sub: context.t('settings.privacy.onlineHint'),
+            on: privacy.lastSeen == 'everyone',
+            onToggle: () => update(lastSeen: privacy.lastSeen == 'everyone' ? 'nobody' : 'everyone'),
+          ),
+          ToggleRow(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            label: context.t('settings.privacy.preview'),
+            sub: context.t('settings.privacy.previewHint'),
+            on: p.notifPreview,
+            onToggle: () => prefsNotifier.update((x) => x.copyWith(notifPreview: !x.notifPreview)),
+          ),
+          ToggleRow(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            label: context.t('settings.privacy.lock'),
+            sub: lockOn
+                ? '${context.t('settings.privacy.lockHint')} ${context.t('settings.privacy.relock.again.${_relockKey(p.relockAfterMinutes)}')}'
+                : context.t('settings.privacy.lockHint'),
+            on: lockOn,
+            onToggle: accountId == null ? null : () => lockOn ? prefsNotifier.setLock(accountId, false) : _enableLock(context, accountId),
+          ),
+          if (lockOn)
+            ListRow(
+              title: context.t('settings.privacy.relock.title'),
+              sub: context.t('settings.privacy.relock.${_relockKey(p.relockAfterMinutes)}'),
+              onTap: () => _chooseRelock(context, p.relockAfterMinutes),
+            ),
+          if (lockOn) ListRow(title: context.t('mobile.lockNow'), onTap: lockNow),
+          // Off unless turned on here: the phone's biometrics are not the account password.
+          if (lockOn && isMobilePlatform)
+            ToggleRow(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+              label: context.t('mobile.biometricUnlock'),
+              sub: context.t('mobile.biometricUnlockHint'),
+              on: p.biometricAccounts.contains(accountId),
+              onToggle: () => prefsNotifier.setLockBiometrics(accountId, !p.biometricAccounts.contains(accountId)),
+            ),
+          if (localProtected)
+            ToggleRow(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+              label: context.t('autoUnlock.remember'),
+              sub: context.t(!autoUnlock ? 'autoUnlock.hintOff' : (autoUnlockPlain ? 'autoUnlock.hintLegacy' : 'autoUnlock.hintOn')),
+              on: autoUnlock,
+              onToggle: () => autoUnlock ? disableAutoUnlock() : enableAutoUnlock(context),
+            ),
+          ToggleRow(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            label: context.t('mobile.screenSecurity'),
+            sub: context.t(Platform.isIOS ? 'mobile.screenSecurityHintIos' : 'mobile.screenSecurityHint'),
+            on: p.screenSecurity,
+            onToggle: () => prefsNotifier.update((x) => x.copyWith(screenSecurity: !x.screenSecurity)),
+          ),
+          if (Platform.isAndroid)
+            ToggleRow(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+              label: context.t('mobile.incognitoKeyboard'),
+              sub: context.t('mobile.incognitoKeyboardHint'),
+              on: p.incognitoKeyboard,
+              onToggle: () => prefsNotifier.update((x) => x.copyWith(incognitoKeyboard: !x.incognitoKeyboard)),
+            ),
+          const _TemporaryModeRow(),
+        ]),
       ]),
+      _MessagesFromCard(value: privacy.messagesFrom, onChoose: (v) => update(messagesFrom: v)),
       const GuardCard(),
       if (Platform.isAndroid || Platform.isIOS) const DisguiseCard(),
       const _DefaultTimerCard(),
@@ -1166,12 +1205,42 @@ class _MediaRetentionCardState extends State<_MediaRetentionCard> {
   }
 }
 
-/// Calls: allowed at all, and only through the server's TURN relay (synced to our devices).
+/// "Messages from new people": message requests, or every new chat accepted at once (synced to
+/// our devices; engine/requests.rs). The hint under it says what the choice gives away.
+class _MessagesFromCard extends StatelessWidget {
+  final MessagesFrom value;
+  final ValueChanged<MessagesFrom> onChoose;
+  const _MessagesFromCard({required this.value, required this.onChoose});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tk;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(padding: const EdgeInsets.only(left: 4, bottom: 8), child: _SubLabel(context.t('settings.privacy.messagesFrom'))),
+      ListCard(children: [
+        for (final v in MessagesFrom.values)
+          Tap(
+            onTap: value != v ? () => onChoose(v) : null,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            child: Row(children: [
+              Expanded(child: Text(context.t('settings.privacy.messagesFrom_${v.name}'), style: ts(14.5, weight: 600, color: t.ink))),
+              RadioDot(on: value == v),
+            ]),
+          ),
+      ]),
+      Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 0), child: _Hint(context.t('settings.privacy.messagesFromHint_${value.name}'))),
+    ]);
+  }
+}
+
+/// Calls: allowed at all, only through the server's TURN relay, who may ring, and "use less
+/// data for calls" (synced to our devices).
 class _CallSettingsCard extends StatelessWidget {
   const _CallSettingsCard();
 
   @override
   Widget build(BuildContext context) {
+    final t = context.tk;
     return ValueListenableBuilder<CallSettings>(
       valueListenable: callSettings,
       builder: (context, c, _) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1184,15 +1253,16 @@ class _CallSettingsCard extends StatelessWidget {
             on: c.allowCalls,
             onToggle: () => unawaited(attempt(() => setCallSettings(allowCalls: !c.allowCalls))),
           ),
-          // Greyed while calls are off: it only matters for calls.
+          // Greyed while calls are off: it only matters for calls. The server may also decide for
+          // everyone: the switch then shows what applies, and cannot change it.
           Opacity(
-            opacity: c.allowCalls ? 1 : 0.5,
+            opacity: c.allowCalls && c.relayPolicy == RelayPolicy.user ? 1 : 0.5,
             child: ToggleRow(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
               label: context.t('settings.calls.relayOnly'),
-              sub: context.t('settings.calls.relayOnlyHint'),
-              on: c.relayOnly,
-              onToggle: c.allowCalls ? () => unawaited(attempt(() => setCallSettings(relayOnly: !c.relayOnly))) : null,
+              sub: context.t(c.relayPolicy == RelayPolicy.user ? 'settings.calls.relayOnlyHint' : 'settings.calls.relayPolicy_${c.relayPolicy.name}'),
+              on: c.callsRelayOnly,
+              onToggle: c.allowCalls && c.relayPolicy == RelayPolicy.user ? () => unawaited(attempt(() => setCallSettings(relayOnly: !c.relayOnly))) : null,
             ),
           ),
           Consumer(
@@ -1205,6 +1275,86 @@ class _CallSettingsCard extends StatelessWidget {
             ),
           ),
         ]),
+        if (isMobilePlatform) ...[const SizedBox(height: 16), const _CallSystemCard()],
+        const SizedBox(height: 16),
+        Padding(padding: const EdgeInsets.only(left: 4, bottom: 8), child: _SubLabel(context.t('settings.calls.from'))),
+        Opacity(
+          opacity: c.allowCalls ? 1 : 0.5,
+          child: ListCard(children: [
+            for (final v in CallsFrom.values)
+              Tap(
+                onTap: c.allowCalls && c.callsFrom != v ? () => unawaited(attempt(() => setCallSettings(callsFrom: v))) : null,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                child: Row(children: [
+                  Expanded(child: Text(context.t('settings.calls.from_${v.name}'), style: ts(14.5, weight: 600, color: t.ink))),
+                  RadioDot(on: c.callsFrom == v),
+                ]),
+              ),
+          ]),
+        ),
+        Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 0), child: _Hint(context.t('settings.calls.fromHint_${c.callsFrom.name}'))),
+        const SizedBox(height: 16),
+        Padding(padding: const EdgeInsets.only(left: 4, bottom: 8), child: _SubLabel(context.t('settings.calls.lowData'))),
+        Opacity(
+          opacity: c.allowCalls ? 1 : 0.5,
+          child: ListCard(children: [
+            for (final v in LowData.values)
+              Tap(
+                onTap: c.allowCalls && c.lowData != v ? () => unawaited(attempt(() => setCallSettings(lowData: v))) : null,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                child: Row(children: [
+                  Expanded(child: Text(context.t('settings.calls.lowData_${v.name}'), style: ts(14.5, weight: 600, color: t.ink))),
+                  RadioDot(on: c.lowData == v),
+                ]),
+              ),
+          ]),
+        ),
+        Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 0), child: _Hint(context.t('settings.calls.lowDataHint'))),
+        // Auto-answer: Android only for now (on iOS the camera cannot run while the app is not
+        // on screen). Kept plain and last on purpose: whoever needs it looks for it here.
+        if (Platform.isAndroid) ...[
+          const SizedBox(height: 16),
+          ListCard(children: [
+            ListRow(
+              title: context.t('autoAnswer.title'),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AutoAnswerPage())),
+            ),
+          ]),
+        ],
+      ]),
+    );
+  }
+}
+
+/// What the phone's own call screen and call history learn of our calls
+/// (state/call_identity.dart): on unless the user or the server's operator says otherwise; a
+/// tap records the user's choice. The history row only where the phone can list our calls.
+class _CallSystemCard extends ConsumerWidget {
+  const _CallSystemCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = ref.watch(prefsProvider);
+    final show = showCallerOn(p);
+    final history = systemHistoryOn(p);
+    return ValueListenableBuilder<bool>(
+      valueListenable: systemHistorySupported,
+      builder: (context, supported, _) => ListCard(children: [
+        ToggleRow(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          label: context.t('mobile.callShowCaller'),
+          sub: context.t('mobile.callShowCallerHint'),
+          on: show,
+          onToggle: () => prefsNotifier.update((x) => x.copyWith(callShowCaller: !show)),
+        ),
+        if (supported)
+          ToggleRow(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            label: context.t('mobile.callSystemHistory'),
+            sub: context.t(Platform.isIOS ? 'mobile.callSystemHistoryHintIos' : 'mobile.callSystemHistoryHint'),
+            on: history,
+            onToggle: () => prefsNotifier.update((x) => x.copyWith(callSystemHistory: !history)),
+          ),
       ]),
     );
   }
@@ -1348,6 +1498,7 @@ class _NotificationsSectionState extends ConsumerState<_NotificationsSection> {
             () => unawaited(dndOn ? attempt(() => setDnd(0)) : openDndDialog(context))),
         if (dndOn) ListRow(icon: 'moon', title: context.t('dnd.change'), onTap: () => unawaited(openDndDialog(context))),
       ]),
+      const ProfilesCard(),
       ListCard(children: [
         row(context.t('mobile.notifications'), context.t('mobile.notificationsHint'), p.notifications, () async {
           if (!p.notifications) {
@@ -1363,12 +1514,21 @@ class _NotificationsSectionState extends ConsumerState<_NotificationsSection> {
         row(context.t('settings.privacy.preview'), context.t('settings.privacy.previewHint'), p.notifPreview,
             () => prefsNotifier.update((x) => x.copyWith(notifPreview: !x.notifPreview))),
       ]),
+      if (DeliveryCheck.supported)
+        ListCard(children: [
+          ListRow(
+            icon: 'info',
+            title: context.t('mobile.delivery.title'),
+            sub: context.t('mobile.delivery.sub'),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const DeliveryPage())),
+          ),
+        ]),
       if (p.notifications && _enabled == false) NoticeBox(tone: 'warn', icon: 'alert', text: context.t('mobile.notificationsDenied')),
       ListCard(children: [
         ListRow(
           icon: 'bell',
           title: context.t('mobile.push'),
-          sub: context.t(Push.instance.available ? 'mobile.pushOn' : 'mobile.pushOff'),
+          sub: context.t(Push.instance.available ? 'mobile.pushOn' : (StayConnected.needed ? 'mobile.pushNoGoogle' : 'mobile.pushOff')),
           chevron: false,
         ),
         if (Platform.isAndroid)
@@ -1464,6 +1624,14 @@ class _DevicesSectionState extends ConsumerState<_DevicesSection> {
   }
 
   /// The server unlinks devices inactive for 30 days; warn a few days before.
+  /// What kind of device a session is on: the clue that tells an unknown session from our own.
+  static const _platformIcon = {'desktop': 'monitor', 'android': 'smartphone', 'ios': 'smartphone', 'web': 'globe', 'cli': 'terminal'};
+
+  static String _platformName(BuildContext context, String platform) {
+    final key = 'settings.devices.type.$platform';
+    return hasTranslation(key) ? context.t(key) : platform;
+  }
+
   static int _inactiveDays(DeviceInfo d) => (DateTime.now().millisecondsSinceEpoch - d.lastSeenAt) ~/ 86400000;
 
   Future<void> _saveName() async {
@@ -1496,7 +1664,7 @@ class _DevicesSectionState extends ConsumerState<_DevicesSection> {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(color: t.sunk, borderRadius: BorderRadius.circular(12)),
-                  child: Center(child: AppIcon('devices', size: 19, color: t.accentText)),
+                  child: Center(child: AppIcon(_platformIcon[d.platform] ?? 'devices', size: 19, color: t.accentText)),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -1529,11 +1697,14 @@ class _DevicesSectionState extends ConsumerState<_DevicesSection> {
                         if (d.current) ...[const SizedBox(width: 8), SoftBadge(context.t('settings.devices.thisDevice'))],
                       ]),
                     Text(
-                      d.current
-                          ? context.t('settings.devices.activeNow', args: {'date': formatDateTime(d.createdAt, lang)})
-                          : context.t('settings.devices.lastActive', args: {'date': formatDateTime(d.lastSeenAt, lang)}),
+                      '${_platformName(context, d.platform)} · ${d.current ? context.t('settings.devices.activeNow', args: {'date': formatDateTime(d.createdAt, lang)}) : context.t('settings.devices.linked', args: {'date': formatDateTime(d.createdAt, lang)})}',
                       style: ts(12.5, color: t.muted),
                     ),
+                    if (!d.current)
+                      Text(
+                        context.t('settings.devices.lastActive', args: {'date': formatDateTime(d.lastSeenAt, lang)}),
+                        style: ts(12.5, color: t.muted),
+                      ),
                     if (!d.current && _inactiveDays(d) >= 25)
                       Text(
                         context.t('settings.devices.inactiveWarning', args: {'days': '${_inactiveDays(d)}'}),
@@ -1650,6 +1821,16 @@ class _ChatsSectionState extends ConsumerState<_ChatsSection> {
     final backup = ref.watch(storeProvider.select((s) => s.details?.backupEnabled ?? false));
     final r = _result;
     return _Body(children: [
+      const FoldersCard(),
+      ListCard(children: [
+        ToggleRow(
+          icon: 'archive',
+          label: context.t('mobile.swipe.title'),
+          sub: context.t('mobile.swipe.hint'),
+          on: ref.watch(prefsProvider.select((p) => p.chatSwipe)),
+          onToggle: () => prefsNotifier.update((x) => x.copyWith(chatSwipe: !x.chatSwipe)),
+        ),
+      ]),
       _SubLabel(context.t('settings.chats.backup')),
       ListCard(children: [
         ToggleRow(
@@ -1658,6 +1839,15 @@ class _ChatsSectionState extends ConsumerState<_ChatsSection> {
           sub: context.t('settings.chats.backupHint'),
           on: backup,
           onToggle: () => _toggleBackup(!backup),
+        ),
+      ]),
+      const BackupsCard(),
+      const MediaSettingsCard(),
+      ListCard(children: [
+        ListRow(
+          icon: 'server',
+          title: context.t('mobile.storage.title'),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const StoragePage())),
         ),
       ]),
       _SubLabel(context.t('settings.chats.import')),
@@ -1979,6 +2169,11 @@ class AppearanceSection extends ConsumerWidget {
           dirCard(Direction.b, context.t('settings.appearance.dirB'), context.t('settings.appearance.dirBHint')),
         ]),
       ),
+      // Kept in the account's data: not during the first-run setup.
+      if (!embedded)
+        ListCard(children: [
+          ListRow(title: context.t('mobile.chatBg.title'), sub: context.t('mobile.chatBg.hint'), onTap: () => unawaited(openChatBackground(context))),
+        ]),
       Row(children: [
         Expanded(child: _SubLabel(context.t('mobile.fontSize'))),
         Text('${(p.textScale * 100).round()}%', style: ts(13, weight: 600, color: t.muted, mono: true)),

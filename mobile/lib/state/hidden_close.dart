@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../app/globals.dart';
+import '../services/boot_clock.dart';
 import 'calls.dart' show callState;
 import 'profiles.dart' show switchAccount;
 
@@ -60,7 +61,7 @@ Future<void> setHiddenClosePolicy(String policy) async {
   hiddenClose.value = HiddenCloseState(hidden: s.hidden, policy: hc.policy, options: hc.options);
 }
 
-DateTime? _hiddenAt;
+Moment? _hiddenAt;
 Timer? _timer;
 bool _closing = false;
 
@@ -80,7 +81,7 @@ Future<void> closeHiddenNow() async {
 
 /// The app went to the background.
 void hiddenCloseOnHidden() {
-  _hiddenAt ??= DateTime.now();
+  _hiddenAt ??= Moment.now();
   final s = hiddenClose.value;
   final secs = backgroundSeconds(s.policy);
   if (!s.hidden || secs == null) return;
@@ -102,7 +103,7 @@ bool hiddenCloseOnVisible() {
   final at = _hiddenAt;
   _hiddenAt = null;
   final s = hiddenClose.value;
-  if (at != null && closesAfter(s.hidden, s.policy, DateTime.now().difference(at)) && callState.value == null) {
+  if (at != null && closesAfter(s.hidden, s.policy, at.until(Moment.now())) && callState.value == null) {
     unawaited(closeHiddenNow());
     return true;
   }

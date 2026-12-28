@@ -12,6 +12,8 @@ import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
 import '../../widgets/ui.dart';
+import '../../services/user_links.dart';
+import '../settings/invite_friends.dart';
 import 'chat_list.dart';
 import 'contact_picker.dart';
 
@@ -70,6 +72,7 @@ class _NewChatPageState extends ConsumerState<NewChatPage> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           child: SearchBox(controller: _query, hint: context.t('newChat.search'), onChanged: (_) => setState(() {})),
         ),
+        if (q.isEmpty || matchesNoteToSelf(q, context.t('noteToSelf.title'))) const NoteToSelfRow(),
         if (q.isEmpty) ...[
           PickRow(leading: const RowIcon('users'), title: context.t('newGroup.title'), onTap: openNewGroup),
           PickRow(
@@ -124,6 +127,13 @@ class _NewChatPageState extends ConsumerState<NewChatPage> {
             sub: context.t('newChat.byPhoneHint'),
             onTap: () => openSettingsSection('chats'),
           ),
+          if (userLinksAvailable)
+            PickRow(
+              leading: const RowIcon('share', soft: true),
+              title: context.t('mobile.inviteFriends.title'),
+              sub: context.t('mobile.inviteFriends.rowHint'),
+              onTap: () => showInviteFriends(context),
+            ),
         ],
         SectionLabel(context.t('newChat.contacts')),
         if (contacts.isEmpty)

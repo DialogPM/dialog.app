@@ -2,12 +2,15 @@
 // connection (whose ping every 25 s keeps the phone's radio awake) and pushes bring new messages
 // and calls (chat-core engine/net.rs set_background). During a call the connection stays open,
 // in the background too: the call's signaling goes through it. Builds without push keep the
-// connection open as well (nothing else would bring new messages).
+// connection open as well (nothing else would bring new messages), and so does a phone with
+// auto-answer on (state/auto_answer.dart): the offer must arrive with the screen off and be
+// answered at once, without waiting for a push.
 
 import 'dart:async';
 
 import '../app/globals.dart';
 import '../services/push.dart';
+import 'auto_answer.dart' show autoAnswerOnline;
 import 'calls.dart';
 import 'group_calls.dart';
 
@@ -18,6 +21,7 @@ bool? _sent;
 void initBackgroundNetworking() {
   callState.addListener(_apply);
   groupCallState.addListener(_apply);
+  autoAnswerOnline.addListener(_apply);
 }
 
 /// The app was hidden (true) or shown again (false).
@@ -35,7 +39,7 @@ void _apply() {
   final inCall = callState.value != null || groupCallState.value != null;
   // Without push (no Firebase configuration in this build, or Google services missing) nothing
   // would wake the app for new messages: the connection then stays open in the background.
-  final background = _hidden && !inCall && Push.instance.available;
+  final background = _hidden && !inCall && Push.instance.available && !autoAnswerOnline.value;
   if (background == _sent) return;
   _sent = background;
   try {

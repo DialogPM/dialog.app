@@ -14,6 +14,7 @@ import '../../util/format.dart';
 import '../../widgets/ui.dart';
 import 'attachments.dart';
 import 'image_editor.dart';
+import 'message_bubble.dart' show RichMessageText;
 
 void openLightbox(BuildContext context, Message message, int index) {
   Navigator.of(context).push(PageRouteBuilder<void>(
@@ -110,7 +111,15 @@ class _LightboxState extends ConsumerState<Lightbox> {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-              child: Text(message.text!, textAlign: TextAlign.center, style: ts(14.5, color: Colors.white, height: 1.4)),
+              // As in the bubble: a ||spoiler|| stays hidden until tapped.
+              child: RichMessageText(
+                text: message.text!,
+                mentions: message.mentions,
+                textAlign: TextAlign.center,
+                link: Colors.white,
+                codeBg: Colors.white24,
+                style: ts(14.5, color: Colors.white, height: 1.4),
+              ),
             ),
           if (images.length > 1)
             Padding(

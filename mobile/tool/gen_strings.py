@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 LOCALES = os.path.join(ROOT, "..", "app", "src", "locales")
 # The same list and order as kLanguages (lib/l10n/i18n.dart) and LANGUAGES (app/src/i18n.ts).
-LANGS = ["en", "ro", "it", "de", "es", "fr", "pt", "nl", "pl", "tr", "ru", "uk", "ar", "fa", "hi", "id", "vi", "zh", "ja", "ko", "bn", "bg", "fi"]
+LANGS = ["en", "ro", "it", "de", "es", "fr", "pt", "nl", "pl", "tr", "ru", "uk", "ar", "fa", "hi", "id", "vi", "zh", "zh-Hant", "ja", "ko", "bn", "bg", "fi", "ur", "ms", "cs", "hr", "sq", "uz", "el", "hu", "lv", "am", "th", "he", "sw", "fil", "ta", "sv", "da", "nb", "sk", "sr-Latn", "kk", "te"]
 
 
 def flatten(d, prefix=""):

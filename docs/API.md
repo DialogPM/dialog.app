@@ -38,7 +38,11 @@ Conventions
   "registration_enabled": true,
   "phone_verification_enabled": true,
   "max_attachment_bytes": 104857600,
+  "attachment_resumable": true,
   "max_devices": 6,
+  "calls_relay_strangers": false,
+  "calls_relay_policy": "user",
+  "defaults": {"call_show_caller": true, "call_system_history": true},
   "kt_public_key": "base64 (32-byte Ed25519 key)",
   "client_versions": {
     "desktop": {"latest": "0.1.2", "min": "0.1.0"},
@@ -48,12 +52,54 @@ Conventions
 }
 ```
 
+`attachment_resumable` (server-rs): attachments can be uploaded in pieces (§10, "Uploads in
+pieces"). Absent on an older server: the app sends them whole.
+
 `client_versions` (server-rs) is what the operator announces in the admin settings, per platform
 (`desktop`, `android`, `ios`), as plain `major.minor.patch` versions; the object, a platform or
 a key is absent when nothing is set. An app older than `latest` offers the update at start (the
 user may postpone it), one older than `min` requires it. The server only announces numbers: the
 apps open their own built-in store or download link and ignore anything that is not a plain
 version.
+
+`calls_relay_strangers` (server-rs) is an admin setting, off by default: when `true`, the apps
+send every call with someone who is not in the user's contacts through the TURN relay only
+(`iceTransportPolicy: "relay"`, and no other candidate leaves the device), so that a stranger
+does not learn the user's IP address; it costs the relay's bandwidth. When `false` or absent
+(an older server) such calls connect like any other. The user's own "relay only" setting is
+separate (`calls_relay_policy` below says whether it counts). Apps read the value each time they
+connect.
+
+`calls_relay_policy` (server-rs) is an admin setting that says who decides whether calls (one-to-one
+and group calls) go through the TURN relay only:
+
+- `user` (default): each user's own "relay only" setting is respected.
+- `direct`: that setting is ignored for calls. Every call tries the direct path, and the relay
+  carries it only when no direct path can be established (`GET /v1/calls/ice` still hands out the
+  TURN servers). People who call each other may then learn each other's IP address, whatever they
+  chose; the apps say so in the call settings. `calls_relay_strangers` still applies.
+- `relay`: every call goes through the relay only, whatever the user chose.
+
+An absent key (an older server) or an unknown value means `user`. Apps read the value each time
+they connect. The user's stored setting is not changed: it counts again when the policy goes back
+to `user`, and direct file transfers (section 16) always follow it. Apps from before this setting
+ignore the key and keep respecting the user's choice.
+
+`defaults` (server-rs) holds the defaults of per-device settings of the apps, chosen by the
+operator in the admin settings; an app follows a default until its user changes that setting on
+the device, and reads them each time it connects. Always present, with every key:
+
+- `call_show_caller`: the phone's call screen and call notifications show who is calling (when
+  `false`, only the app's name). Default `true`.
+- `call_system_history`: calls appear in the phone's own call history, from where they can be
+  called back. Default `true`.
+
+An app talking to an older server without `defaults` treats every key as `true`.
+
+`sfu_enabled` (server-rs; not shown above, absent means `false`): large group calls go through
+the media server (§ calls, docs/SFU.md). `true` only when a media server is configured
+(`CHATAPP_SFU_URL`) and the admin setting `calls_large_enabled` is on; that setting is off by
+default, so group calls stay peer to peer until the operator turns it on.
 
 `kt_public_key` (server-rs) signs the key transparency tree heads (§19); clients pin it on first
 contact and refuse a change.
@@ -157,7 +203,21 @@ Response `200`:
 ```
 
 `401 unauthorized` on wrong number/password (same response for both).
-`409 too_many_devices` when the device limit is reached.
+
+**At the device limit** a login makes room instead of being refused, because whoever signs in
+with the password may have no device left to unlink another from (a device whose app was
+uninstalled stays in the list). Once the password, and the two-step verification code if the
+account has one, are verified, the server unlinks **one** device: the one idle the longest,
+provided that it has no open connection and was not used for
+`login_replaces_idle_device_hours` (default 24; a server setting, docs/ADMIN-API.md). Idle is
+counted from the later of `last_seen_at` and `created_at`. It is an unlink like any other
+(`DELETE /v1/devices/{device_id}`): the device's keys and queue are deleted, it learns that it
+was removed (revocation status) and the other devices get `devices_changed`. An account over
+its limit (the operator lowered it) has one device replaced too, so a login never raises the
+number. The same applies when an approved login is collected (`POST /v1/auth/login/poll`).
+Linking from a signed-in device (`POST /v1/auth/link`) never replaces a device.
+`409 too_many_devices` when no device qualifies, or the setting is 0.
+
 After a successful login the server pushes `{"kind":"devices_changed"}` to the account's
 other connected devices.
 
@@ -182,13 +242,43 @@ numbers a random challenge is returned and nothing is stored).
   "kdf": { ... },
   "auth_key": "<base64>",
   "wrapped_account_key": "<base64>",
-  "device": { ... }
+  "device": { ... },
+  "new_recovery_public_key": "<base64 32 bytes ed25519>",
+  "recovery_box": "<base64, at most 256 bytes>"
 }
 ```
 
 The signature is verified with the stored `recovery_public_key`. On success the server
 **replaces** the password material, **removes all existing devices** (their tokens, keys and
-queued messages) and creates a new device. Response is identical to login.
+queued messages) **and every passkey**, and creates a new device. Response is identical to login.
+
+**A recovery replaces the recovery phrase** (since the audit of 17 December 2026): whoever
+held the old phrase, the account secret or a passkey must not be able to recover the account
+again. The account secret itself stays (it is the root of the identity key), so the client
+makes new words `E'` (with the same seed passphrase, if any: `K' = phrase_secret(E')`, as at
+registration) and sends their recovery key in `new_recovery_public_key` and, in
+`recovery_box`, the account secret sealed under them:
+
+```
+key          = HKDF-SHA256(K', salt "ChatApp key derivation v1", info "chatapp/recovery-box")
+recovery_box = nonce(12) || AES-256-GCM(key, account_secret, AAD "chatapp-recovery-box-v1")
+```
+
+Both fields come together or not at all. The server stores them in place of the old
+recovery key. From then on the words no longer derive the account secret, they open the box:
+
+`POST /v1/auth/recover/box` (no auth, recover rate limit) `{number, challenge, signature}`
+(a challenge from `/v1/auth/recover/challenge`, signed as for the recovery, **not consumed**)
+→ `{ "recovery_box": "<base64>" | null }`; 401 `recovery failed` for a wrong signature, an
+unknown challenge or number. `null`: the phrase was never replaced and derives the secret.
+Clients ask for it before `POST /v1/auth/recover`, open it with `K` and recover with the
+secret inside. `GET /v1/account` also returns `recovery_box` (so a device can tell whether the
+words need the seed passphrase: the box opens with the words alone exactly when they do not).
+
+Compatibility: a recovery without the two fields (apps from before) keeps the phrase as it was
+(the passkeys are still removed). For an account whose phrase was already replaced it is
+refused with 409 `update_required`: such an app would take what the words derive for the
+account secret.
 
 The same two requests **restore an account that was deleted for inactivity** (see "Inactive
 account deletion" below): the signature is then checked against the recovery public key kept
@@ -200,10 +290,12 @@ restored: for its number the requests fail like for an unknown one.
 ### Recovery with a passkey (optional, server-rs only)
 
 A user may add passkeys to their account as a second way to recover it, next to the 24 words
-(which stay valid). A passkey (WebAuthn, relying party `CHATAPP_PASSKEY_RP_ID`, default
+(which stay valid until a recovery replaces them). A passkey (WebAuthn, relying party `CHATAPP_PASSKEY_RP_ID`, default
 `dialog.pm`: the domain the apps are associated with, not the server's address) derives a
 secret of its own through the PRF extension, asked with the salt
-`SHA-256("chatapp/passkey-prf/v1")`. The client wraps the account secret under it:
+`SHA-256("chatapp/passkey-prf/v1")`. The client wraps what the recovery phrase gives under it (the account secret, or for an
+account whose phrase was replaced, the entropy of the current words: recovering with the
+passkey is then recovering with the phrase):
 
 ```
 key         = HKDF-SHA256(prf_output, salt "ChatApp key derivation v1", info "chatapp/passkey-wrap")
@@ -221,6 +313,7 @@ clients (a passkey would open them without the passphrase).
 | DELETE | `/v1/account/passkeys/{id}` | device | `id` = credential id, base64url without padding → 204 |
 | POST | `/v1/auth/passkey/challenge` | none | → `{challenge, rp_id}` (32 bytes, valid 5 minutes) |
 | POST | `/v1/auth/passkey` | none | `{challenge, credential_id, authenticator_data, client_data_json, signature}` → `{number, wrapped_key}` |
+| POST | `/v1/auth/passkey/device` | none | see "Adding a device with a passkey" below |
 
 * Adding asks for the password again (`auth_key`, as `DELETE /v1/account`): a passkey can take
   the account over, so a session token alone must not add one. `platform` is `ios`, `android`
@@ -233,8 +326,43 @@ clients (a passkey would open them without the passphrase).
   changes nothing: with the account secret the client then recovers through
   `POST /v1/auth/recover` exactly as with the 24 words (new password, every other device
   removed, two-step verification off). Both paths share the recovery rate limit.
-* Passkeys survive a recovery and a password change. They are deleted with the account,
+* Passkeys survive a password change but not a recovery (with the words or with a passkey):
+  each holds a copy of the secret its holder can open. They are deleted with the account,
   including an account deleted for inactivity: that one is restored only with the 24 words.
+
+**Adding a device with a passkey.** The same passkey can add a device and leave everything else
+as it is: the other devices, the password, the 24 words and the passkeys. The client asks for a
+challenge, shows the system's passkey dialog and opens the copy of the account key with
+`POST /v1/auth/passkey`, as above. It then proves that it holds the recovery key: it takes a
+challenge from `POST /v1/auth/recover/challenge` (`{number}`), gets the recovery box from
+`POST /v1/auth/recover/box` when the phrase was replaced, and sends both proofs together:
+
+```
+POST /v1/auth/passkey/device
+{
+  "challenge", "credential_id", "authenticator_data", "client_data_json", "signature",
+  "recover_challenge": "<base64>",
+  "recover_signature": "<base64, Ed25519 of the recovery key>",
+  "device": { ... as in /v1/auth/login ... }
+}
+→ { "account_id", "number", "device_id", "token", "wrapped_account_key", "identity_key", "kdf" }
+
+recover_signature = Ed25519(recovery key, "chatapp-passkey-device-v1:" || recover_challenge || challenge)
+```
+
+* The answer is that of `/v1/auth/link`. The account key stays wrapped with the password, so the
+  app still asks for the password, to lock the data on the new device.
+* The passkey's signature alone is not enough: the recovery signature shows that the client
+  really opened the copy. Its context is its own, so a signature made for a recovery does not
+  add a device, nor the other way round.
+* 401 `passkey not accepted` for every failed check, whatever the reason. Both challenges work
+  once: an answer of the passkey sent a second time gets the same 401. The recovery rate limit
+  applies.
+* Login approval and two-step verification are not asked for, as in a recovery: a passkey is
+  already confirmed with the phone's biometrics or code. The other devices get
+  `devices_changed` and show the new device.
+* At the device limit an idle device gives way as at a login, otherwise 409 `too_many_devices`.
+  403 for a banned account. A server without this endpoint answers 404.
 
 ### Account
 
@@ -252,6 +380,7 @@ clients (a passkey would open them without the passphrase).
   "privacy": { "last_seen": "everyone" | "nobody" },
   "username": "name" | null,
   "totp_enabled": false,
+  "fresh_auth": false,
   "kdf": { "alg": "argon2id", "salt": "...", "m": 65536, "t": 3, "p": 1 },
   "wrapped_account_key": "..."
 }
@@ -263,8 +392,32 @@ made on another device; the wrapped key is useless without the password.
 `PUT /v1/account/password` (auth)
 
 ```json
-{ "auth_key": "<current>", "kdf": { ... }, "new_auth_key": "...", "wrapped_account_key": "..." }
+{ "auth_key": "<current>", "kdf": { ... }, "new_auth_key": "...", "wrapped_account_key": "...", "totp_code": "123456" }
 ```
+
+`totp_code` is optional: when it is sent and two-step verification is on, it must be right (`401
+invalid_totp`). The other devices stay linked: a token belongs to a device, and revoking it
+unlinks the device, which then wipes itself. Unlink the ones that are not yours.
+
+**Asking for the password again.** The token of a device is enough for the changes below, unless
+the account asks for more. `PUT /v1/account/fresh-auth` (auth) — `{ "enabled": true, "auth_key":
+"<current>", "totp_code": "123456" }` turns that on or off; it always needs the password's auth key
+(403 when wrong) and, with two-step verification on, a code (`401 totp_required` /
+`invalid_totp`). `fresh_auth` of `GET /v1/account` tells the state; a server without the field does
+not have the setting. These requests take an optional `auth_key` in their JSON body (the body may
+be empty without it):
+
+- `PUT /v1/account/login-approval`, when it turns the approval off;
+- `POST /v1/account/totp/enable`;
+- `DELETE /v1/devices/{device_id}`, for another device than the caller's;
+- `DELETE /v1/account/passkeys/{id}`.
+
+A wrong `auth_key` is always a 403. A missing one is `403 fresh_auth_required` when the account has
+`fresh_auth` on, and so is a password change without `totp_code` while two-step verification is on.
+Otherwise it is accepted, because apps released before December 2026 send none. Planned: the apps
+send the proof; then new accounts start with `fresh_auth` on and the apps offer it to the others;
+once the versions that cannot send it are gone, the server requires it from everyone, and leaves
+`wrapped_account_key`, `kdf` and `recovery_box` out of `GET /v1/account` for a request without it.
 
 `PUT /v1/account/privacy` (auth) — `{ "last_seen": "everyone" | "nobody" }`
 
@@ -350,8 +503,8 @@ SHA-256:
 
 `PUT /v1/devices/current/revocation` (auth) — `{ "hash": "<base64 SHA-256 of the secret>" }` → 204
 
-When devices are removed (`DELETE /v1/devices/{id}`, all old devices on account recovery, all
-devices on account deletion) their hashes are kept in `device_revocations` (about 400 days).
+When devices are removed (`DELETE /v1/devices/{id}`, the idle device a login replaces, all old
+devices on account recovery, all devices on account deletion) their hashes are kept in `device_revocations` (about 400 days).
 Inactive devices unlinked by the server's cleanup job are not recorded.
 
 `POST /v1/devices/revocation-status` (no auth) — `{ "secret": "<base64, 32 bytes>" }` →
@@ -818,8 +971,10 @@ Creates the link, or replaces it (a new token makes the old link stop working).
 `DELETE /v1/groups/{group_id}/invite` (auth, admins) — turns the link off.
 
 `POST /v1/invites/lookup` (auth, 30 per 10 min per account) — `{ "token": "..." }`
-→ `{ "group_id", "approval", "blob", "member_count", "is_member", "requested" }`; `404` for an
-unknown or replaced link.
+→ `{ "group_id", "approval", "blob", "member_count", "is_member", "requested", "banned" }`; `404`
+for an unknown or replaced link. `blob` is `null` for an account banned from the group
+(`"banned": true`) when the link needs no approval: that blob holds the group's current key. A
+link with approval has no key in its blob, and a banned account still gets it, with `"banned": true`.
 
 `POST /v1/invites/join` (auth, same limit) — `{ "token": "...", "intro": "<base64, max 4 KiB>" }`
 → `{ "status": "joined" | "requested" | "member", "group_id": "..." }`. Without approval the
@@ -874,11 +1029,59 @@ upload; the server streams opaque bytes to/from MinIO (S3 API). Object key = att
 (`Content-Type: application/octet-stream`), must be exactly `size` bytes.
 
 `GET /v1/attachments/{id}` (auth) — raw body stream. Any authenticated user may download
-(ids are unguessable 128-bit random values).
+(ids are unguessable 128-bit random values). The answer has an `ETag` (what is behind an id never
+changes) and `Accept-Ranges: bytes`. With `Range: bytes=N-` (also `N-M` and `-N`, one range) it is
+`206` with `Content-Range`, so that a download that broke off goes on from there; `416` when
+nothing is in the range. With an `If-Range` that is not the `ETag` it is `200` and the whole.
+Older servers ignore `Range` and answer `200`: a client must look at the status and at
+`Content-Range`, and start again when the size or the `ETag` is not the one it had. Whatever the
+way it arrived, the digest of the whole is checked before anything is decrypted.
+
+### Uploads in pieces
+
+An upload that broke off can go on after the last piece the server holds. Offered by servers
+with `attachment_resumable` in `GET /v1/info`.
+
+`POST /v1/attachments` (auth) — `{ "size": 12345678, "kind": "message", "resumable": true }`
+
+→ `{ "id": "<32 hex chars>", "upload": { "piece_min": 262144, "piece_max": 4194304, "expires_at": 0 } }`
+
+A server that does not know `resumable` answers without `upload`: the attachment is then sent
+whole, with `PUT /v1/attachments/{id}`. Otherwise that request is refused (`409`) and the
+attachment is sent with the requests below. Only the device that opened the upload may use them
+(`403` for any other, also of the same account); `404` for an unknown id, `409 conflict` for an
+attachment that is not uploaded in pieces, `410` once the upload has ended.
+
+`GET /v1/attachments/{id}/upload`
+→ `{ "size": 12345678, "received": 1048576, "complete": false, "piece_min": 262144, "piece_max": 4194304, "expires_at": 0 }`
+
+`PUT /v1/attachments/{id}/upload?offset=1048576` — raw body, the next piece → `{ "received": 2097152 }`.
+It is kept whole or not at all. `offset` must be `received`, else
+`409 offset_mismatch {"received": n}` (a client whose last answer was lost goes on from `n`): there
+are no gaps, and a byte held is never replaced. `413` for more than `piece_max` bytes or past
+`size`; `400` for fewer than `piece_min`, except for the last piece.
+
+`POST /v1/attachments/{id}/upload/complete` — `{ "sha256": "<hex, of the whole>" }` → `204`; only now
+can the attachment be downloaded. Repeating it is harmless. `409 offset_mismatch` while bytes are
+missing; `400 digest_mismatch` when the bytes held are not the ones meant, which ends the upload.
+`429` while the same upload is being completed: ask again.
+
+`DELETE /v1/attachments/{id}/upload` — gives the upload up → `204`.
+
+An upload can be continued for 23 hours after it was opened (`expires_at`, ms), whatever arrives
+meanwhile; its pieces are removed at the latest a day after it was opened, plus the interval of
+the background job. Its whole `size` counts for the daily quota from the start, also when it is
+given up or never completed. The limit of uploads in progress per account (8) covers pieces too.
 
 `kind = message` attachments expire after 30 days (configurable) — a background job deletes
 the object and the row. `kind = avatar` attachments do not expire; they are deleted when
-their owner deletes the account.
+their owner deletes the account, and 30 days after their owner put another avatar (or none)
+in their place on the profile or on a group (v1), unless a profile or a group names them again
+by then. The server cannot tell which other avatars are unused: a private group (v2) names its
+avatar only inside encrypted attributes.
+
+The avatars of an account may take up 256 MiB in all (`CHATAPP_AVATAR_TOTAL_BYTES`); beyond it
+`POST /v1/attachments` with `kind = avatar` answers `429 quota_exceeded`, like the daily quota.
 
 ---
 
@@ -930,6 +1133,7 @@ contact record's `trust_origin` (§5, "Contact link and QR code").
 | pre-key bundle fetch (`GET /v1/keys/{account}/{device}`, sealed variant) | 20 / hour per (fetching account, target account) and 1 000 / hour per target account (all fetchers) |
 | call offers (sends with `call_id`) | 10 / min per sender and 3 / min per (sender, destination); sender = account, or IP for sealed sends. Pushes: one call push per device per 30 s, whatever the call id |
 | group v2 sends (`PUT /v2/groups/messages`) | 20 000 envelopes (recipient devices) / 10 min / account |
+| accounts without a visible relation to the sender (no common v1 group, no message from them waiting) in its group v2 sends | 3 000 different ones / day / account |
 | `POST /v2/groups/devices` | 60 / min / account |
 | key transparency (`/v1/kt/*`) | 600 / min / IP; `/v1/kt/entries` additionally 120 pages / 10 min / IP |
 | stored message content (1:1, group v1 and v2 sends with `online: false`) | 1 GiB / 10 min per sender (account, or IP for sealed sends) |
@@ -937,7 +1141,7 @@ contact record's `trust_origin` (§5, "Contact link and QR code").
 | `PATCH /v2/groups` | 60 / min per group |
 | device-linking sessions | 20 / 10 min / IP, at most 10 000 open at once |
 | device revocation checks | 60 / 10 min / IP |
-| attachment uploads | `CHATAPP_ATTACHMENT_DAILY_BYTES` per account and 24 h (`429 quota_exceeded`) |
+| attachment uploads | `CHATAPP_ATTACHMENT_DAILY_BYTES` per account and 24 h (`429 quota_exceeded`), by the announced size, also of uploads in pieces that are never completed; 8 requests with a body at once per account |
 | map tiles (`GET /v1/tiles/…`, §23) | 600 / min / IP (`CHATAPP_TILES_PER_IP_PER_MINUTE`); upstream fetches 300 / min for the whole server |
 | everything else (authenticated) | 600 / min / device |
 
@@ -995,7 +1199,8 @@ account (valid 5 minutes). State becomes `approved`.
 ```
 
 → same response as login plus `"kdf": { ... }`. Pushes `devices_changed` to the other devices.
-Errors: `401` invalid/expired token, `409 too_many_devices`.
+Errors: `401` invalid/expired token, `409 too_many_devices` (no device is replaced here: the
+signed-in device can unlink one).
 
 Encrypted payload (JSON before encryption):
 `{ "account_secret": "<base64 32 bytes>", "account_id": "...", "number": "...", "server_url": "..." }`
@@ -1044,6 +1249,12 @@ client adds `"no_push": true` to the same send requests. The envelopes are store
 delivered as usual, but no push is sent for them: the offer's call push already wakes the
 device, and a "New message" alert for them would be wrong. Ignored together with `call_id`.
 
+A message its sender sent without sound: the client adds `"quiet": true` to the send request
+(`PUT /v1/messages/...`, sealed ones too, `PUT /v1/groups/{id}/messages` and
+`PUT /v2/groups/messages`). The server sends the push without sound (below). The bit is used for
+the push only: it is not stored and not part of the envelope; the recipient's app reads the
+sender's choice in the encrypted content. Absent means false, and an older server ignores it.
+
 FCM message sent by the server for new messages (`message` object of the HTTP v1 API):
 
 ```json
@@ -1058,6 +1269,9 @@ FCM message sent by the server for new messages (`message` object of the HTTP v1
 }
 ```
 
+For a message sent without sound (`quiet`): `data` also has `"quiet": "1"` (the Android app then
+notifies without sound), `collapse_key` is `new_message_quiet`, and `aps` has no `sound`.
+
 For calls: `data` is `{ "type": "call", "call_id": "...", "p": "<tag>" }`, Android `ttl`
 `60s`, APNs alert `loc-key` `INCOMING_CALL` with `apns-expiration` now + 60 s. With a VoIP
 token and `CHATAPP_APNS_KEY_FILE` configured, the server first sends the APNs VoIP push
@@ -1068,7 +1282,8 @@ Rules
 
 * Only for stored (non-`online`) envelopes, when the destination device has no open
   WebSocket or has not acknowledged the envelope within 10 s (3 s for a call offer).
-* At most one message push per device every 10 seconds (coalescing bursts); one call push
+* At most one message push per device every 10 seconds (coalescing bursts; a quiet push never
+  holds back one with sound); one call push
   per device every 30 seconds, whatever the call id.
 * Group envelopes and 1:1 envelopes are treated the same. Receipts/typing are not pushed
   (the client marks them by `content`… the server cannot tell them apart, so every stored
@@ -1159,9 +1374,39 @@ the call does not ring: it is recorded as missed and the caller gets `hangup` wi
 `need_permission`. Answering a call accepts the conversation, as calling back does. More than
 three new calls a minute from such a caller are dropped without a trace.
 
+Two settings of the receiving app change this, both client-side (the server is not involved)
+and the same on all of the account's devices (vault settings record):
+
+- "Calls from" (core `get_call_settings` / `set_call_settings`, field `calls_from`):
+  `everyone` (default) is the rule above. With `accepted` only people whose direct chat is
+  accepted (contacts, chats we started, wrote in or accepted) ring; every other one-to-one call
+  is handled like a stranger's fourth: a missed call in their chat and `hangup` with reason
+  `need_permission` to the caller. The flood limit stays. Group calls are not affected (they
+  ring in groups the user accepted). It wins over a device's open line (below).
+- "Messages from new people" (core `set_privacy`, field `messages_from`): `requests`
+  (default) makes a direct chat a stranger starts a message request. With `everyone` the
+  first message of a new person accepts the chat at once, exactly as the user's "Accept"
+  would: they get delivery and read receipts, the profile key (name, photo, presence, sealed
+  sending), attachments download, and their later group invitations are accepted like those
+  of any accepted chat. Requests already waiting when it is turned on stay requests; a chat
+  opened by a call alone is accepted when the caller writes. Blocked accounts stay blocked and
+  group invitations keep their own rule. Records from older apps carry neither field: the
+  defaults.
+
 `GET /v1/calls/ice` (auth) → `{ "ice_servers": [RTCIceServer...], "ttl": 43200 }`. TURN
 entries carry short-lived coturn REST credentials (see server/README.md). Empty when the
-server has no TURN/STUN configured.
+server has no TURN/STUN configured. A `turn:` URL configured without a transport is returned
+twice, `?transport=udp` then `?transport=tcp`; with `CHATAPP_TURN_TLS_PORT` every TURN host is
+also returned as `turns:<host>:<port>?transport=tcp` (networks that block UDP or let only HTTPS
+out). One credential covers all of them.
+
+`POST /v1/calls/sfu` (auth) `{ "room": "<32 lower-case hex>" }` → `{ "url": "https://sfu.example",
+"token": "v1.<room>.<expiry>.<nonce>.<mac>", "expires_at": <unix seconds> }`. An admission token
+for the media server of large group calls (docs/SFU.md), valid 10 minutes. The room is an opaque
+id the participants derive from a secret of the call that travels only in their end-to-end
+encrypted signaling; the server stores nothing and learns neither the group nor the call. 404
+when the server has no media server or large calls are turned off in the admin settings
+(`sfu_enabled: false` in `GET /v1/info`); 60 tokens an hour per device.
 
 `POST /v1/calls/feedback` (auth) `{ "stars": 1..5, "video": false, "issues": ["echo"], "version": "0.2.18" }`
 → 204. How a call was, as the person answered when the app asked (the apps ask after a 1:1
@@ -1172,15 +1417,78 @@ in four such calls and once a day). `issues` (optional) are what went wrong, eac
 (it took long to connect); an unknown one is refused (400). `version` (optional) is the
 app's version; anything that is not a plain version number is left out. The server adds the
 rating to the day's totals (table `daily_stats`: by audio or video, by the system of the
-device that sent it, by version, by stars, and the issues ticked) and keeps nothing else:
-not the account, not the call, not who was in it. The request is authenticated only so
-that the totals cannot be filled from outside; 12 ratings an hour per device.
+device that sent it, by version, by stars, and the issues ticked); a rating of 3 stars or
+less that came with `stats` is also kept as a report (below). Neither keeps the account, the
+call or who was in it. The request is authenticated only so that the totals and reports
+cannot be filled from outside; 12 ratings an hour per device.
+After a call that could not connect or dropped, the apps ask at most once a day as well.
+
+`stats` (optional; only when the person ticked "Include technical call statistics") is a flat
+object measured by the app: `v` (1), `duration_s`, `rtt_p50` / `rtt_p90` (ms), `jitter_p50` /
+`jitter_p90` (ms), `loss_p50` / `loss_p90` (% of received audio packets), `freezes`, `freeze_s`,
+`relayed` (bool), `audio_codec` / `video_codec` (opus, red, pcmu, pcma, g722, vp8, vp9, h264,
+h265, av1), `end` (local, remote, dropped, failed), `samples`. Unknown fields, values out of
+range and unknown names are refused (400). Only ranges are counted, with the kind of call and
+the stars (`cs:<a|v><stars>:<what>:<range>` in `daily_stats`, see server-rs/src/metrics.rs).
+
+With `"v": 2` these optional fields, about how the connection was made, are accepted too (with
+`v` absent or 1 they are refused):
+
+| field | value |
+|---|---|
+| `role` | `caller` or `callee` |
+| `setup_ms` | 0..600000: from the start of the call on this side (call placed / answer tapped) to media connected; absent if it never connected |
+| `ring_ms` | 0..600000: caller only (refused with `role` `callee`): call placed to the peer's answer |
+| `ice_ms` | 0..600000: answer to connection established |
+| `reconnects` | 0..1000: times the connection was lost and came back |
+| `path` | `direct` or `relay` |
+| `relay_proto` | `udp`, `tcp` or `tls`; only with `path` `relay` (refused otherwise) |
+| `local_cand`, `remote_cand` | `host`, `srflx`, `prflx` or `relay` |
+| `net` | `wifi`, `cellular`, `ethernet`, `other` or `none` |
+| `net_changed` | bool: the network changed during the call |
+| `device` | 1..64 characters, only letters, digits, space and `-_.,()/+` (the device model, `Pixel 8`) |
+| `os` | 1..32 characters, the same characters (`Android 14`, `macOS 15.2`) |
+
+Anything else in them is refused (400). They are not counted in the totals.
+
+**Reports of bad calls.** A rating of 3 stars or less that came with `stats` is also kept as
+one report, for the operator to see what went wrong (`GET /v1/admin/calls/reports`,
+docs/ADMIN-API.md): the hour (never a finer time), the system and app version, audio or
+video, the stars, the issues, the statistics as the server checked them (rewritten from the
+checked fields, never the body as sent), and the country and network operator (AS number
+and name) that the server derives from the address of the request with local databases, if
+it has them (`CHATAPP_GEOIP_DB`, `CHATAPP_GEOIP_ASN_DB`). The address itself is never
+stored or logged; neither is the account, the device, the call or the peer. Reports are kept
+90 days, at most the newest 5000. A rating of 4 or 5 stars, or one without `stats`, leaves
+no report.
 
 Client commands (core): `call_signal`, `record_call` (call history entry in the
-conversation, system event `call` with value `{"status", "duration_ms"}`), `get_ice_servers`,
+conversation, system event `call` with value `{"status", "duration_ms"}`, plus `"dropped": true`
+for an answered call whose connection was lost), `get_ice_servers`,
 `call_feedback`;
 event `call_signal`. An offer older than 60 s on arrival is recorded as a missed call instead
 of ringing.
+
+Auto-answer (core, this device only; crates/chat-core/src/engine/auto_answer.rs): commands
+`get_auto_answer` and `set_auto_answer` (`{ "password", "enabled"?, "who"?, "video"?,
+"accounts"? }`, the password always required), event `auto_answer_changed`, all with the
+payload `{ "enabled", "who": "anyone" | "contacts" | "listed", "video", "accounts": [{
+"account_id", "suspended" }] }`. The setting never leaves the device (not in the vault, not
+in backups). A one-to-one offer the device answers by itself carries `"auto_answer": true` on
+its `call_signal` event, with `"auto_answer_video"` (false: answer with the microphone only);
+both are false on every other signal. Such an offer is not silenced by do not disturb, a
+notification profile or a muted chat. Group calls never answer by themselves. Nothing of this
+reaches the server or the caller.
+
+Open line (core, this device only; crates/chat-core/src/engine/open_line.rs): commands
+`get_open_line` and `set_open_line` (`{ "password", "enabled" }`, the password always
+required), event `open_line_changed`, all with the payload `{ "enabled" }`. Off by default;
+the apps have no switch for it (the desktop app does not even expose the commands), the agent
+library (crates/dialog-agent) turns it on. While it is on, one-to-one calls from accounts
+whose conversation is not accepted ring every time instead of only the first three, and no
+`need_permission` goes back; nothing is accepted by it. Blocked accounts, calls turned off,
+`calls_from: "accepted"` (which wins) and the limit of three new calls a minute per such
+caller still apply. Never in the vault nor in backups.
 
 ### Direct file transfers (client side, informative)
 
@@ -1241,7 +1549,8 @@ record is thus only good as the next piece of that file of that transfer: one th
 changed, replayed, reordered or taken from elsewhere is refused and the transfer fails.
 Both sides also keep a SHA-256 of each file as it goes (below). Sealing, opening and
 hashing are done by the native side of each app (`chat_core::transfer_crypto` on the
-desktop, `TransferCipher.kt` on Android, held to one known record).
+desktop, `TransferCipher.kt` on Android, `TransferCipher.swift` on iOS, held to one known
+record).
 
 **After a restart.** Each app has its core keep (in the account's encrypted database,
 `file_transfer_local_set`) what it needs to go on: the sender which files it offered, the
@@ -1338,10 +1647,21 @@ or, once approved, the login reply with `"status": "approved"` (the device is cr
 403 `login_denied`, 410 when expired (10 minutes) or unknown. Recovery with the seed is not
 affected (it removes all devices) and, like a password change, cancels pending requests.
 
-**Spam reports.** `POST /v1/report {"account_id", "envelope_ids"?: [uuid, ≤20], "reason"?:
-"spam"|"abuse"|"harassment"|"illegal"|"other"}` → 204. Stored in `spam_reports` (one row per
-reporter/reported, `report_count` incremented) for admin review (docs/ADMIN-API.md);
-20 per reporter per day.
+**Abuse reports.** `POST /v1/report {"account_id", "envelope_ids"?: [uuid, ≤20], "reason"?:
+"spam"|"abuse"|"harassment"|"illegal"|"other", "comment"?: string, "messages"?: [message, ≤20]}`
+→ 204. Stored in `spam_reports` (one row per reporter/reported, `report_count` incremented) for
+admin review (docs/ADMIN-API.md); 20 per reporter per day.
+
+* `comment`: the reporter's words, trimmed, at most 500 characters.
+* `messages`: the last messages of the conversation, oldest first, **only when the reporter
+  chose to send them** (the apps ask, unticked by default): `{"from_reporter": bool, "sent_at":
+  unix ms ≥ 0, "kind": "text"|"image"|"video"|"audio"|"file"|"other", "text": string}`. `text` is at
+  most 2000 characters, the caption for an attachment, and may be empty or absent unless
+  `kind` is `text`. The operator can read them; the server cannot verify them.
+* Anything else is 400. A later report of the same account keeps the earlier `envelope_ids`,
+  `reason`, `comment` and `messages` where it sends none.
+* `comment` and `messages` are erased 30 days after the operator resolved the report, and at
+  most 90 days after the last report.
 
 **Group bans.** An admin removing a member, or rejecting a join request, bans that account
 (`group_bans`): `POST /v1/invites/join` answers 403 `banned`, and `POST /v1/invites/lookup`
@@ -1354,7 +1674,8 @@ change, removal or account deletion stays reserved for its previous owner for
 
 **Inactive devices.** The maintenance job (every 10 minutes) unlinks devices not seen for `CHATAPP_INACTIVE_DEVICE_DAYS`
 (default 30, 0 = off), keeping the most recently active device of each account; the other
-devices get `devices_changed`.
+devices get `devices_changed`. A login to an account at its device limit may unlink an idle
+device sooner (section "Login").
 
 ---
 
@@ -1452,7 +1773,8 @@ zkgroup notary signature (`ServerSecretParams::sign`) over
 `{"server_timestamp"}`. Both are rate limited per account (section 12): the server cannot
 check that the sender and the recipients share a group, so the fan-out is budgeted instead.
 Every device of each named account must be listed (409
-`{"missing", "extra"}`, 410 `{"stale"}`, as for `PUT /v1/groups/{id}/messages`); envelopes are type 7
+`{"missing", "extra"}`, 410 `{"stale"}`, as for `PUT /v1/groups/{id}/messages`; the 409 lists only
+devices of accounts the server can see the sender deals with, so on any 409 ask for the devices again); envelopes are type 7
 with `group_id` set to the client-side id (derived from the master key; the server cannot link
 it to the GroupIdentifier).
 
@@ -1462,6 +1784,12 @@ The operator of a server can mark an account as official (a badge with a short l
 "Dialog Support") and send notices to one account or to everyone. The server is not trusted
 to say either by itself: both are signed with an admin key (docs/ADMIN-API.md), whose private
 half exists only in the operator's admin app, and clients verify the signature.
+
+The keys that apps pin at first contact (`sealed_sender_trust_root`, `zkgroup_public_params`,
+`kt_public_key`) are derived from `CHATAPP_SERVER_SECRET`, unless `CHATAPP_SEALED_SENDER_SECRET`,
+`CHATAPP_ZKGROUP_SECRET` or `CHATAPP_KT_SECRET` is set. On a server with users such a variable may only be
+a copy of the server secret its key was derived from (which then lets the server secret change
+without that key): any other value gives keys the installed apps refuse.
 
 `GET /v1/info` → `"operator_keys": ["<base64 Ed25519 public key>", …]` (absent when the server
 has no admin API). A client pins the first non-empty set it sees and keeps it: a different set
@@ -1479,7 +1807,7 @@ has one). A badge therefore cannot be moved to another account and does not surv
 replaced identity key. `label` is 1–40 characters on one line.
 
 **Notices.** `GET /v1/notices?after=<id>` (auth) →
-`{"notices":[{"id","target","title","body","created_at","key","signature"}], "more": bool}`,
+`{"notices":[{"id","target","title","body","created_at","key","signature","media"?}], "more": bool}`,
 oldest first, at most 100 per request: the notices for this account and for everyone with an
 id above `after`. `target` is `*` or an account id; `signature` is Ed25519 over
 
@@ -1488,7 +1816,49 @@ id above `after`. `target` is `*` or an account id; `signature` is Ed25519 over
 A client shows a notice only when `key` is pinned, the signature verifies and `target` is `*`
 or its own account id. A new notice is announced to connected devices with the WebSocket
 event `{"kind":"operator_notice","id":n}`; there is no push notification. Notices are plain
-text (title ≤ 120 characters, body ≤ 2000).
+text (title ≤ 120 characters, body ≤ 2000); a client may make the web addresses in the body
+tappable, only as their own literal text.
+
+**What was received and read.** The operator sees how many accounts got a notice and how many
+read it. The server keeps one row per notice and account (table `operator_notice_seen`), with two
+facts: the account received it (noted when `GET /v1/notices` returns it, whatever the app's
+version) and the account read it. It keeps no time, no device and no address, and the admin API
+gives only the totals, never which accounts. The rows go with the notice or the account.
+
+`POST /v1/notices/read` (auth) `{"ids": [<notice id>, …]}` → `204`. The account opened these
+notices; at most 100 ids (`400` above). It can be repeated: an account counts once, however many
+devices it has. Ids of notices that do not exist or are for another account are passed over
+without an error. The core sends it in the background after `mark_notices_read`, and again after
+the next fetch or connection when it failed; an older server answers `404`, and the core then waits
+for the next connection.
+
+**Video of a notice.** A notice may carry one video: `"media": {"sha256": "<64 lower case hex
+digits>", "size": <bytes>, "mime": "video/mp4", "signature"}` (the field is absent without one).
+`signature` is a second Ed25519 signature by the same `key`, over
+
+    dialog-operator-notice-media-v1\n<target>\n<created_at>\n<hex sha256 of title>\n<hex sha256 of body>\n<hex sha256 of the file>\n<size in bytes>\n<mime>
+
+It repeats the fields of the notice, so a video cannot be shown under another notice. The
+notice's own string did not change: an app that knows nothing of videos verifies and shows the
+text as before and ignores `media`. A client shows the video only when this signature verifies,
+`mime` is one it knows (`video/mp4`; other values are reserved) and the size is at most 1 GiB;
+otherwise it shows the text alone. It keeps a downloaded file only when it has exactly the signed
+size and sha256.
+
+`GET /v1/notices/{id}/media` (auth) → the file, `Content-Type: video/mp4`. `404 not_found` when
+the notice has no video, does not exist (any more) or is for another account (the same answer for
+all three). One `Range: bytes=…` is honored (`206` with `Content-Range`; `416` when it is outside
+the file; several ranges at once: the whole file), so that a broken download goes on where it
+stopped. The file is **not end-to-end encrypted**: like the text, it is a public announcement the
+server can read. The server records neither who downloaded it nor from which address. Clients
+download it only when the user asks to see it. The largest size is a setting of the server
+(`CHATAPP_NOTICE_MEDIA_MAX_MB`, default 200).
+
+Core commands: `list_notices` (each notice has `media`: `{"mime","size","local_path"}` or `null`;
+only a video whose signature verified is there), `download_notice_media` (`{id}` → the notice with
+its `local_path`; the file is kept encrypted like other media and deleted with the notice; event
+`notice_media_progress` `{"id","done","total"}`, in bytes). After an update from a version without
+videos, the core asks once more for the notices it already has and adds their videos.
 
 
 ## 22. Bots (server-rs only)

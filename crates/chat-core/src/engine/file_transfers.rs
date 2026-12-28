@@ -189,9 +189,10 @@ fn is_final(status: &str) -> bool {
 }
 
 impl Inner {
-    /// This transfer may open a direct connection from here: always, unless calls are relay-only
-    /// and the user did not agree for this transfer.
-    fn transfer_may_go_direct(&self, transfer_id: &str) -> bool {
+    /// This transfer may open a direct connection from here: always, unless the user's own
+    /// relay-only setting is on (whatever the server's policy for calls) and they did not agree
+    /// for this transfer.
+    pub(super) fn transfer_may_go_direct(&self, transfer_id: &str) -> bool {
         !self.relay_only() || self.transfer_locals().ok().and_then(|mut l| l.remove(transfer_id)).is_some_and(|l| l.direct_ok)
     }
 
@@ -223,6 +224,7 @@ impl Inner {
         let entry = TransferEntry { id: id.clone(), files: files.clone(), status: "offered".into(), from_me: true, device: None };
         self.record_transfer(&req.conversation_id, &self.me()?, &entry, now_ms())?;
         self.put_transfer_local(&id, Some(TransferLocal { key: key.clone(), local: None, direct_ok: req.direct_ok }))?;
+        self.report_transfer("offered", &entry);
         let signal = CallSignal {
             call_id: id.clone(),
             kind: "file_offer".into(),
@@ -481,6 +483,22 @@ impl Inner {
         Ok(self.message_row(&message_id(transfer_id))?.map(|m| m.conversation_id))
     }
 
+    /// Tells the server that a transfer we offered started or how it ended, for its daily
+    /// totals (`POST /v1/transfers/report`): the event and the files' total size, which the
+    /// server counts as a range. Nothing names the transfer, the conversation or the files,
+    /// and the server keeps no account with it. Best effort: an older server has no such
+    /// address, and a report that does not arrive is not sent again.
+    fn report_transfer(&self, event: &'static str, entry: &TransferEntry) {
+        let Ok(session) = self.session() else { return };
+        let size = entry.files.iter().fold(0u64, |a, f| a.saturating_add(f.size));
+        crate::platform::rt::spawn_local(async move {
+            let body = serde_json::json!({ "event": event, "size": size });
+            if let Err(e) = session.api.post::<_, Value>("/v1/transfers/report", &body).await {
+                log::debug!("file transfer: the {event} report was not sent: {}", e.message);
+            }
+        });
+    }
+
     fn set_transfer_status(&self, transfer_id: &str, status: &str, device: Option<u32>) -> Result<()> {
         let id = message_id(transfer_id);
         let Some(row) = self.message_row(&id)? else { return Err(CoreError::new(ErrorCode::NotFound, "no such transfer")) };
@@ -497,9 +515,23 @@ impl Inner {
             // Over: the key and what was kept to pick it up again are of no more use.
             self.put_transfer_local(transfer_id, None)?;
         }
-        entry.status = status.to_string();
+        let before = std::mem::replace(&mut entry.status, status.to_string());
         if device.is_some() {
             entry.device = device;
+        }
+        // Only the side that offered reports, so a transfer counts once.
+        if entry.from_me {
+            let event = match status {
+                "active" if before == "offered" => Some("accepted"),
+                "done" => Some("done"),
+                "declined" => Some("declined"),
+                "cancelled" => Some("cancelled"),
+                "failed" => Some("failed"),
+                _ => None,
+            };
+            if let Some(event) = event {
+                self.report_transfer(event, &entry);
+            }
         }
         system.value = Some(serde_json::to_string(&entry).map_err(|e| CoreError::invalid(e.to_string()))?);
         let json = serde_json::to_string(&system).map_err(|e| CoreError::invalid(e.to_string()))?;

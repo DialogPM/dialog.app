@@ -32,6 +32,17 @@ void main() {
     }
   });
 
+  test('the partial file a transfer made is known again after a restart, for its own file only', () {
+    final kept = jsonDecode(jsonEncode({'folder': 'x', 'part': const TransferPart(2, 'primary:a (1).bin.part').toJson()})) as Map;
+    final part = TransferPart.parse(kept['part']);
+    expect(part?.of(2), 'primary:a (1).bin.part');
+    expect(part?.of(1), isNull);
+    // Kept by a version before this, or not what we wrote.
+    for (final bad in [null, 'a.part', <Object>[], [1], ['1', 'a'], [1, ''], [-1, 'a'], [1, 'a', 2]]) {
+      expect(TransferPart.parse(bad), isNull, reason: '$bad');
+    }
+  });
+
   test("reads the transfer's entry in the conversation", () {
     for (final c in of('entries')) {
       expect(_entry(parseTransferEntry(c['value'] as String)), c['entry'], reason: c['value'] as String);

@@ -34,17 +34,71 @@ const List<({String code, String label})> kLanguages = [
   (code: 'id', label: 'Bahasa Indonesia'),
   (code: 'vi', label: 'Tiếng Việt'),
   (code: 'zh', label: '简体中文'),
+  (code: 'zh-Hant', label: '繁體中文'),
   (code: 'ja', label: '日本語'),
   (code: 'ko', label: '한국어'),
   (code: 'bn', label: 'বাংলা'),
   (code: 'bg', label: 'Български'),
   (code: 'fi', label: 'Suomi'),
+  (code: 'ur', label: 'اردو'),
+  (code: 'ms', label: 'Bahasa Melayu'),
+  (code: 'cs', label: 'Čeština'),
+  (code: 'hr', label: 'Hrvatski'),
+  (code: 'sq', label: 'Shqip'),
+  (code: 'uz', label: 'Oʻzbekcha'),
+  (code: 'el', label: 'Ελληνικά'),
+  (code: 'hu', label: 'Magyar'),
+  (code: 'lv', label: 'Latviešu'),
+  (code: 'am', label: 'አማርኛ'),
+  (code: 'th', label: 'ไทย'),
+  (code: 'he', label: 'עברית'),
+  (code: 'sw', label: 'Kiswahili'),
+  (code: 'fil', label: 'Filipino'),
+  (code: 'ta', label: 'தமிழ்'),
+  (code: 'sv', label: 'Svenska'),
+  (code: 'da', label: 'Dansk'),
+  (code: 'nb', label: 'Norsk bokmål'),
+  (code: 'sk', label: 'Slovenčina'),
+  (code: 'sr-Latn', label: 'Srpski'),
+  (code: 'kk', label: 'Қазақша'),
+  (code: 'te', label: 'తెలుగు'),
 ];
+
+/// System language codes that name one of our languages differently: Hebrew's old code,
+/// Tagalog for Filipino, and Norwegian as a whole or as Nynorsk for Bokmål (the only one we have).
+const _aliases = {'iw': 'he', 'tl': 'fil', 'no': 'nb', 'nn': 'nb'};
+
+/// Our language code for a system locale. Chinese is two languages here: the traditional
+/// script (Taiwan, Hong Kong, Macao) and the simplified one. Serbian is in the Latin script
+/// whatever the locale says; the script is part of the code so that dates and numbers come out
+/// in Latin letters too.
+String languageOfLocale(ui.Locale l) {
+  final code = l.languageCode.toLowerCase();
+  if (code == 'sr') return 'sr-Latn';
+  if (code != 'zh') return _aliases[code] ?? code;
+  final script = l.scriptCode?.toLowerCase();
+  final traditional = script == 'hant' || (script == null && const {'TW', 'HK', 'MO'}.contains(l.countryCode?.toUpperCase()));
+  return traditional ? 'zh-Hant' : 'zh';
+}
+
+/// The Flutter locale of one of our language codes ('zh-Hant' and 'sr-Latn' are a language
+/// plus a script).
+ui.Locale localeOf(String code) => switch (code) {
+      'zh-Hant' => const ui.Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+      'sr-Latn' => const ui.Locale.fromSubtags(languageCode: 'sr', scriptCode: 'Latn'),
+      _ => ui.Locale(code),
+    };
+
+/// The short mark of a language on the language button ('ZH', 'SR', 'FIL').
+String languageMark(String code) => code.split('-').first.toUpperCase();
+
+/// The locale name the `intl` date and number formats know for one of our language codes.
+String intlLocale(String code) => switch (code) { 'en' => 'en_US', 'zh-Hant' => 'zh_TW', 'sr-Latn' => 'sr_Latn', _ => code };
 
 /// Language of the system if supported, otherwise English.
 String systemLanguage() {
   for (final l in ui.PlatformDispatcher.instance.locales) {
-    final code = l.languageCode.toLowerCase();
+    final code = languageOfLocale(l);
     if (kStrings.containsKey(code)) return code;
   }
   return 'en';
@@ -78,17 +132,43 @@ String pluralCategory(String lang, int n) {
       if (m100 >= 3 && m100 <= 10) return 'few';
       if (m100 >= 11) return 'many';
       return 'other';
+    case 'cs':
+    case 'sk':
+      // "many" is only for fractions, which a count never is.
+      if (n == 1) return 'one';
+      if (n >= 2 && n <= 4) return 'few';
+      return 'other';
+    case 'hr':
+    case 'sr-Latn':
+      if (m10 == 1 && m100 != 11) return 'one';
+      if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'few';
+      return 'other';
+    case 'lv':
+      if (m10 == 0 || (m100 >= 11 && m100 <= 19)) return 'zero';
+      if (m10 == 1) return 'one';
+      return 'other';
+    case 'he':
+      if (n == 1) return 'one';
+      if (n == 2) return 'two';
+      return 'other';
+    case 'fil':
+      // Not a singular: "one" is every count that does not end in 4, 6 or 9, plus 1, 2 and 3.
+      return (n >= 1 && n <= 3) || (m10 != 4 && m10 != 6 && m10 != 9) ? 'one' : 'other';
     case 'fr':
     case 'pt':
     case 'hi':
     case 'fa':
     case 'bn':
+    case 'am':
       return n == 0 || n == 1 ? 'one' : 'other';
     case 'id':
     case 'ja':
     case 'ko':
     case 'vi':
     case 'zh':
+    case 'zh-Hant':
+    case 'ms':
+    case 'th':
       return 'other';
     default:
       return n == 1 ? 'one' : 'other';

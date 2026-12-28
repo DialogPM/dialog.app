@@ -119,10 +119,10 @@ Future<Position?> _position() async {
 
 /// Starts sharing this phone's position live with a chat. Returns false when the position
 /// cannot be read (location off, or access denied).
-Future<bool> startLiveLocation(String conversationId, int durationSecs) async {
+Future<bool> startLiveLocation(String conversationId, int durationSecs, {bool silent = false}) async {
   final p = await _position();
   if (p == null) return false;
-  final m = await attempt(() => backend.liveLocationStart(conversationId, p.latitude, p.longitude, accuracy: p.accuracy, durationSecs: durationSecs));
+  final m = await attempt(() => backend.liveLocationStart(conversationId, p.latitude, p.longitude, accuracy: p.accuracy, durationSecs: durationSecs, silent: silent));
   if (m == null) return true;
   store.upsertMessage(m);
   _last = p;

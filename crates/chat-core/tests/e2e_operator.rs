@@ -9,6 +9,7 @@
 //!  cargo test -p chat-core --test e2e_operator -- --nocapture`
 //! (the server with CHATAPP_ADMIN_PUBLIC_KEYS=A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=)
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -209,10 +210,22 @@ fn notice_string(target: &str, created_at: i64, title: &str, body: &str) -> Stri
 
 /// A request to the admin API, signed like the admin app signs it (docs/ADMIN-API.md).
 async fn admin(method: &str, path: &str, body: Option<Value>) -> Value {
-    let body = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
+    let (status, v) = admin_raw(method, path, body.map(|b| b.to_string().into_bytes()).unwrap_or_default()).await;
+    assert!((200..300).contains(&status), "admin {method} {path}: {status} {v}");
+    v
+}
+
+/// The same with any body and whatever the answer is: (HTTP status, JSON body).
+async fn admin_raw(method: &str, path: &str, body: Vec<u8>) -> (u16, Value) {
+    let hash = sha256_hex(&body);
+    admin_send(method, path, &hash, body).await
+}
+
+/// The same, signed over `hash` whatever the body is.
+async fn admin_send(method: &str, path: &str, hash: &str, body: Vec<u8>) -> (u16, Value) {
     let ts = now_ms().to_string();
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let message = format!("dialog-admin-v1\n{method}\n{path}\n{ts}\n{nonce}\n{}", hex::encode(Sha256::digest(&body)));
+    let message = format!("dialog-admin-v1\n{method}\n{path}\n{ts}\n{nonce}\n{hash}");
     let key = operator_key();
     let r = reqwest::Client::new()
         .request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), format!("{}{path}", server()))
@@ -225,10 +238,63 @@ async fn admin(method: &str, path: &str, body: Option<Value>) -> Value {
         .send()
         .await
         .unwrap();
-    let status = r.status();
+    let status = r.status().as_u16();
     let text = r.text().await.unwrap();
-    assert!(status.is_success(), "admin {method} {path}: {status} {text}");
-    if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap() }
+    (status, if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap() })
+}
+
+/// The answer to an upload of `len` bytes of which only the headers are sent: a file over the
+/// limit is refused before any of it is read.
+async fn announce_upload(len: u64) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (ts, nonce, hash) = (now_ms().to_string(), uuid::Uuid::new_v4().simple().to_string(), "ab".repeat(32));
+    let path = format!("/v1/admin/notices/media/{hash}");
+    let key = operator_key();
+    let signature = b64(key.sign(format!("dialog-admin-v1\nPUT\n{path}\n{ts}\n{nonce}\n{hash}").as_bytes()).to_bytes());
+    let host = server().trim_start_matches("http://").to_string();
+    let mut c = tokio::net::TcpStream::connect(&host).await.unwrap();
+    let head = format!(
+        "PUT {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {len}\r\nX-Admin-Key: {}\r\nX-Admin-Timestamp: {ts}\r\nX-Admin-Nonce: {nonce}\r\nX-Admin-Signature: {signature}\r\n\r\n",
+        b64(key.verifying_key().to_bytes())
+    );
+    c.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = [0u8; 12];
+    tokio::time::timeout(Duration::from_secs(10), c.read_exact(&mut answer)).await.expect("no answer before the body").unwrap();
+    std::str::from_utf8(&answer[9..]).unwrap().parse().unwrap()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+/// Something that begins like an MP4 file, different at every call (`len` bytes).
+fn mp4(len: usize) -> Vec<u8> {
+    let mut v = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp42".to_vec();
+    while v.len() < len {
+        v.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    }
+    v.truncate(len);
+    v
+}
+
+/// The body of POST /v1/admin/notices for a notice with a video; `signer` signs the media.
+fn notice_with_media(target: &str, title: &str, body: &str, file: &[u8], signer: &SigningKey) -> Value {
+    let created_at = now_ms();
+    let key = operator_key();
+    let text = notice_string(target, created_at, title, body);
+    let (hash, size) = (sha256_hex(file), file.len());
+    // The same fields as the notice, under the other context, then the file.
+    let media = format!("{}\n{hash}\n{size}\nvideo/mp4", text.replacen("dialog-operator-notice-v1", "dialog-operator-notice-media-v1", 1));
+    json!({ "target": target, "title": title, "body": body, "created_at": created_at,
+            "key": b64(key.verifying_key().to_bytes()), "signature": b64(key.sign(text.as_bytes()).to_bytes()),
+            "media": { "sha256": hash, "size": size, "mime": "video/mp4", "signature": b64(signer.sign(media.as_bytes()).to_bytes()) } })
+}
+
+/// The operator uploads a video and publishes a notice with it; returns the notice's id.
+async fn publish_video(target: &str, title: &str, file: &[u8]) -> i64 {
+    let up = admin_raw("PUT", &format!("/v1/admin/notices/media/{}", sha256_hex(file)), file.to_vec()).await;
+    assert_eq!(up, (200, json!({ "sha256": sha256_hex(file), "size": file.len(), "mime": "video/mp4" })));
+    admin("POST", "/v1/admin/notices", Some(notice_with_media(target, title, "Look.", file, &operator_key()))).await["id"].as_i64().unwrap()
 }
 
 /// The identity key the server has for an account (what the admin app signs a badge over).
@@ -502,6 +568,426 @@ async fn notices_from_the_operator_arrive() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     let titles = alice.notice_titles().await;
     assert!(titles.contains(&everyone) && !titles.contains(&personal));
+}
+
+/// What the operator sees about a notice: (received, read, audience).
+async fn seen(id: i64) -> (i64, i64, i64) {
+    let list = admin("GET", "/v1/admin/notices?limit=200", None).await;
+    let n = list["items"].as_array().unwrap().iter().find(|n| n["id"] == id).expect("the notice is listed").clone();
+    (n["received"].as_i64().unwrap(), n["read"].as_i64().unwrap(), n["audience"].as_i64().unwrap())
+}
+
+async fn wait_seen(id: i64, received: i64, read: i64) {
+    let mut last = (0, 0, 0);
+    for _ in 0..100 {
+        last = seen(id).await;
+        if (last.0, last.1) == (received, read) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("notice {id}: expected received {received}, read {read}; the operator sees {last:?}");
+}
+
+/// The operator sees how many accounts got a notice and read it: each account once, whatever
+/// its devices, and only for notices it may see. What was read before the server knew (an
+/// update, a report lost) is reported at the next connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_operator_sees_how_many_read_a_notice() {
+    if skip() {
+        return;
+    }
+    let alice = Client::new("alice");
+    let bob = Client::new("bob");
+    let acc = register(&[&alice, &bob]).await;
+    let (a, b) = (acc[0].clone(), acc[1].clone());
+    wait_pinned(&alice).await;
+    wait_pinned(&bob).await;
+    // The second device of the same account.
+    let alice2 = Client::new("alice2");
+    let (u, number) = (server(), a.number.clone());
+    alice2.core.run(move |i| async move { i.login(&u, &number, PASSWORD, "second", None).await }).await.unwrap();
+    alice2.wait_online().await;
+    wait_pinned(&alice2).await;
+
+    let t = tag();
+    let title = format!("Counted {t}");
+    let id = publish_notice(&a.account_id, &title, "Read me.").await;
+    alice.wait_notice(&title).await;
+    alice2.wait_notice(&title).await;
+    wait_seen(id, 1, 0).await;
+    alice.rpc("mark_notices_read", json!({})).await;
+    wait_seen(id, 1, 1).await;
+    alice2.rpc("mark_notices_read", json!({})).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(seen(id).await, (1, 1, 1), "an account counts once");
+
+    // For everyone: the accounts of this server are the audience.
+    let title = format!("Counted for all {t}");
+    let all = publish_notice("*", &title, "Read me.").await;
+    alice.wait_notice(&title).await;
+    alice2.wait_notice(&title).await;
+    bob.wait_notice(&title).await;
+    wait_seen(all, 2, 0).await;
+    let accounts: i64 = sql("SELECT COUNT(*) FROM accounts").parse().unwrap();
+    assert_eq!(seen(all).await.2, accounts);
+
+    // Bob says he read a notice for Alice, and one that does not exist: neither counts.
+    let theirs = format!("For Alice {t}");
+    let id2 = publish_notice(&a.account_id, &theirs, "Only for you.").await;
+    alice.wait_notice(&theirs).await;
+    wait_seen(id2, 1, 0).await;
+    let api = bob.core.run(|i| async move { Ok(i.session()?.api.clone()) }).await.unwrap();
+    api.post::<_, ()>("/v1/notices/read", &json!({ "ids": [id2, i64::MAX, all] })).await.unwrap();
+    assert_eq!(seen(id2).await.1, 0);
+    assert_eq!(seen(all).await.1, 1);
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM operator_notice_seen WHERE notice_id = {id2} AND account_id = '{}'", b.account_id)), "0");
+    assert!(api.post::<_, ()>("/v1/notices/read", &json!({ "ids": (1..=101).collect::<Vec<i64>>() })).await.is_err(), "too many ids");
+    api.post::<_, ()>("/v1/notices/read", &json!({ "ids": [] })).await.unwrap();
+
+    // Read by a version that did not report it: reported once this one connects.
+    alice.rpc("mark_notices_read", json!({})).await;
+    wait_seen(id2, 1, 1).await;
+    alice.core.run(|i| async move { Ok(i.db.borrow().conn.execute("UPDATE notices SET read_reported = 0", [])?) }).await.unwrap();
+    let stopped = alice.stop().await;
+    sql(&format!("DELETE FROM operator_notice_seen WHERE notice_id = {id2}"));
+    assert_eq!(seen(id2).await.0, 0);
+    let alice = Client::start_again(stopped).await;
+    wait_seen(id2, 1, 1).await;
+    drop(alice);
+
+    // Nothing is left of a deleted notice.
+    admin("POST", &format!("/v1/admin/notices/{id2}/delete"), None).await;
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM operator_notice_seen WHERE notice_id = {id2}")), "0");
+}
+
+/// A way to the server that does not know `POST /v1/notices/read` while `old` is set, as a
+/// server from before it. Returns its address, the switch and how many times it was asked.
+async fn older_server() -> (String, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (old, asked) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(0)));
+    let (old2, asked2) = (old.clone(), asked.clone());
+    let upstream = server().trim_start_matches("http://").to_string();
+    tokio::spawn(async move {
+        loop {
+            let (client, _) = listener.accept().await.unwrap();
+            let up = tokio::net::TcpStream::connect(&upstream).await.unwrap();
+            let (old, asked) = (old2.clone(), asked2.clone());
+            tokio::spawn(async move {
+                let (mut cr, mut cw) = client.into_split();
+                let (mut ur, mut uw) = up.into_split();
+                let answers = tokio::spawn(async move { tokio::io::copy(&mut ur, &mut cw).await });
+                let mut buf = vec![0u8; 64 << 10];
+                while let Ok(n) = cr.read(&mut buf).await {
+                    const READ: &[u8] = b"POST /v1/notices/read ";
+                    if buf[..n].starts_with(READ) {
+                        asked.fetch_add(1, Ordering::SeqCst);
+                        if old.load(Ordering::SeqCst) {
+                            // A path this server does not have either.
+                            buf[..READ.len()].copy_from_slice(b"POST /v1/notices/none ");
+                        }
+                    }
+                    if n == 0 || uw.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                answers.abort();
+            });
+        }
+    });
+    (address, old, asked)
+}
+
+/// An older server refuses the report: it is asked once per connection, nothing shows in the
+/// app, and the report arrives once the server is updated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_server_is_not_asked_again_and_again() {
+    if skip() {
+        return;
+    }
+    let (address, old, asked) = older_server().await;
+    let alice = Client::new("alice");
+    let a = alice.core.run(move |i| async move { i.register(&address, PASSWORD, "test device").await }).await.unwrap().account;
+    alice.wait_online().await;
+    wait_pinned(&alice).await;
+    let t = tag();
+    let mut ids = Vec::new();
+    for k in 0..3 {
+        let title = format!("Old server {k} {t}");
+        ids.push(publish_notice(&a.account_id, &title, "Read me.").await);
+        alice.wait_notice(&title).await;
+        assert_eq!(alice.rpc("mark_notices_read", json!({})).await, json!({ "unread": 0 }));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "asked once for this connection");
+    for id in &ids {
+        assert_eq!(seen(*id).await, (1, 0, 1));
+    }
+    let stopped = alice.stop().await;
+    old.store(false, Ordering::SeqCst);
+    let _alice = Client::start_again(stopped).await;
+    for id in &ids {
+        wait_seen(*id, 1, 1).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "one report for all of them");
+}
+
+/// The video of a notice: announced with it, downloaded only when asked for, kept encrypted,
+/// gone with the notice, and served only to those the notice is for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_notice_comes_with_its_video() {
+    if skip() {
+        return;
+    }
+    let alice = Client::new("alice");
+    let bob = Client::new("bob");
+    let acc = register(&[&alice, &bob]).await;
+    wait_pinned(&alice).await;
+    wait_pinned(&bob).await;
+    let t = tag();
+    let title = format!("Video {t}");
+    // 5 MB, more than one piece of every step. To try a large one by hand:
+    // E2E_NOTICE_MEDIA_MAX_MB=200 E2E_NOTICE_VIDEO_MB=199 scripts/test-e2e.sh --test e2e_operator its_video
+    let mb: usize = std::env::var("E2E_NOTICE_VIDEO_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let file = mp4(mb * 1024 * 1024 + 7);
+
+    let id = publish_video("*", &title, &file).await;
+    let n = alice.wait_notice(&title).await;
+    assert_eq!(n["media"], json!({ "mime": "video/mp4", "size": file.len(), "local_path": null }));
+    let listed = admin("GET", "/v1/admin/notices?limit=1", None).await;
+    assert_eq!(listed["items"][0]["media"], json!({ "sha256": sha256_hex(&file), "size": file.len(), "mime": "video/mp4" }));
+    // Nothing is fetched before the user asks.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let on_disk = |c: &Client| {
+        std::fs::read_dir(c.dir.path().join("media")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("notice-")).count()
+    };
+    assert_eq!(on_disk(&alice), 0);
+
+    let n = alice.rpc("download_notice_media", json!({ "id": id })).await;
+    let path = n["media"]["local_path"].as_str().unwrap().to_string();
+    let p = path.clone();
+    assert_eq!(alice.core.run(move |i| async move { i.read_media_file(std::path::Path::new(&p)).await }).await.unwrap(), file);
+    assert!(std::fs::read(&path).unwrap()[..8] == *b"CAMEDIA1", "encrypted at rest");
+    let kept = |c: &Client| {
+        let core = c.core.clone();
+        async move { chat_core::rpc::dispatch(&core, "list_notices", json!({})).await.unwrap()["notices"][0]["media"]["local_path"].clone() }
+    };
+    assert_eq!(kept(&alice).await, path.as_str());
+    // The checks that remove stray media leave it alone.
+    alice.core.run(|i| async move { i.run_media_check().await }).await.unwrap();
+    assert!(std::path::Path::new(&path).exists());
+
+    // A video for Alice only: Bob is told nothing, not even that it exists.
+    let personal = format!("Private video {t}");
+    let pid = publish_video(&acc[0].account_id, &personal, &mp4(4096)).await;
+    alice.wait_notice(&personal).await;
+    let get = |c: &Client, id: i64, from: u64| {
+        let core = c.core.clone();
+        async move {
+            core.run(move |i| async move {
+                let api = i.session()?.api.clone();
+                let (mut body, start) = api.notice_media(id, from).await?;
+                let mut out = Vec::new();
+                while let Some(c) = body.next().await? {
+                    out.extend_from_slice(&c);
+                }
+                Ok((out, start))
+            })
+            .await
+        }
+    };
+    assert_eq!(get(&alice, pid, 0).await.unwrap().0.len(), 4096);
+    // The rest of a file, for a download that broke off; it crosses the pieces the server reads.
+    let (rest, start) = get(&alice, id, 1000).await.unwrap();
+    assert!(start == 1000 && rest == file[1000..], "from {start}, {} bytes", rest.len());
+    assert_eq!(get(&bob, pid, 0).await.unwrap_err().code, chat_core::error::ErrorCode::NotFound);
+
+    // Deleted here: the file goes too. Deleted by the operator: no longer served.
+    alice.rpc("delete_notice", json!({ "id": id })).await;
+    assert_eq!(on_disk(&alice), 0);
+    bob.wait_notice(&title).await;
+    admin("POST", &format!("/v1/admin/notices/{id}/delete"), None).await;
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM operator_media WHERE sha256 = UNHEX('{}')", sha256_hex(&file))), "0");
+    assert!(chat_core::rpc::dispatch(&bob.core, "download_notice_media", json!({ "id": id })).await.is_err());
+    assert!(bob.notice_titles().await.contains(&title), "the text stays");
+}
+
+/// A way to the server that breaks off: a connection that asked for the video of a notice is cut
+/// after `after` bytes, the first `cuts` times. Returns its address and the ranges asked for.
+async fn breaking_proxy(after: usize, cuts: usize) -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let upstream = server().trim_start_matches("http://").to_string();
+    tokio::spawn(async move {
+        loop {
+            let (client, _) = listener.accept().await.unwrap();
+            let up = tokio::net::TcpStream::connect(&upstream).await.unwrap();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let (mut cr, mut cw) = client.into_split();
+                let (mut ur, mut uw) = up.into_split();
+                let video = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (video2, seen2) = (video.clone(), seen.clone());
+                let requests = tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 << 10];
+                    while let Ok(n) = cr.read(&mut buf).await {
+                        let text = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                        if text.contains("/media http/1.1") {
+                            let range = text.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or("all").to_string();
+                            seen2.lock().unwrap().push(range);
+                            video2.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        if n == 0 || uw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let (mut buf, mut sent) = (vec![0u8; 64 << 10], 0);
+                while let Ok(n) = ur.read(&mut buf).await {
+                    if n == 0 || cw.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    if video.load(std::sync::atomic::Ordering::SeqCst) {
+                        sent += n;
+                        if sent > after && seen.lock().unwrap().len() <= cuts {
+                            break;
+                        }
+                    }
+                }
+                requests.abort();
+            });
+        }
+    });
+    (address, asked)
+}
+
+/// A download that breaks off goes on from the last byte it has, and tells how far it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_broken_download_of_a_video_goes_on() {
+    if skip() {
+        return;
+    }
+    let (address, asked) = breaking_proxy(1_700_000, 2).await;
+    let alice = Client::new("alice");
+    let u = address.clone();
+    let a = alice.core.run(move |i| async move { i.register(&u, PASSWORD, "test device").await }).await.unwrap().account;
+    alice.wait_online().await;
+    wait_pinned(&alice).await;
+    let title = format!("Broken off {}", tag());
+    let file = mp4(5_000_000);
+    let id = publish_video(&a.account_id, &title, &file).await;
+    alice.wait_notice(&title).await;
+    let n = alice.rpc("download_notice_media", json!({ "id": id })).await;
+    let path = n["media"]["local_path"].as_str().unwrap().to_string();
+    assert!(alice.core.run(move |i| async move { i.read_media_file(std::path::Path::new(&path)).await }).await.unwrap() == file);
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked[0], "all");
+    let from = |r: &str| r.strip_prefix("bytes=").and_then(|r| r.strip_suffix('-')).and_then(|n| n.parse::<u64>().ok()).unwrap();
+    assert!(0 < from(&asked[1]) && from(&asked[1]) < from(&asked[2]), "{asked:?}");
+    let done: Vec<u64> = alice.events.0.lock().unwrap().iter().filter(|(n, _)| n == "notice_media_progress").map(|(_, v)| v["done"].as_u64().unwrap()).collect();
+    assert!(done.is_sorted() && done.first() == Some(&0) && done.last() == Some(&5_000_000), "{done:?}");
+}
+
+/// What a version that ignored videos stored is completed after the update, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_updated_app_finds_the_video_of_a_notice_it_already_had() {
+    if skip() {
+        return;
+    }
+    let alice = Client::new("alice");
+    let a = register(&[&alice]).await[0].clone();
+    wait_pinned(&alice).await;
+    let title = format!("Update {}", tag());
+    publish_video(&a.account_id, &title, &mp4(2048)).await;
+    alice.wait_notice(&title).await;
+    alice
+        .core
+        .run(|i| async move {
+            let db = i.db.borrow();
+            db.conn.execute_batch("UPDATE notices SET media_sha256 = NULL, media_size = NULL, media_mime = NULL, read = 1; DELETE FROM kv WHERE key = 'notices_media_checked';")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let alice = Client::start_again(alice.stop().await).await;
+    for _ in 0..100 {
+        let list = alice.rpc("list_notices", json!({})).await;
+        let n = list["notices"].as_array().unwrap().iter().find(|n| n["title"] == title.as_str()).unwrap().clone();
+        if n["media"]["size"] == 2048 {
+            assert_eq!(n["read"], true);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the video was not added");
+}
+
+/// A video the operator did not sign for the notice is not offered, and a file that is not the
+/// signed one is not kept; the text is shown all the same. The server refuses such things from
+/// the admin API too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_video_that_is_not_the_signed_one_is_refused() {
+    if skip() {
+        return;
+    }
+    let alice = Client::new("alice");
+    let a = register(&[&alice]).await[0].clone();
+    wait_pinned(&alice).await;
+    let t = tag();
+
+    // At the server's door.
+    let file = mp4(3000);
+    let upload = |hash: String, body: Vec<u8>| async move { admin_raw("PUT", &format!("/v1/admin/notices/media/{hash}"), body).await.0 };
+    assert_eq!(upload(sha256_hex(&mp4(3000)), file.clone()).await, 401, "a hash that is not the one signed");
+    let png = b"\x89PNG\r\n\x1a\n and more than sixteen bytes".to_vec();
+    assert_eq!(upload(sha256_hex(&png), png).await, 400);
+    // scripts/test-e2e.sh sets the limit; the admin app reads it with the list.
+    let limit = admin("GET", "/v1/admin/notices?limit=1", None).await["media_max_bytes"].as_u64().unwrap();
+    assert_eq!(announce_upload(limit + 1).await, 413);
+    assert_eq!(announce_upload(1 << 40).await, 413);
+    let publish = |v: Value| async move { admin_raw("POST", "/v1/admin/notices", v.to_string().into_bytes()).await.0 };
+    let titled = format!("Refused {t}");
+    assert_eq!(publish(notice_with_media("*", &titled, "Look.", &file, &operator_key())).await, 400, "not uploaded");
+    assert_eq!(upload(sha256_hex(&file), file.clone()).await, 200);
+    assert_eq!(publish(notice_with_media("*", &titled, "Look.", &file, &other_key())).await, 400, "media signed by another key");
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM operator_notices WHERE title = '{titled}'")), "0");
+    // A body that is not the one whose hash was signed leaves nothing behind.
+    let other = mp4(3000);
+    let (path, rows) = (format!("/v1/admin/notices/media/{}", sha256_hex(&file)), "SELECT COUNT(*) FROM operator_media WHERE size = 3000 AND state = 0");
+    assert_eq!(admin_send("PUT", &path, &sha256_hex(&file), other).await.0, 400);
+    assert_eq!(sql(rows), "0");
+
+    // A server that lies. The media's signature replaced (before the app fetches anything: it is
+    // offline), and the files of two notices of the same size swapped.
+    let alice = alice.stop().await;
+    let tampered = format!("Tampered {t}");
+    let id = publish_video(&a.account_id, &tampered, &mp4(3000)).await;
+    sql(&format!("UPDATE operator_media SET signature = UNHEX(REPEAT('11', 64)) WHERE notice_id = {id}"));
+    let (one, two) = (format!("One {t}"), format!("Two {t}"));
+    let id1 = publish_video(&a.account_id, &one, &mp4(3000)).await;
+    let id2 = publish_video(&a.account_id, &two, &mp4(3000)).await;
+    let key = |id: i64| sql(&format!("SELECT id FROM operator_media WHERE notice_id = {id}"));
+    let (k1, k2) = (key(id1), key(id2));
+    sql(&format!(
+        "UPDATE operator_media SET id = 'swap' WHERE id = '{k1}'; UPDATE operator_media SET id = '{k1}' WHERE id = '{k2}'; UPDATE operator_media SET id = '{k2}' WHERE id = 'swap';"
+    ));
+    let alice = Client::start_again(alice).await;
+    assert_eq!(alice.wait_notice(&tampered).await["media"], Value::Null);
+    alice.wait_notice(&one).await;
+    assert_eq!(alice.wait_notice(&two).await["media"]["size"], 3000);
+    for id in [id, id1, id2] {
+        assert!(chat_core::rpc::dispatch(&alice.core, "download_notice_media", json!({ "id": id })).await.is_err());
+    }
+    let list = alice.rpc("list_notices", json!({})).await;
+    assert!(list["notices"].as_array().unwrap().iter().all(|n| n["media"].is_null() || n["media"]["local_path"].is_null()));
+    assert!([&tampered, &one, &two].iter().all(|t| list["notices"].as_array().unwrap().iter().any(|n| n["title"] == t.as_str())));
 }
 
 /// Notices the server makes up or alters are not shown: text edited after signing, a notice

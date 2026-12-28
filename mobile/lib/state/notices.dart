@@ -79,7 +79,10 @@ Future<void> loadNotices() async {
   }
 }
 
-void resetNotices() => noticesState.value = NoticesState.none;
+void resetNotices() {
+  noticesState.value = NoticesState.none;
+  noticeDownloads.value = const {};
+}
 
 void applyNotice(Notice n) => noticesState.value = noticesState.value.withNotice(n);
 
@@ -95,6 +98,35 @@ Future<void> markNoticesRead() async {
     if (left != noticesState.value.unread) applyNoticesUnread(left);
   } catch (_) {
     // Stays read here; the next list_notices brings the core's view back.
+  }
+}
+
+/// Videos of notices on their way, by notice id: how much is here (0 to 1), or null after a
+/// failure. Kept here because a download goes on when the page closes.
+final noticeDownloads = ValueNotifier<Map<int, double?>>(const {});
+
+void applyNoticeProgress(int id, double part) {
+  final d = noticeDownloads.value;
+  // Only while it runs: a late event must not hide its failure.
+  if (d[id] != null) noticeDownloads.value = {...d, id: part};
+}
+
+/// Downloads the video of a notice; the path of the file, or null when it failed (shown on the
+/// video itself), was running already or the notice is gone.
+Future<String?> downloadNoticeVideo(Notice n) async {
+  if (n.media == null || noticeDownloads.value[n.id] != null) return null;
+  noticeDownloads.value = {...noticeDownloads.value, n.id: 0};
+  try {
+    final got = await backend.downloadNoticeMedia(n.id);
+    noticeDownloads.value = {...noticeDownloads.value}..remove(n.id);
+    // Not brought back when it was deleted meanwhile (or the session ended).
+    if (!noticesState.value.notices.any((x) => x.id == n.id)) return null;
+    applyNotice(got);
+    return got.media?.localPath;
+  } catch (e) {
+    debugPrint('notice video: $e');
+    if (noticeDownloads.value.containsKey(n.id)) noticeDownloads.value = {...noticeDownloads.value, n.id: null};
+    return null;
   }
 }
 

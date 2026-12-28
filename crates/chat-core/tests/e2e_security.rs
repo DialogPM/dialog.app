@@ -184,10 +184,10 @@ async fn spam_report_and_group_ban() {
 
     // Report (and block).
     let a_id = a.account_id.clone();
-    let c = bob.core.run(move |i| async move { i.report_spam(&a_id, true).await }).await.unwrap();
+    let c = bob.core.run(move |i| async move { i.report_spam(&a_id, true, Some("spam"), Some("test"), true).await }).await.unwrap();
     assert!(c.blocked);
     let me = b.account_id.clone();
-    assert!(bob.core.run(move |i| async move { i.report_spam(&me, false).await }).await.is_err());
+    assert!(bob.core.run(move |i| async move { i.report_spam(&me, false, None, None, false).await }).await.is_err());
 
     // A member removed by an admin cannot come back by link until re-added.
     let req: CreateGroupRequest =

@@ -1,5 +1,6 @@
 // Attachment views inside bubbles: image grid, video, file card; download / save / share.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -10,9 +11,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/media.dart';
 import '../../app/globals.dart';
+import '../../core/backend.dart' show CoreError;
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../services/files.dart';
+import '../../services/video_frame.dart';
 import '../../state/actions.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
@@ -25,7 +28,59 @@ import 'video_viewer.dart';
 
 void downloadAttachment(Message m, Attachment a) {
   if (a.downloadState == 'downloading') return;
-  downloadChecked(m, a, () => attempt(() => backend.downloadAttachment(m.id, a.id)));
+  downloadChecked(m, a, () async {
+    try {
+      await backend.downloadAttachment(m.id, a.id);
+    } catch (e) {
+      // Gone from the server (or older than this device): another device of ours may have it.
+      if (e is CoreError && (e.code == 'not_found' || e.message.contains('no remote copy'))) {
+        _offerBackfill(m, a);
+      } else {
+        notifyError(e);
+      }
+    }
+  });
+}
+
+/// Asks our other devices for an attachment (crates/chat-core/src/engine/attachment_backfill.rs).
+void requestFromDevices(Message m, Attachment a) =>
+    unawaited(attempt(() => backend.requestAttachmentFromDevices(m.id, a.id)));
+
+void _offerBackfill(Message m, Attachment a) {
+  final ctx = navigatorKey.currentContext;
+  if (ctx == null || !ctx.mounted) return;
+  unawaited(showConfirm(
+    ctx,
+    title: ctx.t('message.backfillTitle'),
+    body: ctx.t('message.backfillBody'),
+    confirmLabel: ctx.t('message.backfillAsk'),
+    danger: false,
+  ).then((ok) {
+    if (ok) requestFromDevices(m, a);
+  }));
+}
+
+/// An attachment asked of our other devices: waiting for them, or none had it (ask again).
+class BackfillNote extends StatelessWidget {
+  const BackfillNote({super.key, required this.message, required this.a, required this.metaColor});
+  final Message message;
+  final Attachment a;
+  final Color metaColor;
+
+  @override
+  Widget build(BuildContext context) {
+    if (a.backfill == null || a.localPath != null) return const SizedBox.shrink();
+    final waiting = a.backfill == 'requested';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 4),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (waiting) ...[SizedBox.square(dimension: 12, child: CircularProgressIndicator(strokeWidth: 1.5, color: metaColor)), const SizedBox(width: 6)],
+        Flexible(child: Text(context.t(waiting ? 'message.backfillRequested' : 'message.backfillUnavailable'), style: ts(12, color: metaColor))),
+        if (!waiting)
+          TextButton(onPressed: () => requestFromDevices(message, a), child: Text(context.t('message.backfillAsk'), style: ts(12, weight: 600))),
+      ]),
+    );
+  }
 }
 
 /// Saves a decrypted attachment where the user chooses.
@@ -35,30 +90,65 @@ Future<void> saveAttachment(Message m, Attachment a) async {
     downloadAttachment(m, a);
     return;
   }
+  if (!await confirmDangerousSave([(a.fileName, a.mime)])) return;
   final ok = await attempt(() => saveFileAs(path, a.fileName, a.mime));
   if (ok == true) notifyOk(tr('message.saved'));
 }
 
-/// Executables and installers (list of Signal-Desktop isFileDangerous, plus Android packages):
-/// opening one from a chat can install or run code.
-final _dangerousRe = RegExp(
-  r'\.(ADE|ADP|APK|APKS|AAB|XAPK|BAT|CAB|CHM|CMD|COM|CPL|DIAGCAB|DLL|DMG|EXE|HTA|INF|INS|ISP|JAR|JS|JSE|LIB|LNK|MDE|MHT|MSC|MSI|MSP|MST|NSH|PIF|PS1|PSC1|PSM1|PSRC|REG|SCR|SCT|SETTINGCONTENT-MS|SHB|SYS|VB|VBE|VBS|VXD|WSC|WSF|WSH)(\.|\s)*?$',
-  caseSensitive: false,
-);
+/// Files that can run code when opened (programs, scripts, installers, disk images, documents with
+/// macros, web pages). The same list as the desktop's (app/src/lib/fileSafety.ts); its tests
+/// compare the two.
+const _dangerousExtensions = {
+  // Windows programs, installers and system files
+  'exe', 'com', 'scr', 'pif', 'msi', 'msp', 'mst', 'msix', 'msixbundle', 'appx', 'appxbundle', 'dll', 'sys', 'drv',
+  'cpl', 'ocx', 'vxd', 'inf', 'ins', 'isp', 'cab', 'diagcab', 'msc', 'gadget', 'application', 'appref-ms',
+  // Windows scripts and shortcuts
+  'bat', 'cmd', 'ps1', 'ps1xml', 'ps2', 'psc1', 'psm1', 'psd1', 'psrc', 'vb', 'vbe', 'vbs', 'js', 'jse', 'wsf', 'wsh',
+  'wsc', 'sct', 'hta', 'chm', 'lnk', 'url', 'scf', 'reg', 'shb', 'settingcontent-ms', 'mht', 'mhtml', 'xbap', 'nsh',
+  'ade', 'adp', 'mde', 'lib', 'library-ms', 'searchconnector-ms', 'rdp',
+  // Disk images: what is inside loses the mark of a downloaded file
+  'iso', 'img', 'vhd', 'vhdx',
+  // Office documents with macros, add-ins, data connections, notebooks with embedded files
+  'docm', 'dotm', 'xlsm', 'xltm', 'xlam', 'xlsb', 'pptm', 'potm', 'ppam', 'iqy', 'slk', 'one',
+  // Pages that open in the browser and can run scripts
+  'html', 'htm', 'xhtml', 'svg',
+  // macOS
+  'app', 'dmg', 'pkg', 'mpkg', 'command', 'tool', 'workflow', 'terminal', 'scpt', 'applescript', 'osax', 'kext',
+  'webloc', 'fileloc', 'inetloc', 'action', 'mobileconfig',
+  // Linux and cross-platform
+  'sh', 'bash', 'zsh', 'csh', 'ksh', 'run', 'bin', 'elf', 'deb', 'rpm', 'appimage', 'snap', 'flatpakref', 'desktop',
+  'jar', 'jnlp', 'py', 'pyw', 'pl', 'rb', 'php',
+  // Android
+  'apk', 'apks', 'aab', 'xapk',
+};
 
-bool isFileDangerous(String fileName, [String mime = '']) =>
-    _dangerousRe.hasMatch(fileName) || mime == 'application/vnd.android.package-archive';
+/// Bidi controls can make a name display with another extension than its own.
+final _bidiControls = RegExp(r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]');
+
+bool isFileDangerous(String fileName, [String mime = '']) {
+  if (mime == 'application/vnd.android.package-archive' || _bidiControls.hasMatch(fileName)) return true;
+  // Trailing dots and spaces are ignored by some systems.
+  final name = fileName.replaceFirst(RegExp(r'[\s.]+$'), '').toLowerCase();
+  final dot = name.lastIndexOf('.');
+  return dot >= 0 && _dangerousExtensions.contains(name.substring(dot + 1));
+}
 
 /// Asks before a dangerous file leaves the app (open / share); true when it may go on.
-Future<bool> confirmDangerousFile(Attachment a) async {
-  if (!isFileDangerous(a.fileName, a.mime)) return true;
+Future<bool> confirmDangerousFile(Attachment a) => _confirmDangerous([(a.fileName, a.mime)], tr('mobile.dangerousFileOpen'));
+
+/// The same before received files (name, type) are saved outside the app, asked once for all.
+Future<bool> confirmDangerousSave(List<(String, String)> files) => _confirmDangerous(files, tr('message.dangerousConfirm'));
+
+Future<bool> _confirmDangerous(List<(String, String)> files, String confirmLabel) async {
+  final names = [for (final (name, mime) in files) if (isFileDangerous(name, mime)) name];
+  if (names.isEmpty) return true;
   final ctx = navigatorKey.currentContext;
   if (ctx == null || !ctx.mounted) return false;
   return showConfirm(
     ctx,
     title: tr('mobile.dangerousFileTitle'),
-    body: tr('mobile.dangerousFileBody', args: {'name': a.fileName}),
-    confirmLabel: tr('mobile.dangerousFileOpen'),
+    body: tr('mobile.dangerousFileBody', args: {'name': names.take(3).join(', ') + (names.length > 3 ? ', …' : '')}),
+    confirmLabel: confirmLabel,
   );
 }
 
@@ -100,8 +190,8 @@ Uint8List? thumbBytes(String? dataUrl) {
   }
 }
 
-class _DownloadBadge extends StatelessWidget {
-  const _DownloadBadge({required this.a, required this.onTap});
+class DownloadBadge extends StatelessWidget {
+  const DownloadBadge({super.key, required this.a, required this.onTap});
   final Attachment a;
   final VoidCallback onTap;
 
@@ -201,7 +291,7 @@ class ImageGrid extends StatelessWidget {
             Container(
               color: Colors.black12,
               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                _DownloadBadge(a: a, onTap: () => downloadAttachment(message, a)),
+                DownloadBadge(a: a, onTap: () => downloadAttachment(message, a)),
                 if (a.downloadState != 'downloading') ...[
                   const SizedBox(height: 6),
                   Text(formatBytes(a.size, context.lang), style: ts(12, weight: 600, color: Colors.white, shadows: const [Shadow(blurRadius: 4)])),
@@ -240,6 +330,48 @@ class ImageGrid extends StatelessWidget {
   }
 }
 
+/// The still frame of a video ([Attachment.thumbnail]), sharp, or [placeholder] without one. A
+/// video that is on this device without a frame has it taken once it is shown.
+class VideoStill extends StatefulWidget {
+  const VideoStill({super.key, required this.message, required this.a, required this.placeholder});
+  final Message message;
+  final Attachment a;
+  final Widget placeholder;
+
+  @override
+  State<VideoStill> createState() => _VideoStillState();
+}
+
+class _VideoStillState extends State<VideoStill> {
+  // Decoded once: download progress rebuilds the tile many times.
+  late Uint8List? _bytes = thumbBytes(widget.a.thumbnail);
+
+  @override
+  void initState() {
+    super.initState();
+    _request();
+  }
+
+  @override
+  void didUpdateWidget(VideoStill old) {
+    super.didUpdateWidget(old);
+    if (old.a.thumbnail != widget.a.thumbnail) _bytes = thumbBytes(widget.a.thumbnail);
+    if (old.a.id != widget.a.id || old.a.localPath != widget.a.localPath) _request();
+  }
+
+  void _request() {
+    final id = widget.a.id;
+    requestVideoFrame(widget.message, widget.a, wanted: () => mounted && widget.a.id == id && widget.a.thumbnail == null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    if (bytes == null) return widget.placeholder;
+    return SafeMemoryImage(bytes, fit: BoxFit.cover, placeholder: widget.placeholder);
+  }
+}
+
 class VideoAttachment extends StatelessWidget {
   const VideoAttachment({super.key, required this.message, required this.a});
   final Message message;
@@ -248,13 +380,15 @@ class VideoAttachment extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.tk;
+    // The shape of the video only with its frame to show in it.
+    final ratio = a.thumbnail != null && (a.width ?? 0) > 0 && (a.height ?? 0) > 0 ? (a.width! / a.height!).clamp(0.6, 1.9) : 16 / 10;
     final has = a.localPath != null;
     return ClipRRect(
       borderRadius: BorderRadius.circular((t.rBubble - 5).clamp(4, 40)),
       child: SizedBox(
         width: 300,
         child: AspectRatio(
-          aspectRatio: 16 / 10,
+          aspectRatio: ratio,
           child: GestureDetector(
             // Phones play the video in the app; elsewhere the system viewer opens it.
             onTap: () => !has
@@ -263,12 +397,12 @@ class VideoAttachment extends StatelessWidget {
                     ? openVideoViewer(context, message, a)
                     : openAttachment(message, a),
             child: Stack(fit: StackFit.expand, children: [
-              _placeholder(context, a),
+              VideoStill(message: message, a: a, placeholder: const ImgPlaceholder()),
               Container(
                 color: Colors.black26,
                 child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                   if (a.downloadState == 'downloading')
-                    _DownloadBadge(a: a, onTap: () {})
+                    DownloadBadge(a: a, onTap: () {})
                   else
                     Container(
                       width: 52,

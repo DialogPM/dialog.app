@@ -33,6 +33,7 @@ class _CreatePollPageState extends State<CreatePollPage> {
   final _options = [TextEditingController(), TextEditingController()];
   bool _multi = false;
   bool _busy = false;
+  bool _silent = false;
 
   @override
   void dispose() {
@@ -56,7 +57,7 @@ class _CreatePollPageState extends State<CreatePollPage> {
     if (d == null || _busy) return;
     setState(() => _busy = true);
     final replyTo = appData.composing[widget.conversationId]?.replyTo?.id;
-    final m = await attempt(() => backend.pollSend(widget.conversationId, d.question, d.options, multi: _multi, replyTo: replyTo));
+    final m = await attempt(() => backend.pollSend(widget.conversationId, d.question, d.options, multi: _multi, replyTo: replyTo, silent: _silent));
     if (!mounted) return;
     setState(() => _busy = false);
     if (m != null) {
@@ -103,6 +104,7 @@ class _CreatePollPageState extends State<CreatePollPage> {
             ]),
           ),
         ToggleRow(label: tr('poll.multi'), on: _multi, onToggle: () => setState(() => _multi = !_multi), padding: const EdgeInsets.symmetric(vertical: 12)),
+        ToggleRow(label: tr('mobile.silent.send'), on: _silent, onToggle: () => setState(() => _silent = !_silent), padding: const EdgeInsets.symmetric(vertical: 12)),
         Text(tr('poll.visibleHint'), style: ts(12.5, color: t.muted, height: 1.4)),
       ]),
       bottom: Container(

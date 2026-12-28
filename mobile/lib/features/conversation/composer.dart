@@ -21,14 +21,22 @@ import '../../util/mentions.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/emoji_picker.dart';
+import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
 import 'assistant.dart';
 import 'location.dart';
 import 'message_bubble.dart';
 import 'send_media.dart';
+import 'scheduled.dart';
 import 'share_contacts.dart';
 import '../polls/create_poll.dart';
 import 'view_once_text.dart';
+import '../../services/note_recorder.dart';
+import '../../state/calls.dart';
+import '../../state/group_calls.dart';
+import '../../state/video_note_drafts.dart';
+import '../../state/voice_drafts.dart';
+import 'video_note.dart';
 import 'voice.dart';
 
 const _typingRefresh = Duration(seconds: 3);
@@ -50,6 +58,30 @@ class _ComposerState extends ConsumerState<Composer> {
   Timer? _typingTimer;
   Timer? _draftTimer;
   bool _recording = false;
+
+  /// A voice draft is being sent (a second tap on "send" does not send it twice).
+  bool _voiceSending = false;
+
+  /// Recording while the mic button is held (see voice.dart): where the finger went down.
+  Offset? _holdFrom;
+  final _recorder = GlobalKey<VoiceRecorderState>();
+
+  /// What is being recorded is a video message (video_note.dart).
+  bool _recordingNote = false;
+  final _noteRecorder = GlobalKey<VideoNoteRecorderState>();
+
+  HeldRecorder? get _held => _recorder.currentState ?? _noteRecorder.currentState;
+
+  void _startRecording({required bool note, Offset? from}) => setState(() {
+        _holdFrom = from;
+        _recordingNote = note;
+        _recording = true;
+      });
+
+  void _recordingDone() => setState(() {
+        _recording = false;
+        _holdFrom = null;
+      });
   String? _editingId;
   String _beforeEdit = '';
   String? _replyId;
@@ -138,7 +170,7 @@ class _ComposerState extends ConsumerState<Composer> {
     if (value.isEmpty) _stopTyping();
   }
 
-  void _send() {
+  void _send({bool silent = false}) {
     final raw = _text.text;
     final value = raw.trim();
     if (value.isEmpty) return;
@@ -155,8 +187,42 @@ class _ComposerState extends ConsumerState<Composer> {
     _picks = [];
     _dismissed = null;
     if (editing) _beforeEdit = '';
-    unawaited(sendText(id, value, mentions: mentions));
+    unawaited(sendText(id, value, mentions: mentions, silent: silent));
     if (!editing) unawaited(backend.setDraft(id, null).catchError((_) {}));
+  }
+
+  /// Long press on Send: without sound, or later. In the chat with ourselves nobody is notified,
+  /// so only "Send later" is left there; a private reply cannot be scheduled.
+  Future<void> _sendOptions() async {
+    if (widget.conv.noteToSelf) return _sendLater();
+    final how = await askSendHow(context, later: !isPrivateReply(appData.composing[id]?.replyTo, id));
+    if (how == null || !mounted || _editingId != null) return;
+    how.later ? await _sendLater(silent: how.silent) : _send(silent: how.silent);
+  }
+
+  /// "Send later": the text goes at a chosen time from this phone.
+  Future<void> _sendLater({bool silent = false}) async {
+    if (_editingId != null || _text.text.trim().isEmpty) return;
+    if (isPrivateReply(appData.composing[widget.conv.id]?.replyTo, widget.conv.id)) return;
+    final at = await pickSendLater(context);
+    if (at == null || !mounted) return;
+    final raw = _text.text;
+    final value = raw.trim();
+    if (value.isEmpty) return;
+    final lead = raw.length - raw.trimLeft().length;
+    final mentions = [
+      for (final m in collectMentions(raw, _picks))
+        if (m.start - lead >= 0 && m.start - lead + m.length <= value.length) Mention(accountId: m.accountId, start: m.start - lead, length: m.length),
+    ];
+    _stopTyping();
+    _draftTimer?.cancel();
+    final s = await scheduleMessage(conversationId: id, sendAt: at, text: value, mentions: mentions, silent: silent);
+    if (s == null || !mounted) return;
+    _text.clear();
+    _picks = [];
+    _dismissed = null;
+    unawaited(backend.setDraft(id, null).catchError((_) {}));
+    showToast(tr('scheduled.scheduledFor', args: {'when': formatDateTime(at, currentLanguage)}));
   }
 
   /// The agent's "/" commands matching what is typed: "/" at the very start, up to the first
@@ -222,6 +288,13 @@ class _ComposerState extends ConsumerState<Composer> {
     _focus.requestFocus();
   }
 
+  /// The finger holding the mic button was lifted: the recording is sent (unless it was locked).
+  void _letGo() {
+    if (_holdFrom == null) return;
+    _holdFrom = null;
+    _held?.release();
+  }
+
   void _format(String mark) {
     final sel = _text.selection;
     if (!sel.isValid) return;
@@ -258,6 +331,15 @@ class _ComposerState extends ConsumerState<Composer> {
         hidden: !isMobilePlatform,
         onTap: () async {
           final f = await takePhoto();
+          if (f != null && mounted) openSendMedia(context, id, [f], media: true);
+        },
+      ),
+      SheetAction(
+        label: context.t('mobile.recordVideo'),
+        icon: 'video',
+        hidden: !isMobilePlatform,
+        onTap: () async {
+          final f = await recordVideo();
           if (f != null && mounted) openSendMedia(context, id, [f], media: true);
         },
       ),
@@ -425,8 +507,11 @@ class _ComposerState extends ConsumerState<Composer> {
                       id: replyTo.id,
                       senderName: replyTo.outgoing ? 'You' : replyTo.senderName,
                       kind: replyTo.kind,
+                      note: replyTo.isVideoNote,
                       text: replyTo.text ?? replyTo.location?.name,
                       thumbnail: replyTo.attachments.isEmpty ? null : replyTo.attachments.first.thumbnail,
+                      // Reply privately: the group the quoted message comes from.
+                      groupName: replyTo.conversationId != id ? appData.conversations[replyTo.conversationId]?.title : null,
                     ),
                   ),
                 ),
@@ -435,13 +520,85 @@ class _ComposerState extends ConsumerState<Composer> {
           ),
         // The peer's virtual assistant answers: one tap asks for a person.
         if (widget.conv.peerAssistant && !widget.conv.isGroup && editing == null && !_recording) AssistantHumanChip(conv: widget.conv),
-        Padding(
+        // The finger that holds the mic button is followed here: the button itself is replaced
+        // by the recorder as soon as the recording starts.
+        Listener(
+          onPointerMove: (e) {
+            final from = _holdFrom;
+            if (from == null) return;
+            final d = e.position - from;
+            if (d.dy < -60) {
+              _holdFrom = null;
+              _held?.lock();
+            } else if (d.dx.abs() > 110) {
+              _holdFrom = null;
+              _held?.cancel();
+            }
+          },
+          onPointerUp: (_) => _letGo(),
+          onPointerCancel: (_) => _letGo(),
+          child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
-          child: _recording
+          // A voice message recorded and kept to listen to before sending (kept when the chat is left).
+          child: ListenableBuilder(
+            listenable: Listenable.merge([voiceDrafts, videoNoteDrafts]),
+            builder: (context, _) {
+              final draft = voiceDrafts.value[id];
+              final noteDraft = videoNoteDrafts.value[id];
+              if (noteDraft != null && !_recording) {
+                return VideoNoteDraftBar(
+                  conversationId: id,
+                  draft: noteDraft,
+                  onSend: (d) {
+                    // Kept until it is sent, like a voice draft (below).
+                    if (_voiceSending) return;
+                    _voiceSending = true;
+                    unawaited(sendMessage(conversationId: id, attachments: [d.toAttachment()]).then((m) {
+                      if (m != null && identical(videoNoteDrafts.value[id], d)) setVideoNoteDraft(id, null);
+                    }).whenComplete(() => _voiceSending = false));
+                  },
+                );
+              }
+              if (draft != null && !_recording) {
+                return VoiceDraftBar(
+                  conversationId: id,
+                  draft: draft,
+                  onSend: (d) {
+                    // Kept until it is sent: a refused send (attempt() says why) does not lose
+                    // the recording.
+                    if (_voiceSending) return;
+                    _voiceSending = true;
+                    unawaited(sendMessage(conversationId: id, attachments: [d.toAttachment()], viewOnce: d.viewOnce).then((m) {
+                      if (m != null && identical(voiceDrafts.value[id], draft)) setVoiceDraft(id, null);
+                    }).whenComplete(() => _voiceSending = false));
+                  },
+                );
+              }
+              return _recording && _recordingNote
+              ? VideoNoteRecorder(
+                  key: _noteRecorder,
+                  conversationId: id,
+                  holding: _holdFrom != null,
+                  onCancel: _recordingDone,
+                  onSend: (att) {
+                    _recordingDone();
+                    unawaited(sendMessage(conversationId: id, attachments: [att]));
+                  },
+                )
+              : _recording
               ? VoiceRecorder(
-                  onCancel: () => setState(() => _recording = false),
+                  key: _recorder,
+                  conversationId: id,
+                  holding: _holdFrom != null,
+                  onCancel: () => setState(() {
+                    _recording = false;
+                    _holdFrom = null;
+                  }),
                   onSend: (att, viewOnce) {
-                    setState(() => _recording = false);
+                    setState(() {
+                      _recording = false;
+                      _holdFrom = null;
+                    });
                     unawaited(sendMessage(conversationId: id, attachments: [att], viewOnce: viewOnce));
                   },
                 )
@@ -467,7 +624,7 @@ class _ComposerState extends ConsumerState<Composer> {
                             contextMenuBuilder: (context, editable) {
                               final items = [...editable.contextMenuButtonItems];
                               if (!_text.selection.isCollapsed) {
-                                for (final (mark, key) in const [('*', 'format.bold'), ('_', 'format.italic'), ('~', 'format.strike'), ('```', 'format.mono')]) {
+                                for (final (mark, key) in const [('*', 'format.bold'), ('_', 'format.italic'), ('~', 'format.strike'), ('```', 'format.mono'), ('||', 'format.spoiler')]) {
                                   items.add(ContextMenuButtonItem(
                                     label: context.t(key),
                                     onPressed: () {
@@ -495,6 +652,29 @@ class _ComposerState extends ConsumerState<Composer> {
                             ),
                           ),
                         ),
+                        // A video message, with the gestures of the mic button (video_note.dart).
+                        if (!hasText && editing == null && canRecordNotes)
+                          ListenableBuilder(
+                            listenable: Listenable.merge([callState, groupCallState]),
+                            builder: (context, _) => inCall
+                                ? const SizedBox.shrink()
+                                : Padding(
+                                    padding: const EdgeInsets.only(bottom: 5),
+                                    child: GestureDetector(
+                                      key: const ValueKey('record-video-note'),
+                                      onLongPressStart: (d) => _startRecording(note: true, from: d.globalPosition),
+                                      child: SizedBox.square(
+                                        dimension: 34,
+                                        child: Tap(
+                                          onTap: () => _startRecording(note: true),
+                                          radius: BorderRadius.circular(17),
+                                          semanticLabel: context.t('mobile.videoNote.record'),
+                                          child: Center(child: AppIcon('videonote', size: 20, color: t.muted)),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                          ),
                         Padding(
                           padding: const EdgeInsets.only(bottom: 5),
                           child: IconBtn('smile', size: 34, iconSize: 20, round: true, color: t.muted, tooltip: context.t('composer.emoji'), onPressed: _insertEmoji),
@@ -503,18 +683,28 @@ class _ComposerState extends ConsumerState<Composer> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  SizedBox(
+                  GestureDetector(
+                    // Hold the mic to record (let go to send, slide up to lock); a tap records locked.
+                    onLongPressStart: hasText || editing != null
+                        ? null
+                        : (d) => _startRecording(note: false, from: d.globalPosition),
+                    child: SizedBox(
                     width: 44,
                     height: 44,
                     child: Tap(
-                      onTap: hasText || editing != null ? (hasText ? _send : null) : () => setState(() => _recording = true),
+                      onTap: hasText || editing != null ? (hasText ? _send : null) : () => _startRecording(note: false),
+                      onLongPress: hasText && editing == null && !(widget.conv.noteToSelf && isPrivateReply(replyTo, id)) ? () => unawaited(_sendOptions()) : null,
                       color: t.accent.withValues(alpha: (editing != null && !hasText) ? .5 : 1),
                       radius: BorderRadius.circular(22),
                       semanticLabel: context.t(editing != null ? 'common.save' : hasText ? 'composer.send' : 'voice.record'),
                       child: Center(child: AppIcon(editing != null ? 'check' : hasText ? 'send' : 'mic', size: 19, color: t.onAccent)),
                     ),
                   ),
-                ]),
+                  ),
+                ]);
+            },
+          ),
+          ),
         ),
       ]),
     );

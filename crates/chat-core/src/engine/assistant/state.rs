@@ -7,7 +7,7 @@
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::llm::Paused;
+use super::llm::{approval_arguments, Paused};
 use super::tools::HelpRequest;
 use crate::engine::messages::NewMessage;
 use crate::engine::Inner;
@@ -55,7 +55,7 @@ pub(crate) struct PendingApproval {
     pub connector_name: String,
     /// The tool's original name.
     pub tool: String,
-    /// The call's arguments, pretty JSON (capped).
+    /// The call's arguments, pretty JSON.
     pub arguments: String,
     /// The newest message when the reply started.
     pub message_id: String,
@@ -127,7 +127,9 @@ impl Inner {
                 id: p.id.clone(),
                 connector_name: p.connector_name.clone(),
                 tool: p.tool.clone(),
-                arguments: p.arguments.clone(),
+                // From the call that will run, not from the stored text: an older version stored
+                // long arguments shortened.
+                arguments: p.paused.waiting().map(|c| approval_arguments(&c.input)).unwrap_or_else(|| p.arguments.clone()),
             }),
         }
     }

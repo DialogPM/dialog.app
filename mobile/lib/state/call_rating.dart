@@ -42,3 +42,19 @@ List<String> callRatingIssuesFor({required bool video}) =>
 /// kind of call, in the fixed order.
 List<String> callRatingIssuesToSend({required int stars, required bool video, required Set<String> chosen}) =>
     stars > kCallRatingIssuesUpTo ? const [] : [for (final i in callRatingIssuesFor(video: video)) if (chosen.contains(i)) i];
+
+/// After a call that could not connect or dropped, the question comes whatever the count of
+/// calls, at most this often.
+const int kCallRatingTroubleGapMs = 24 * 60 * 60 * 1000;
+
+/// Whether to ask after a call that could not connect or dropped. [lastTroubleAt]: when that
+/// was last asked (ms, 0 = never).
+bool shouldAskAfterTrouble({required int lastTroubleAt, required int now}) =>
+    lastTroubleAt <= 0 || now < lastTroubleAt || now - lastTroubleAt >= kCallRatingTroubleGapMs;
+
+/// Whether "Include technical call statistics" is ticked: as the person set it by hand
+/// ([chosen], kept while the sheet is open whatever the stars), otherwise ticked for a rating of
+/// [kCallRatingIssuesUpTo] stars or less and for the question after a call that could not
+/// connect or dropped ([trouble]); unticked for a good rating and before any star.
+bool callStatsTicked({required int stars, required bool trouble, bool? chosen}) =>
+    chosen ?? (trouble || (stars >= 1 && stars <= kCallRatingIssuesUpTo));

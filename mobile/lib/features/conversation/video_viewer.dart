@@ -1,4 +1,5 @@
-// Full-screen video player for a received or sent video: play / pause, seek, share.
+// Full-screen video player for a received or sent video, or the one of a notice: play / pause,
+// seek, share.
 //
 // Media files are encrypted at rest, and the system player needs a real file: the video plays
 // from a temporary decrypted copy that is deleted when the viewer closes (and by the sweep at
@@ -13,25 +14,43 @@ import 'package:video_player/video_player.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../services/media.dart';
+import '../../services/video_frame.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
 import 'attachments.dart';
 
-void openVideoViewer(BuildContext context, Message message, Attachment a) {
+void openVideoViewer(BuildContext context, Message message, Attachment a) => openVideoFile(
+      context,
+      path: a.localPath,
+      fileName: a.fileName,
+      title: message.outgoing ? context.t('common.you') : message.senderName,
+      at: message.sentAt,
+      onShare: () => shareAttachment(message, a),
+      onCopy: (path) => storeFrameOfOpenVideo(message, a, path),
+    );
+
+/// Plays one of our (encrypted) media files; [title] and [at] say whose it is and from when.
+/// [onCopy] gets the path of the decrypted copy once it plays; the copy goes with the viewer.
+void openVideoFile(BuildContext context,
+    {required String? path, required String fileName, required String title, required int at, required VoidCallback onShare, Future<void> Function(String path)? onCopy}) {
   Navigator.of(context).push(PageRouteBuilder<void>(
     opaque: false,
     barrierColor: Colors.black,
-    pageBuilder: (_, _, _) => VideoViewer(message: message, attachment: a),
+    pageBuilder: (_, _, _) => VideoViewer(path: path, fileName: fileName, title: title, at: at, onShare: onShare, onCopy: onCopy),
     transitionsBuilder: (_, anim, _, child) => FadeTransition(opacity: anim, child: child),
   ));
 }
 
 class VideoViewer extends StatefulWidget {
-  const VideoViewer({super.key, required this.message, required this.attachment});
-  final Message message;
-  final Attachment attachment;
+  const VideoViewer({super.key, required this.path, required this.fileName, required this.title, required this.at, required this.onShare, this.onCopy});
+  final String? path;
+  final String fileName;
+  final String title;
+  final int at;
+  final VoidCallback onShare;
+  final Future<void> Function(String path)? onCopy;
 
   @override
   State<VideoViewer> createState() => _VideoViewerState();
@@ -52,14 +71,13 @@ class _VideoViewerState extends State<VideoViewer> {
   }
 
   Future<void> _open() async {
-    final a = widget.attachment;
-    final path = a.localPath;
+    final path = widget.path;
     if (path == null) {
       setState(() => _failed = true);
       return;
     }
     try {
-      final f = await exportMedia(path, a.fileName.isEmpty ? 'video.mp4' : a.fileName);
+      final f = await exportMedia(path, widget.fileName.isEmpty ? 'video.mp4' : widget.fileName);
       _file = f;
       if (_closed) return await _cleanup();
       final c = VideoPlayerController.file(f);
@@ -70,6 +88,7 @@ class _VideoViewerState extends State<VideoViewer> {
       await c.play();
       _hideSoon();
       if (mounted) setState(() {});
+      if (!_closed) unawaited(widget.onCopy?.call(f.path));
     } catch (e) {
       debugPrint('video: $e');
       if (_closed) return await _cleanup();
@@ -136,7 +155,6 @@ class _VideoViewerState extends State<VideoViewer> {
   @override
   Widget build(BuildContext context) {
     final t = context.tk;
-    final m = widget.message;
     final c = _video;
     final ready = c != null && c.value.isInitialized;
     final Widget body;
@@ -146,7 +164,7 @@ class _VideoViewerState extends State<VideoViewer> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(context.t('mobile.videoFailed'), textAlign: TextAlign.center, style: ts(15, color: Colors.white70)),
           const SizedBox(height: 16),
-          Btn(label: context.t('mobile.share'), onPressed: () => shareAttachment(m, widget.attachment)),
+          Btn(label: context.t('mobile.share'), onPressed: widget.onShare),
         ]),
       );
     } else if (!ready) {
@@ -186,12 +204,12 @@ class _VideoViewerState extends State<VideoViewer> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(m.outgoing ? context.t('common.you') : m.senderName,
+                        Text(widget.title,
                             maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(15, weight: 650, color: Colors.white)),
-                        Text(formatDateTime(m.sentAt, context.lang), style: ts(12, color: Colors.white60)),
+                        Text(formatDateTime(widget.at, context.lang), style: ts(12, color: Colors.white60)),
                       ]),
                     ),
-                    IconBtn('share', color: Colors.white, iconSize: 21, tooltip: context.t('mobile.share'), onPressed: () => shareAttachment(m, widget.attachment)),
+                    IconBtn('share', color: Colors.white, iconSize: 21, tooltip: context.t('mobile.share'), onPressed: widget.onShare),
                   ]),
                 ),
                 const Spacer(),

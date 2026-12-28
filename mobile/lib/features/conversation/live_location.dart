@@ -30,6 +30,7 @@ Future<bool> showLiveLocationSheet(BuildContext context, String conversationId) 
   final t = context.tk;
   final labels = {15 * 60: 'mobile.liveFor15m', 3600: 'mobile.liveFor1h', 8 * 3600: 'mobile.liveFor8h'};
   var chosen = 0;
+  var silent = false;
   await showActionSheet(
     context,
     title: context.t('mobile.liveShare'),
@@ -37,6 +38,15 @@ Future<bool> showLiveLocationSheet(BuildContext context, String conversationId) 
       Text(context.t('mobile.liveShareHint'), style: ts(13, color: t.muted, height: 1.45)),
       const SizedBox(height: 8),
       Text(context.t('mobile.liveForegroundOnly'), style: ts(13, color: t.muted, height: 1.45)),
+      const SizedBox(height: 6),
+      StatefulBuilder(
+        builder: (ctx, set) => ToggleRow(
+          label: ctx.t('mobile.silent.send'),
+          on: silent,
+          onToggle: () => set(() => silent = !silent),
+          padding: const EdgeInsets.symmetric(vertical: 10),
+        ),
+      ),
     ]),
     actions: [
       for (final d in liveDurations) SheetAction(label: context.t(labels[d]!), icon: 'clock', onTap: () => chosen = d),
@@ -44,7 +54,7 @@ Future<bool> showLiveLocationSheet(BuildContext context, String conversationId) 
   );
   if (chosen == 0 || !context.mounted) return false;
   final denied = context.t('mobile.liveDenied');
-  final ok = await startLiveLocation(conversationId, chosen);
+  final ok = await startLiveLocation(conversationId, chosen, silent: silent);
   if (!ok) showToast(denied, error: true);
   return ok;
 }

@@ -70,7 +70,10 @@ password → Argon2id(salt, 64 MiB, t=3) → auth_key (sent) ‖ wrap_key (never
 * Decryption failures trigger a resend request (the sender re-sends the same message id,
   receivers de-duplicate).
 * Attachments: AES-256-CBC + HMAC-SHA256 with a random key per file, uploaded to MinIO through
-  the server; the key and digest travel inside the encrypted message.
+  the server; the key and digest travel inside the encrypted message. A transfer that broke off
+  goes on where it was (`engine/attachment_transfer.rs`, API.md §10): of an upload only the key,
+  IV and server id are kept, of a download only the ciphertext, and nothing is decrypted before
+  the digest of the whole is right.
 
 ## Multi-device sync (vault)
 
@@ -126,6 +129,9 @@ keeps it, 30 days by default). Disappearing messages are never written to the va
   `media-temp/` in temporary mode).
   - **Format:** 64 KiB AES-256-GCM chunks; see `media_crypto.rs`.
   - **Key:** a random media key stored in the password-locked database.
+  - **Interrupted downloads:** `<attachment id>.down.part` holds the ciphertext as the server sent
+    it (encrypted with the attachment's own key, not the media key), for at most 7 days and
+    300 MB in all; it goes with its message and with the rest of `media/`.
   - **Reading:** the UI asks the core for the decrypted bytes (only the requested range for
     audio/video seeking).
   - **Exceptions:** the user's own "save as", and, on mobile, short-lived copies for the share
@@ -138,6 +144,27 @@ keeps it, 30 days by default). Disappearing messages are never written to the va
 * Pinned (24 h / 7 days / 30 days, at most 3 per chat) and starred (7 days) messages are kept
   on this device only, never sent or backed up; they expire on their own and go with their
   message.
+
+## Proxy
+
+The user may enter their own SOCKS5 proxy (`crates/chat-core/src/proxy.rs`), off by default. It is
+one setting per device, usable before logging in, so it lies next to the list of profiles
+(`proxy.json`, readable by its owner only) and outside the databases locked with a password: the
+proxy's own password is not encrypted, and the apps say so. Only the local user sets it, through
+commands that no message, link or server answer reaches; the server is told nothing about it.
+
+- With it on, everything the core sends goes through it: HTTP (attachments, key transparency, map
+  tiles, assistant providers) and the WebSocket. The server's name goes to the proxy unresolved,
+  TLS runs end to end inside the tunnel, and the updater of the desktop app uses the same route.
+  Assistant providers on this computer itself (loopback addresses) are reached directly.
+- It fails closed. When the proxy does not answer there is no direct connection, and the
+  connection state says why (`proxy_unreachable`, `proxy_auth_failed`,
+  `proxy_server_unreachable`). A setting that cannot be read blocks every connection until it is
+  saved again. A change breaks off what is under way over the old route.
+- Not covered: the media of calls and direct file transfers (WebRTC, TURN), pushes (Apple's and
+  Google's own connections), links opened in the browser. Crash reports of the desktop app are
+  not sent while the proxy is on. The web client has no such setting (a browser gives a page no
+  say in how it connects), nor has the watch app.
 
 ## What the server knows
 
@@ -199,5 +226,8 @@ servers belong behind HTTPS.
   identified. The server also sees the sending IP address and timing.
 * Contact discovery by phone uses plain SHA-256 hashes; phone numbers are low-entropy, so a
   malicious server could reverse them. It is optional and off by default.
-* Video calls and group calls are not implemented (1:1 voice calls are, see API section 16).
+* Group calls are peer to peer (mesh, at most 8 devices) unless the server runs the media
+  server for large calls (docs/SFU.md, up to 50): media there stays end-to-end encrypted
+  frame by frame, but the media server sees who is connected to which room, from which IP
+  address, and the sizes and timing of the (encrypted) streams.
 * The server runs as a single instance (WebSocket routing and presence are in-process).

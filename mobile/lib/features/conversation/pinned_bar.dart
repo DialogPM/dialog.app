@@ -1,4 +1,4 @@
-// The chat's pinned messages (this device only), under the header: tap to jump to the shown
+// The chat's pinned messages (the same for everyone in it), under the header: tap to jump to the shown
 // one and move on to the next.
 
 import 'view_once_bubble.dart' show viewOnceLabel;
@@ -75,7 +75,7 @@ class _PinnedBarState extends ConsumerState<PinnedBar> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                   Text(label, style: ts(12.5, weight: 650, color: t.accentText)),
                   Text(
-                    '${widget.conv.isGroup ? '$who: ' : ''}${m.isViewOnce ? viewOnceLabel(m.kind, context.lang) : previewText(m.kind, m.text, context.lang)}',
+                    '${widget.conv.isGroup ? '$who: ' : ''}${m.isViewOnce ? viewOnceLabel(m.kind, context.lang) : previewText(m.kind, m.text, context.lang, note: m.isVideoNote)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: ts(14, color: t.ink),
@@ -85,7 +85,7 @@ class _PinnedBarState extends ConsumerState<PinnedBar> {
             ]),
           ),
         ),
-        IconBtn('x', color: t.muted, tooltip: context.t('pin.unpin'), onPressed: () => pinMessage(m, null)),
+        if (widget.conv.canPin) IconBtn('x', color: t.muted, tooltip: context.t('pin.unpin'), onPressed: () => pinMessage(m, null)),
       ]),
     );
   }

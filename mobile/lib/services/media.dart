@@ -265,11 +265,88 @@ Future<void> deleteTempCopy(String path) async {
     }
     if (!roots.any((r) => real.startsWith('$r/'))) return;
     await File(real).delete();
+    // The folder a picker made for this file alone (kept if something else is in it).
+    final folder = File(real).parent;
+    if (isPickerLeftover(_nameOf(folder), folder: true)) await folder.delete();
   } catch (_) {}
 }
 
 /// The platform's temporary directories (iOS: Library/Caches and tmp).
 Future<Set<String>> _tempRoots() async => {(await getTemporaryDirectory()).path, Directory.systemTemp.path};
+
+String _nameOf(FileSystemEntity e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last;
+
+const _uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+final _pickerFolder = RegExp('^$_uuid\$', caseSensitive: false);
+final _pickerFile = RegExp('^(scaled_.+|$_uuid[0-9]*\\.(jpg|mp4))\$', caseSensitive: false);
+
+/// Whether [name], straight in the temporary directory, was left there by a picker plugin:
+/// `<uuid>/`, the folder of a copy of a picked file; `<uuid><digits>.jpg` or `.mp4`, what the
+/// camera app wrote; `scaled_<name>`, a photo made smaller (image_picker, file_picker on iOS).
+bool isPickerLeftover(String name, {required bool folder}) => (folder ? _pickerFolder : _pickerFile).hasMatch(name);
+
+/// Whether the temporary directory [root] belongs to this app alone. The system's own on a
+/// computer (tests run there) is shared by every program: only names that are surely ours or a
+/// plugin's of ours are touched in it.
+bool _ownRoot(String root) => Platform.isAndroid || Platform.isIOS || root != Directory.systemTemp.path;
+
+// Pickers open now: what they are writing is not swept.
+var _picking = 0;
+
+/// Runs [pick], which opens a picker or the camera. A lock coming on meanwhile (the camera app
+/// was in front for long) leaves the files of the pickers alone.
+Future<T> whilePicking<T>(Future<T> Function() pick) async {
+  _picking++;
+  try {
+    return await pick();
+  } finally {
+    _picking--;
+  }
+}
+
+/// Names of the files and folders the picker plugins have in the temporary directory.
+Future<Set<String>> pickerLeftovers() async {
+  try {
+    final dir = await getTemporaryDirectory();
+    return {
+      for (final e in dir.listSync(followLinks: false))
+        if (isPickerLeftover(_nameOf(e), folder: e is Directory)) _nameOf(e),
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+/// Removes what a picker left since [before] was listed, except the file it returned ([kept]):
+/// the original of a photo it made smaller, a photo or video the user did not keep.
+Future<void> dropPickerLeftovers(Set<String> before, String? kept) async {
+  // By name: the plugin may write the path of the same directory in another way.
+  final keep = {...before, ...?kept?.split('/')};
+  final root = (await getTemporaryDirectory()).path;
+  for (final name in await pickerLeftovers()) {
+    if (keep.contains(name)) continue;
+    try {
+      await File('$root/$name').delete(recursive: true);
+    } catch (_) {}
+  }
+}
+
+/// Where share_plus (Android) copies every file it shares; it empties it only at the next share.
+const _shareCache = 'share_plus';
+
+// Files handed to the share sheet that another app may still be reading.
+var _sharing = 0;
+
+/// A file is about to go to the share sheet: its copy stays until [releaseShareCache].
+void holdShareCache() => _sharing++;
+
+/// The receiving app had its time: the copies go, unless something else is being shared.
+Future<void> releaseShareCache() async {
+  if (--_sharing > 0) return;
+  try {
+    await Directory('${(await getTemporaryDirectory()).path}/$_shareCache').delete(recursive: true);
+  } catch (_) {}
+}
 
 /// Removes the app's temporary files: everything at startup, files older than [olderThan] when
 /// the app locks (a file just picked for the send screen is kept). Only our own folder and the
@@ -296,7 +373,7 @@ Future<void> wipeAppTemp({Duration? olderThan}) async {
       final dir = Directory(r);
       if (!dir.existsSync()) continue;
       for (final e in dir.listSync(followLinks: false)) {
-        final name = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
+        final name = _nameOf(e);
         if (name == 'dialog-tmp' && e is Directory) {
           for (final f in e.listSync(followLinks: false)) {
             // Decrypted copies in use (player, share sheet) are removed by their owner.
@@ -305,6 +382,16 @@ Future<void> wipeAppTemp({Duration? olderThan}) async {
           }
         } else if (name == 'media-open' && olderThan == null) {
           await wipe(e);
+        } else if (name == _shareCache && e is Directory && _ownRoot(r)) {
+          if (olderThan == null) {
+            await wipe(e);
+          } else if (_sharing == 0) {
+            for (final f in e.listSync(followLinks: false)) {
+              await wipe(f);
+            }
+          }
+        } else if (isPickerLeftover(name, folder: e is Directory) && _ownRoot(r)) {
+          if (olderThan == null || _picking == 0) await wipe(e);
         } else if (name == 'file_picker' ||
             name.startsWith('image_picker') ||
             // Files of older versions, written straight into the temporary directory.
@@ -345,6 +432,14 @@ Future<File> newExportFile(String fileName) async {
   return File('${dir.path}/${safe.isEmpty ? 'file' : safe}');
 }
 
+/// The same for something about to be recorded (a video message, services/note_recorder.dart):
+/// on iOS the file cannot be read while the phone is locked, not even by the app.
+Future<File> newRecordingFile(String fileName) async {
+  final f = await newExportFile(fileName);
+  await protectDirectory(f.parent.path, 'complete');
+  return f;
+}
+
 Future<void> discardExport(File f) async {
   _openExports.remove(f.parent.path);
   try {
@@ -361,7 +456,7 @@ Future<void> discardExport(File f) async {
 const kStaleCopyAge = Duration(minutes: 2);
 
 /// Removes plaintext media this app wrote outside the core's folders: decrypted copies
-/// (`media-open`) older than [kStaleCopyAge] that are not in use, and anything in our temporary
+/// (`media-open`, the share sheet's) older than [kStaleCopyAge] that are not in use, and anything in our temporary
 /// folder or the picker plugins' caches (picked copies, voice drafts, contact exports) older than
 /// the retention period. Also drops decrypted bytes cached in memory for files that are gone.
 /// Returns the number of files removed.
@@ -387,8 +482,6 @@ Future<int> sweepTempMedia(Duration retention) async {
     } catch (_) {}
   }
 
-  String nameOf(FileSystemEntity e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last;
-
   // Newest file inside a folder (a copy folder holds one file).
   Duration folderAge(Directory d) {
     var newest = age(d);
@@ -404,7 +497,7 @@ Future<int> sweepTempMedia(Duration retention) async {
   try {
     final ours = await appTempDir();
     for (final e in ours.listSync(followLinks: false)) {
-      if (e is Directory && nameOf(e) == 'media-open') {
+      if (e is Directory && _nameOf(e) == 'media-open') {
         for (final copy in e.listSync(followLinks: false)) {
           if (_openExports.contains(copy.path)) continue;
           if ((copy is Directory ? folderAge(copy) : age(copy)) > kStaleCopyAge) await remove(copy);
@@ -419,12 +512,18 @@ Future<int> sweepTempMedia(Duration retention) async {
       final dir = Directory(r);
       if (!dir.existsSync()) continue;
       for (final e in dir.listSync(followLinks: false)) {
-        final name = nameOf(e);
+        final name = _nameOf(e);
         final pluginCache = name == 'file_picker' || name.startsWith('image_picker');
         final legacy = RegExp(r'^(pick-\d+-|contacts-\d+\.vcf$|voice-\d+\.m4a$)').hasMatch(name);
         if (name == 'media-open' && e is Directory) {
           // Copies of older versions, straight in the temporary directory.
           if (folderAge(e) > kStaleCopyAge) await remove(e);
+        } else if (name == _shareCache && e is Directory && _ownRoot(r)) {
+          for (final f in e.listSync(followLinks: false)) {
+            if (_sharing == 0 && age(f) > kStaleCopyAge) await remove(f);
+          }
+        } else if (isPickerLeftover(name, folder: e is Directory) && _ownRoot(r)) {
+          if (_picking == 0 && (e is Directory ? folderAge(e) : age(e)) > retention) await remove(e);
         } else if (pluginCache && e is Directory) {
           for (final f in e.listSync(followLinks: false)) {
             if ((f is Directory ? folderAge(f) : age(f)) > retention) await remove(f);

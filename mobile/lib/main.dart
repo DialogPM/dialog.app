@@ -26,11 +26,14 @@ import 'services/security.dart';
 import 'src/rust/api/core.dart' as core;
 import 'src/rust/frb_generated.dart';
 import 'state/actions.dart';
+import 'state/call_identity.dart';
 import 'state/call_system.dart';
 import 'state/events.dart';
 import 'state/prefs.dart';
 import 'state/push_handling.dart';
+import 'state/system_call_back.dart';
 import 'app/nav.dart';
+import 'services/share_in.dart';
 import 'services/user_links.dart';
 
 const _dbKeyName = 'chatapp_db_key';
@@ -92,15 +95,21 @@ Future<void> main() async {
   }
 
   if (startError == null) {
-    await Notifications.instance.init(channelName: tr('settings.notifications.title'), callChannelName: tr('call.incomingTitle'));
+    await Notifications.instance.init(channelName: tr('settings.notifications.title'), callChannelName: tr('call.incomingTitle'), quietChannelName: tr('mobile.silent.sent'));
     Notifications.instance.onOpen = openChatFromNotification;
     // Pushes, notification actions and CallKit (no-ops without Firebase / VoIP credentials).
     initPushHandling();
     // Android: foreground service + proximity lock while a call is in progress.
     initCallSystem();
+    // "Show who is calling" / "Calls in the phone's call history", and calls placed from the
+    // phone's call history (before the VoIP bridge starts: it hands over what started the app).
+    initCallIdentity();
+    systemCallBack.start();
     await Push.instance.init();
     // Username links (https://dialog.pm/@name) that open the app.
     unawaited(userLinks.start());
+    // Text and files shared from other apps (Android).
+    unawaited(shareIn.start());
     // Screenshot notices of view-once and disappearing messages (iOS, Android 14+).
     startScreenCaptureNotices();
     onSessionStarted = () {

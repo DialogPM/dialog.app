@@ -2,7 +2,6 @@
 // the encryption notice, typing indicator, jump-to-message and a scroll-to-bottom button.
 
 import 'dart:async';
-import 'dart:ui' show PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +17,7 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
 import '../sessions/sessions.dart' show SessionEmptyState;
 import 'agent_status.dart';
+import 'chat_backdrop.dart';
 import 'message_bubble.dart';
 
 const _groupGapMs = 10 * 60000;
@@ -64,30 +64,6 @@ List<_Row> _buildRows(List<String> ids, Map<String, Message> messages, bool comp
     prev = m;
   }
   return rows;
-}
-
-/// Dotted wallpaper of direction A (radial dots on a 20px grid).
-class _WallPainter extends CustomPainter {
-  const _WallPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = Paint()
-      ..color = color
-      ..strokeWidth = 2.1
-      ..strokeCap = StrokeCap.round;
-    final pts = <Offset>[];
-    for (double y = 10; y < size.height; y += 20) {
-      for (double x = 10; x < size.width; x += 20) {
-        pts.add(Offset(x, y));
-      }
-    }
-    canvas.drawPoints(PointMode.points, pts, p);
-  }
-
-  @override
-  bool shouldRepaint(_WallPainter old) => old.color != color;
 }
 
 class MessageList extends ConsumerStatefulWidget {
@@ -246,12 +222,7 @@ class _MessageListState extends ConsumerState<MessageList> {
 
     return Stack(children: [
       Positioned.fill(
-        child: RepaintBoundary(
-          child: CustomPaint(
-            painter: t.wallDot == null ? null : _WallPainter(t.wallDot!),
-            child: ColoredBox(color: Colors.transparent, child: Container()),
-          ),
-        ),
+        child: ChatBackdrop(conversationId: widget.conversationId),
       ),
       Positioned.fill(child: body),
       if (sessionEmpty) const Positioned.fill(child: IgnorePointer(child: SessionEmptyState())),

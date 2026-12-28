@@ -464,6 +464,9 @@ impl Inner {
         })?;
         let live = LiveLocation { until: now + req.duration_secs * 1000, accuracy: clean_accuracy(req.accuracy) };
         self.store_live(&id, &conv.id, &me, device, &live, now)?;
+        if req.silent {
+            self.mark_silent(&id)?;
+        }
         self.db.borrow().conn.execute(
             "UPDATE live_locations SET sent_lat = ?2, sent_lng = ?3, sent_local_at = ?4 WHERE message_id = ?1",
             params![id, req.lat, req.lng, now],

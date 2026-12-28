@@ -1,6 +1,7 @@
 // Start screen: the accounts saved on this phone (profile_picker.dart), then welcome (with the
 // server choice), create an account (password, then the recovery phrase), log in (password or QR
-// from another device), recover with the 24 words, or open a hidden account by its number.
+// from another device), recover with the 24 words, continue with a passkey (add this phone or
+// recover), or open a hidden account by its number.
 
 import 'dart:async';
 
@@ -9,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/globals.dart';
+import '../settings/backups_card.dart' show offerRestoreAfterLogin;
+import '../settings/passkeys_page.dart' show passkeyErrorText;
 import '../../core/backend.dart' show parseError;
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
@@ -20,16 +23,21 @@ import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
 import '../devices/link_device.dart';
+import '../settings/proxy_page.dart';
 import 'profile_picker.dart';
+import '../../services/passkeys.dart';
 import '../../services/remote_wipe.dart';
 
-enum _Step { welcome, register, login, recover, other }
+enum _Step { welcome, register, login, recover, passkey, other }
 
 class Onboarding extends ConsumerStatefulWidget {
-  const Onboarding({super.key, required this.defaultServer, this.resumeAccount, this.resumeMnemonic, this.resumeSeedPassphrase = false});
+  const Onboarding({super.key, required this.defaultServer, this.resumeAccount, this.resumeMnemonic, this.resumeSeedPassphrase = false, this.resumeReplaced = false});
 
   /// The resumed account has a seed passphrase (it is not among the words shown).
   final bool resumeSeedPassphrase;
+
+  /// The words are new ones after a recovery (they replace the old ones), not those of a new account.
+  final bool resumeReplaced;
 
   final String defaultServer;
 
@@ -111,17 +119,20 @@ class _OnboardingState extends ConsumerState<Onboarding> {
           resumeAccount: widget.resumeAccount,
           resumeMnemonic: widget.resumeMnemonic,
           resumeSeedPassphrase: widget.resumeSeedPassphrase,
+          resumeReplaced: widget.resumeReplaced,
           onStage: (s) => setState(() => _regStage = s),
         );
       case _Step.login:
-        content = _LoginForm(serverUrl: _serverUrl, onBack: _back, onRecover: () => setState(() => _step = _Step.recover));
+        content = _LoginForm(serverUrl: _serverUrl, onBack: _back, onRecover: () => setState(() => _step = _Step.recover), onPasskey: () => setState(() => _step = _Step.passkey));
       case _Step.recover:
         content = _RecoverForm(serverUrl: _serverUrl, onBack: () => setState(() => _step = _Step.login));
+      case _Step.passkey:
+        content = PasskeyFlow(serverUrl: _serverUrl, onBack: () => setState(() => _step = _Step.login));
     }
     return PopScope(
       canPop: _step == _Step.welcome || widget.resumeAccount != null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) setState(() => _step = _step == _Step.recover ? _Step.login : _Step.welcome);
+        if (!didPop) setState(() => _step = _step == _Step.recover || _step == _Step.passkey ? _Step.login : _Step.welcome);
       },
       child: Scaffold(
         backgroundColor: t.canvas,
@@ -132,7 +143,7 @@ class _OnboardingState extends ConsumerState<Onboarding> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  OnboardingTopBar(steps: _step == _Step.register ? _regStage : null),
+                  OnboardingTopBar(steps: _step == _Step.register && !widget.resumeReplaced ? _regStage : null),
                   const SizedBox(height: 22),
                   const _MobileBrand(),
                   const _LoggedOutNotice(),
@@ -193,7 +204,7 @@ class OnboardingTopBar extends ConsumerWidget {
             );
             if (code != null) ref.read(prefsProvider.notifier).setLanguage(code);
           },
-          child: Text(context.lang.toUpperCase(), style: ts(12.5, weight: 700, color: t.muted)),
+          child: Text(languageMark(context.lang), style: ts(12.5, weight: 700, color: t.muted)),
         ),
       ),
       const SizedBox(width: 8),
@@ -395,6 +406,14 @@ class _WelcomeState extends State<_Welcome> {
     }
   }
 
+  // Another way to the server: what was found over the old one no longer counts.
+  void _proxyChanged() {
+    if (!mounted) return;
+    setState(() => _testError = _checkError = null);
+    widget.onServer(widget.serverUrl, null);
+    WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _check() : null);
+  }
+
   void _reset() {
     setState(() {
       _editing = false;
@@ -536,6 +555,17 @@ class _WelcomeState extends State<_Welcome> {
           ]),
         ),
       ],
+      _gap(10),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: LinkBtn(
+          label: context.t('proxy.open'),
+          color: t.muted,
+          fontSize: 12.5,
+          underline: true,
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ProxyPage(serverUrl: widget.serverUrl, onSaved: _proxyChanged))),
+        ),
+      ),
     ]);
   }
 }
@@ -551,10 +581,12 @@ class _RegisterFlow extends StatefulWidget {
     this.resumeAccount,
     this.resumeMnemonic,
     this.resumeSeedPassphrase = false,
+    this.resumeReplaced = false,
     required this.onStage,
   });
 
   final bool resumeSeedPassphrase;
+  final bool resumeReplaced;
 
   final String serverUrl;
   final VoidCallback onBack;
@@ -635,9 +667,9 @@ class _RegisterFlowState extends State<_RegisterFlow> {
     });
     try {
       await backend.confirmMnemonicSaved();
-      // Next: name, username and appearance (setup_screen.dart).
+      // Next: name, username and appearance (setup_screen.dart); a recovered account has them.
       final id = _result?.account.accountId;
-      if (id != null) prefsNotifier.update((p) => p.copyWith(setupPending: {...p.setupPending, id}));
+      if (id != null && !widget.resumeReplaced) prefsNotifier.update((p) => p.copyWith(setupPending: {...p.setupPending, id}));
       await enterApp();
     } catch (e) {
       if (mounted) {
@@ -761,6 +793,7 @@ class _RegisterFlowState extends State<_RegisterFlow> {
       _gap(4),
       Text(context.t('onboarding.seed.subtitle'), style: ts(13.5, color: t.muted, height: 1.5)),
       _gap(),
+      if (widget.resumeReplaced) ...[NoticeBox(tone: 'warn', icon: 'alert', text: context.t('onboarding.seed.replaced')), _gap()],
       SeedGrid(words: r.mnemonic),
       if (r.seedPassphrase) ...[_gap(), NoticeBox(tone: 'warn', icon: 'alert', text: context.t('onboarding.seedPass.notShown'))],
       _gap(),
@@ -791,11 +824,12 @@ class _RegisterFlowState extends State<_RegisterFlow> {
 // ---------------------------------------------------------------------------
 
 class _LoginForm extends StatefulWidget {
-  const _LoginForm({required this.serverUrl, required this.onBack, required this.onRecover});
+  const _LoginForm({required this.serverUrl, required this.onBack, required this.onRecover, required this.onPasskey});
 
   final String serverUrl;
   final VoidCallback onBack;
   final VoidCallback onRecover;
+  final VoidCallback onPasskey;
 
   @override
   State<_LoginForm> createState() => _LoginFormState();
@@ -812,9 +846,19 @@ class _LoginFormState extends State<_LoginForm> {
   // The account requires approval of new logins: waiting for one of its devices.
   bool _awaitingApproval = false;
   bool _approvalCancelled = false;
+  // The phone can use passkeys (services/passkeys.dart).
+  bool _passkeys = false;
 
   bool get _valid =>
       digitsOnly(_number.text).length == 16 && _password.text.isNotEmpty && (!_needCode || digitsOnly(_code.text).length == 6);
+
+  @override
+  void initState() {
+    super.initState();
+    passkeysAvailable().then((v) {
+      if (mounted && v) setState(() => _passkeys = true);
+    });
+  }
 
   @override
   void dispose() {
@@ -838,6 +882,8 @@ class _LoginFormState extends State<_LoginForm> {
         deviceName: defaultDeviceName(),
         totp: _needCode ? digitsOnly(_code.text) : null,
       );
+      // Signed in: a backup file can be restored before the app opens (engine/backup.rs).
+      if (mounted) await offerRestoreAfterLogin(context);
       await enterApp();
     } catch (e) {
       if (mounted && parseError(e).code == 'approval_required') {
@@ -866,6 +912,7 @@ class _LoginFormState extends State<_LoginForm> {
     });
     try {
       await backend.loginWaitApproval();
+      if (mounted) await offerRestoreAfterLogin(context);
       await enterApp();
     } catch (e) {
       if (!mounted || _approvalCancelled) return;
@@ -956,8 +1003,192 @@ class _LoginFormState extends State<_LoginForm> {
         fontSize: 14.5,
         onPressed: () => showLinkDevice(context, newDevice: true, serverUrl: widget.serverUrl),
       ),
+      if (_passkeys) ...[
+        _gap(10),
+        Btn(
+          key: const ValueKey('passkey-continue'),
+          label: context.t('passkey.continue'),
+          icon: 'fingerprint',
+          kind: BtnKind.secondary,
+          height: 48,
+          fontSize: 14.5,
+          onPressed: widget.onPasskey,
+        ),
+      ],
       _gap(),
       LinkBtn(label: context.t('onboarding.login.recover'), onPressed: widget.onRecover),
+    ]);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// continue with a passkey
+// ---------------------------------------------------------------------------
+
+/// Asks for the passkey right away, then lets the user choose: add this phone (everything else
+/// of the account stays as it is) or recover the account (a new password, as with the 24 words).
+class PasskeyFlow extends StatefulWidget {
+  const PasskeyFlow({super.key, required this.serverUrl, required this.onBack});
+
+  final String serverUrl;
+  final VoidCallback onBack;
+
+  @override
+  State<PasskeyFlow> createState() => _PasskeyFlowState();
+}
+
+class _PasskeyFlowState extends State<PasskeyFlow> {
+  /// The server takes an answer of the passkey for 5 minutes after the challenge was asked for.
+  static const _fresh = Duration(minutes: 4);
+
+  final _pair = PasswordPair();
+  String _challenge = '';
+  Json? _assertion;
+  final _age = Stopwatch();
+  bool _recovering = false;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_ask());
+  }
+
+  @override
+  void dispose() {
+    _pair.dispose();
+    super.dispose();
+  }
+
+  /// The system's dialog; true once the passkey answered.
+  Future<bool> _ask() async {
+    setState(() {
+      _assertion = null;
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final options = await backend.passkeyRecoverBegin(widget.serverUrl);
+      _age
+        ..reset()
+        ..start();
+      final assertion = await usePasskey(options);
+      if (!mounted) return false;
+      setState(() {
+        _challenge = '${options['challenge']}';
+        _assertion = assertion;
+        _busy = false;
+      });
+      return true;
+    } catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _error = passkeyErrorText(e);
+        _busy = false;
+      });
+      return false;
+    }
+  }
+
+  Future<void> _run(Future<void> Function(Json assertion) action) async {
+    if (_busy) return;
+    // Too much time spent choosing: the passkey is asked again.
+    if (_age.elapsed > _fresh && !await _ask()) return;
+    final assertion = _assertion;
+    if (assertion == null || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await action(assertion);
+      await enterApp();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        // The server takes each answer once.
+        _assertion = null;
+        _error = passkeyErrorText(e);
+        _busy = false;
+      });
+    }
+  }
+
+  // Then the app asks for the account password to lock the data, as after linking by QR code.
+  Future<void> _addPhone() => _run((a) => backend.passkeyAddDevice(
+        serverUrl: widget.serverUrl,
+        challenge: _challenge,
+        assertion: a,
+        deviceName: defaultDeviceName(),
+      ));
+
+  // Then the app shows the new 24 words, as after recovering with the old ones.
+  Future<void> _recover() => _run((a) => backend.passkeyRecover(
+        serverUrl: widget.serverUrl,
+        challenge: _challenge,
+        assertion: a,
+        newPassword: _pair.password.text,
+        deviceName: defaultDeviceName(),
+      ));
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tk;
+    if (_assertion == null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        BackLink(onPressed: widget.onBack),
+        _gap(),
+        _Heading(context.t('passkey.title'), context.t('passkey.use')),
+        if (_error != null) ...[_gap(12), _errorText(context, _error)],
+        _gap(),
+        Btn(label: context.t('passkey.continue'), icon: 'fingerprint', busy: _busy, onPressed: _ask),
+      ]);
+    }
+    if (_recovering) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        BackLink(onPressed: () => setState(() => _recovering = false)),
+        _gap(),
+        _Heading(context.t('onboarding.recover.title'), context.t('passkey.recoverHint')),
+        _gap(),
+        PasswordPairFields(pair: _pair, large: true, onChanged: () => setState(() {})),
+        _gap(),
+        Btn(label: context.t('onboarding.recover.submit'), icon: 'key', busy: _busy, onPressed: _pair.valid ? _recover : null),
+      ]);
+    }
+    Widget choice(String title, String hint, Widget button) => Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: t.pane, borderRadius: BorderRadius.circular(t.rCard), border: Border.all(color: t.line)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(title, style: ts(17, weight: 700, color: t.ink)),
+            _gap(4),
+            Text(hint, style: ts(13.5, color: t.muted, height: 1.5)),
+            _gap(14),
+            button,
+          ]),
+        );
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      BackLink(onPressed: widget.onBack),
+      _gap(),
+      Text(context.t('passkey.choose'), style: ts(27, weight: 700, color: t.ink, letterSpacing: -0.54)),
+      _gap(),
+      choice(
+        context.t('passkey.addPhone'),
+        context.t('passkey.addPhoneHint'),
+        Btn(key: const ValueKey('passkey-add-phone'), label: context.t('passkey.addPhone'), icon: 'devices', busy: _busy, onPressed: _addPhone),
+      ),
+      _gap(12),
+      choice(
+        context.t('onboarding.recover.title'),
+        context.t('passkey.recoverHint'),
+        Btn(
+          key: const ValueKey('passkey-recover'),
+          label: context.t('onboarding.recover.submit'),
+          icon: 'key',
+          kind: BtnKind.secondary,
+          onPressed: _busy ? null : () => setState(() => _recovering = true),
+        ),
+      ),
     ]);
   }
 }

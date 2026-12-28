@@ -77,6 +77,7 @@ impl Inner {
         let s = self.session()?;
         let info = s.api.info().await?;
         self.db.borrow().kv_set_json("max_attachment_bytes", &info.max_attachment_bytes)?;
+        self.db.borrow().kv_set_json("attachment_resumable", &info.attachment_resumable)?;
         if let Some(root) = info.sealed_sender_trust_root {
             let key = unb64(&root)?;
             PublicKey::deserialize(&key)?;

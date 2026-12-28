@@ -5,6 +5,8 @@
 //! same crate is used by the desktop app today and by the mobile apps later.
 
 pub mod api;
+mod attachment_stream;
+pub mod backup_format;
 pub mod content;
 pub mod crypto;
 pub mod db;
@@ -12,10 +14,12 @@ pub mod engine;
 pub mod guard;
 pub mod keytrans;
 pub mod media_crypto;
+pub mod media_scrub;
 pub mod error;
 pub mod model;
 pub mod platform;
 pub mod profiles;
+pub mod proxy;
 pub mod revocation;
 pub mod rpc;
 pub mod sanitize;

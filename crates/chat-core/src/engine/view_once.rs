@@ -28,7 +28,9 @@
 //! disappearing timer and after 30 days.
 //!
 //! The sender is told "opened" through the `Viewed` receipt, which, like read receipts, is
-//! sent only when the recipient has read receipts on.
+//! sent only when the recipient has read receipts on. In a chat read without receipts
+//! (engine/chat_alerts.rs) it is held back like the read receipts, and goes with them when
+//! that mode ends; our own other devices are told at once either way.
 //!
 //! Voice notes are played once the same way: the apps play the decrypted bytes from memory
 //! (desktop: a blob URL) or a private temporary copy deleted when playback ends (mobile), and
@@ -298,12 +300,19 @@ impl Inner {
     fn view_once_opened(self: &Rc<Self>, row: &super::messages::MessageRow) -> Result<()> {
         let id = row.id.as_str();
         self.set_view_once_state(id, OPENED)?;
-        self.db.borrow().conn.execute("UPDATE messages SET read_local = 1 WHERE id = ?1", [id])?;
-        self.recount_unread(&row.conversation_id)?;
+        // Reading without receipts (engine/chat_alerts.rs): like everything read in that mode,
+        // the message stays unread and the sender is told nothing now. Its "opened" receipt
+        // goes with the read receipts when the mode ends (`after_mark_read`). Our other
+        // devices are still told below: a view-once message is opened once, on one device.
+        let incognito = self.read_incognito(&row.conversation_id);
+        if !incognito {
+            self.db.borrow().conn.execute("UPDATE messages SET read_local = 1 WHERE id = ?1", [id])?;
+            self.recount_unread(&row.conversation_id)?;
+        }
         // The sender learns it was opened, like a read receipt (same privacy setting, never to
         // message requests or blocked accounts).
         let sender = row.sender_account_id.clone();
-        if self.privacy()?.read_receipts && self.conversation_accepted_id(&row.conversation_id) && !self.is_blocked(&sender) {
+        if !incognito && self.privacy()?.read_receipts && self.conversation_accepted_id(&row.conversation_id) && !self.is_blocked(&sender) {
             self.enqueue(&Job::Account {
                 account_id: sender.clone(),
                 content: Content::Receipt { kind: ReceiptKind::Viewed, ids: vec![id.to_string()] },
@@ -327,6 +336,16 @@ impl Inner {
         self.emit_message(id, false);
         self.emit_conversation(&row.conversation_id);
         Ok(())
+    }
+
+    /// Whether `id` is a received view-once message that was opened here (`after_mark_read`
+    /// then sends its "opened" receipt, held back while reading without receipts).
+    pub(super) fn view_once_opened_unread(&self, id: &str) -> bool {
+        self.db
+            .borrow()
+            .conn
+            .query_row("SELECT view_once FROM messages WHERE id = ?1 AND outgoing = 0", [id], |r| r.get::<_, i64>(0))
+            .is_ok_and(|state| state == OPENED)
     }
 
     /// The viewer closed: the media or text is erased for good.
@@ -524,6 +543,86 @@ mod tests {
         assert!(limit_view_once_fields(&mut plain));
         assert!(!plain.view_once);
         assert!(valid_visible_for(0) && valid_visible_for(30) && !valid_visible_for(31));
+    }
+
+    /// Reading without receipts (engine/chat_alerts.rs): opening a view-once message tells the
+    /// sender nothing and leaves it unread, disappearing messages start their timers anyway,
+    /// and the receipts held back go when the mode ends.
+    #[tokio::test]
+    async fn reading_without_receipts_sends_none_and_starts_the_timers() {
+        use crate::engine::{Core, CoreConfig, EventSink};
+        struct NoEvents;
+        impl EventSink for NoEvents {
+            fn emit(&self, _: &str, _: serde_json::Value) {}
+        }
+        const PEER: &str = "11111111-1111-4111-8111-111111111111";
+        const ONCE: &str = "00000000-0000-4000-8000-000000000001";
+        const TIMED: &str = "00000000-0000-4000-8000-000000000002";
+        const ONCE2: &str = "00000000-0000-4000-8000-000000000003";
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start(CoreConfig {
+            data_dir: dir.path().to_path_buf(),
+            db_key: [5u8; 32],
+            default_server_url: String::new(),
+            platform: "test".into(),
+            events: std::sync::Arc::new(NoEvents),
+        })
+        .unwrap();
+        core.run(|i| async move {
+            let insert = |id: &str, body: &str, view_once: i64, expires_in: i64| {
+                i.db.borrow().conn.execute(
+                    "INSERT INTO messages (id, conversation_id, sender_account_id, outgoing, kind, body, status, sent_at, received_at, view_once, expires_in)
+                     VALUES (?1, 'd', ?2, 0, 'text', ?3, 'delivered', 1, 1, ?4, ?5)",
+                    params![id, PEER, body, view_once, expires_in],
+                )
+            };
+            {
+                let db = i.db.borrow();
+                db.conn.execute("INSERT INTO contacts (account_id, number, updated_at) VALUES (?1, '1234567812345678', 0)", [PEER])?;
+                db.conn.execute("INSERT INTO conversations (id, kind, peer_account_id, created_at, updated_at, accepted) VALUES ('d', 'direct', ?1, 0, 0, 1)", [PEER])?;
+            }
+            insert(ONCE, "the secret", UNOPENED, 0)?;
+            insert(TIMED, "gone in a minute", 0, 60)?;
+            // Receipts queued for the sender, by kind.
+            let receipts = |kind: &str| -> i64 {
+                let like = format!(r#"%"t":"receipt"%"kind":"{kind}"%"#);
+                i.db.borrow().conn.query_row("SELECT COUNT(*) FROM outbox WHERE job LIKE '%\"k\":\"account\"%' AND job LIKE ?1", [like], |r| r.get(0)).unwrap()
+            };
+            let unread = |id: &str| -> bool { i.db.borrow().conn.query_row("SELECT read_local = 0 FROM messages WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+
+            i.set_read_incognito("d", true)?;
+            // The chat is opened: nothing is marked read, no receipt; the timer starts.
+            i.mark_read("d")?;
+            assert!(unread(TIMED) && unread(ONCE));
+            let timed = i.message_row(TIMED)?.unwrap();
+            let left = timed.expires_at.expect("the disappearing timer starts when the message is read without receipts") - now_ms();
+            assert!((0..=60_000).contains(&left), "{left}");
+            // The view-once message is opened: the sender is not told.
+            assert_eq!(i.open_view_once_text(ONCE)?.text, "the secret");
+            assert_eq!(i.message_row(ONCE)?.unwrap().view_once, OPENED);
+            assert_eq!(receipts("viewed") + receipts("read"), 0, "no receipt goes out while reading without receipts");
+            assert!(unread(ONCE), "it stays unread, like everything read in this mode");
+            // Our own devices are told all the same: it is opened once, on one device.
+            let synced: i64 = i.db.borrow().conn.query_row("SELECT COUNT(*) FROM outbox WHERE job LIKE '%own_devices%' AND job LIKE '%view_once_opened%'", [], |r| r.get(0))?;
+            assert_eq!(synced, 1);
+            // Opened once: not again.
+            assert!(i.open_view_once_text(ONCE).is_err());
+
+            // The mode ends: the chat is read as usual, and the receipts held back go.
+            i.set_read_incognito("d", false)?;
+            i.mark_read("d")?;
+            assert!(!unread(ONCE) && !unread(TIMED));
+            assert_eq!((receipts("viewed"), receipts("read")), (1, 1), "opened for the view-once message, read for the other");
+
+            // Without the mode the sender is told at once.
+            insert(ONCE2, "another", UNOPENED, 0)?;
+            i.open_view_once_text(ONCE2)?;
+            assert_eq!(receipts("viewed"), 2);
+            assert!(!unread(ONCE2));
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

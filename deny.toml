@@ -38,6 +38,15 @@ ignore = [
     { id = "RUSTSEC-2026-0369", reason = "updater unpacks only signature-verified archives" },
     { id = "RUSTSEC-2026-0429", reason = "updater unpacks only signature-verified archives" },
     { id = "RUSTSEC-2026-0545", reason = "updater unpacks only signature-verified archives" },
+    # curve25519-dalek 3.2.0 and rand 0.7.3 come only with the old release of the reference
+    # library that libdialog's classic-handshake test is compared against
+    # (crates/libdialog/Cargo.toml, [dev-dependencies]): compiled into that test binary, never
+    # into the library, an app or the server, and its keys are made for the test and thrown
+    # away. The fixes exist only in generations that release was not written for. The copies
+    # the apps are built with (curve25519-dalek 4.1.3 and 5.1.0, rand 0.9.5 and 0.10.3) are at
+    # fixed versions: if one of these two is reported again for them, remove the entry.
+    { id = "RUSTSEC-2024-0344", reason = "3.2.0 only under a test-only dependency of libdialog" },
+    { id = "RUSTSEC-2026-0097", reason = "0.7.3 only under a test-only dependency of libdialog" },
     { id = "RUSTSEC-2026-0548", reason = "updater unpacks only signature-verified archives" },
     # chrono is marked unmaintained and has no patched release; chat-core uses it only to read
     # the local time (assistant schedule, names of recordings). To be replaced.

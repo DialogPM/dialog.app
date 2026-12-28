@@ -13,7 +13,10 @@
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
+		7B57AC3091EEE0B36F67C965 /* TransferFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90AB9C2760ECC740BCE8D319 /* TransferFiles.swift */; };
 		8004420AF1C356B077602D5E /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F797700F1B16F57F6482CE04 /* Pods_Runner.framework */; };
+		815541DA8EEF49F56FE4CC7E /* TransferCipher.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8AD5D158EDAB9FAF004DA31 /* TransferCipher.swift */; };
+		5A1C7E0D3B9F48A2C6D4E101 /* Passkeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1C7E0D3B9F48A2C6D4E102 /* Passkeys.swift */; };
 		888A24D248EA915649FB7294 /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6CA6A488DCE0483732670B20 /* Pods_RunnerTests.framework */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
@@ -60,6 +63,7 @@
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		8013CFE4A122CAF5FCBD5A83 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
+		90AB9C2760ECC740BCE8D319 /* TransferFiles.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TransferFiles.swift; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
 		97C146EE1CF9000F007C117D /* Runner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Runner.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -91,9 +95,34 @@
 		C0A1B2C3D4E5F60718293A61 /* bn */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = bn; path = bn.lproj/Localizable.strings; sourceTree = "<group>"; };
 		C0A1B2C3D4E5F60718293A62 /* bg */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = bg; path = bg.lproj/Localizable.strings; sourceTree = "<group>"; };
 		C0A1B2C3D4E5F60718293A63 /* fi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fi; path = fi.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A70 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A71 /* ur */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ur; path = ur.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A72 /* ms */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ms; path = ms.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A73 /* cs */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = cs; path = cs.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A74 /* hr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = hr; path = hr.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A75 /* sq */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = sq; path = sq.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A76 /* uz */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = uz; path = uz.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A77 /* el */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = el; path = el.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A78 /* hu */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = hu; path = hu.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A79 /* lv */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = lv; path = lv.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A7A /* am */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = am; path = am.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A80 /* th */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = th; path = th.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A81 /* he */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = he; path = he.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A82 /* sw */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = sw; path = sw.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A83 /* fil */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fil; path = fil.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A84 /* ta */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ta; path = ta.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A85 /* sv */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = sv; path = sv.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A86 /* da */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = da; path = da.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A87 /* nb */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = nb; path = nb.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A88 /* sk */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = sk; path = sk.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A89 /* sr-Latn */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "sr-Latn"; path = "sr-Latn.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A8A /* kk */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = kk; path = kk.lproj/Localizable.strings; sourceTree = "<group>"; };
+		C0A1B2C3D4E5F60718293A8B /* te */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = te; path = te.lproj/Localizable.strings; sourceTree = "<group>"; };
 		D1A10E5C0000000000000001 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 		D1A10E5C0000000000000011 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		D7E9CBD29685C91098D0FF90 /* Pods-RunnerTests.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.profile.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.profile.xcconfig"; sourceTree = "<group>"; };
+		D8AD5D158EDAB9FAF004DA31 /* TransferCipher.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TransferCipher.swift; sourceTree = "<group>"; };
+		5A1C7E0D3B9F48A2C6D4E102 /* Passkeys.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Passkeys.swift; sourceTree = "<group>"; };
 		F2F9F3E7F409F3C9BB564088 /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
 		F797700F1B16F57F6482CE04 /* Pods_Runner.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Runner.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -189,6 +218,9 @@
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
+				D8AD5D158EDAB9FAF004DA31 /* TransferCipher.swift */,
+				5A1C7E0D3B9F48A2C6D4E102 /* Passkeys.swift */,
+				90AB9C2760ECC740BCE8D319 /* TransferFiles.swift */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -300,6 +332,29 @@
 				bn,
 				bg,
 				fi,
+				"zh-Hant",
+				ur,
+				ms,
+				cs,
+				hr,
+				sq,
+				uz,
+				el,
+				hu,
+				lv,
+				am,
+				th,
+				he,
+				sw,
+				fil,
+				ta,
+				sv,
+				da,
+				nb,
+				sk,
+				"sr-Latn",
+				kk,
+				te,
 			);
 			mainGroup = 97C146E51CF9000F007C117D;
 			packageReferences = (
@@ -481,6 +536,9 @@
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
+				815541DA8EEF49F56FE4CC7E /* TransferCipher.swift in Sources */,
+				5A1C7E0D3B9F48A2C6D4E101 /* Passkeys.swift in Sources */,
+				7B57AC3091EEE0B36F67C965 /* TransferFiles.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -537,6 +595,29 @@
 				C0A1B2C3D4E5F60718293A61 /* bn */,
 				C0A1B2C3D4E5F60718293A62 /* bg */,
 				C0A1B2C3D4E5F60718293A63 /* fi */,
+				C0A1B2C3D4E5F60718293A70 /* zh-Hant */,
+				C0A1B2C3D4E5F60718293A71 /* ur */,
+				C0A1B2C3D4E5F60718293A72 /* ms */,
+				C0A1B2C3D4E5F60718293A73 /* cs */,
+				C0A1B2C3D4E5F60718293A74 /* hr */,
+				C0A1B2C3D4E5F60718293A75 /* sq */,
+				C0A1B2C3D4E5F60718293A76 /* uz */,
+				C0A1B2C3D4E5F60718293A77 /* el */,
+				C0A1B2C3D4E5F60718293A78 /* hu */,
+				C0A1B2C3D4E5F60718293A79 /* lv */,
+				C0A1B2C3D4E5F60718293A7A /* am */,
+				C0A1B2C3D4E5F60718293A80 /* th */,
+				C0A1B2C3D4E5F60718293A81 /* he */,
+				C0A1B2C3D4E5F60718293A82 /* sw */,
+				C0A1B2C3D4E5F60718293A83 /* fil */,
+				C0A1B2C3D4E5F60718293A84 /* ta */,
+				C0A1B2C3D4E5F60718293A85 /* sv */,
+				C0A1B2C3D4E5F60718293A86 /* da */,
+				C0A1B2C3D4E5F60718293A87 /* nb */,
+				C0A1B2C3D4E5F60718293A88 /* sk */,
+				C0A1B2C3D4E5F60718293A89 /* sr-Latn */,
+				C0A1B2C3D4E5F60718293A8A /* kk */,
+				C0A1B2C3D4E5F60718293A8B /* te */,
 			);
 			name = Localizable.strings;
 			sourceTree = "<group>";
@@ -601,8 +682,8 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconWeather AppIconNotes AppIconCalc";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
@@ -788,8 +869,8 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconWeather AppIconNotes AppIconCalc";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
@@ -813,8 +894,8 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconWeather AppIconNotes AppIconCalc";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";

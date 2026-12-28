@@ -21,6 +21,11 @@ const List<String> kAppIcons = ['default', 'weather', 'notes', 'calc'];
 /// App lock "lock again after the app was in the background" choices, in minutes (0 = only at start).
 const List<int> kRelockChoicesMinutes = [0, 1, 5, 60];
 
+/// copyWith: a nullable field that is not given keeps its value (null clears it).
+const Object _keep = Object();
+
+bool? _optBool(Object? v) => v is bool ? v : null;
+
 class Prefs {
   const Prefs({
     this.direction = Direction.a,
@@ -31,6 +36,7 @@ class Prefs {
     this.sound = true,
     this.soundInChat = true,
     this.lockedAccounts = const {},
+    this.biometricAccounts = const {},
     this.setupPending = const {},
     this.textScale = 1.0,
     this.recentEmoji = const [],
@@ -41,12 +47,22 @@ class Prefs {
     this.transferLimit = 0,
     this.voiceMask = false,
     this.callDenoise = false,
+    this.groupCallSpeakerView = false,
     this.relockAfterMinutes = 0,
     this.dndUntil = 0,
     this.callRatingCalls = 0,
     this.callRatingAskedAt = 0,
+    this.callRatingTroubleAt = 0,
+    this.storeReviewGoodCalls = 0,
+    this.storeReviewAskedAt = 0,
     this.appIcon = 'default',
     this.neutralNotifications = false,
+    this.accessibilityAnnounced = const {},
+    this.callShowCaller,
+    this.callSystemHistory,
+    this.serverCallShowCaller,
+    this.serverCallSystemHistory,
+    this.chatSwipe = true,
   });
 
   final Direction direction;
@@ -63,6 +79,10 @@ class Prefs {
 
   /// Account ids with the app lock enabled.
   final Set<String> lockedAccounts;
+
+  /// Account ids whose app lock may also be opened with the phone's biometrics (off unless
+  /// the user turned it on; mobile).
+  final Set<String> biometricAccounts;
 
   /// New accounts whose first-run setup (name, username, appearance) is not done yet.
   final Set<String> setupPending;
@@ -94,6 +114,10 @@ class Prefs {
   /// AI noise reduction of the microphone in calls (services/voice_fx.dart).
   final bool callDenoise;
 
+  /// Group calls show the active speaker large (else a grid of everyone), as last chosen on
+  /// the call screen.
+  final bool groupCallSpeakerView;
+
   /// App lock: lock again after the app was in the background this long (minutes);
   /// 0 = only when the app starts (never while it keeps running).
   final int relockAfterMinutes;
@@ -106,12 +130,37 @@ class Prefs {
   /// question was last shown, and when it was last shown (ms, 0 = never).
   final int callRatingCalls;
   final int callRatingAskedAt;
+  /// When the rating was last asked after a call that could not connect or dropped (ms, 0 =
+  /// never): such calls ask at most once a day (state/call_rating.dart).
+  final int callRatingTroubleAt;
+
+  /// Calls rated with five stars so far, and when the store's review card was asked for
+  /// (ms, 0 = never; asked once only): state/store_review.dart.
+  final int storeReviewGoodCalls;
+  final int storeReviewAskedAt;
 
   /// Launcher icon (services/app_icon.dart): "default" | "weather" | "notes" | "calc".
   final String appIcon;
 
   /// With a disguised icon: notifications are titled with the icon's name and say nothing else.
   final bool neutralNotifications;
+
+  /// Apps with accessibility access (package names) the user was already told can read the
+  /// screen (Android, state/accessibility_access.dart): each is announced once only.
+  final Set<String> accessibilityAnnounced;
+
+  /// "Show who is calling" and "Calls in the phone's call history" as the user chose them (null:
+  /// not chosen, the server's default applies, else on; state/call_identity.dart).
+  final bool? callShowCaller;
+  final bool? callSystemHistory;
+
+  /// The server's defaults for those two (`defaults` of its /v1/info, through the core), kept
+  /// from the last connection so they apply before the app connects (null: the server does not say).
+  final bool? serverCallShowCaller;
+  final bool? serverCallSystemHistory;
+
+  /// Swiping a chat in the list archives it or uncovers quick actions (features/chats/swipe_row.dart).
+  final bool chatSwipe;
 
   Prefs copyWith({
     Direction? direction,
@@ -123,6 +172,7 @@ class Prefs {
     bool? sound,
     bool? soundInChat,
     Set<String>? lockedAccounts,
+    Set<String>? biometricAccounts,
     Set<String>? setupPending,
     double? textScale,
     List<String>? recentEmoji,
@@ -133,12 +183,22 @@ class Prefs {
     int? transferLimit,
     bool? voiceMask,
     bool? callDenoise,
+    bool? groupCallSpeakerView,
     int? relockAfterMinutes,
     int? dndUntil,
     int? callRatingCalls,
     int? callRatingAskedAt,
+    int? callRatingTroubleAt,
+    int? storeReviewGoodCalls,
+    int? storeReviewAskedAt,
     String? appIcon,
     bool? neutralNotifications,
+    Set<String>? accessibilityAnnounced,
+    Object? callShowCaller = _keep,
+    Object? callSystemHistory = _keep,
+    Object? serverCallShowCaller = _keep,
+    Object? serverCallSystemHistory = _keep,
+    bool? chatSwipe,
   }) =>
       Prefs(
         direction: direction ?? this.direction,
@@ -149,6 +209,7 @@ class Prefs {
         sound: sound ?? this.sound,
         soundInChat: soundInChat ?? this.soundInChat,
         lockedAccounts: lockedAccounts ?? this.lockedAccounts,
+        biometricAccounts: biometricAccounts ?? this.biometricAccounts,
         setupPending: setupPending ?? this.setupPending,
         textScale: textScale ?? this.textScale,
         recentEmoji: recentEmoji ?? this.recentEmoji,
@@ -159,12 +220,22 @@ class Prefs {
         transferLimit: transferLimit ?? this.transferLimit,
         voiceMask: voiceMask ?? this.voiceMask,
         callDenoise: callDenoise ?? this.callDenoise,
+        groupCallSpeakerView: groupCallSpeakerView ?? this.groupCallSpeakerView,
         relockAfterMinutes: relockAfterMinutes ?? this.relockAfterMinutes,
         dndUntil: dndUntil ?? this.dndUntil,
         callRatingCalls: callRatingCalls ?? this.callRatingCalls,
         callRatingAskedAt: callRatingAskedAt ?? this.callRatingAskedAt,
+        callRatingTroubleAt: callRatingTroubleAt ?? this.callRatingTroubleAt,
+        storeReviewGoodCalls: storeReviewGoodCalls ?? this.storeReviewGoodCalls,
+        storeReviewAskedAt: storeReviewAskedAt ?? this.storeReviewAskedAt,
         appIcon: appIcon ?? this.appIcon,
         neutralNotifications: neutralNotifications ?? this.neutralNotifications,
+        accessibilityAnnounced: accessibilityAnnounced ?? this.accessibilityAnnounced,
+        callShowCaller: identical(callShowCaller, _keep) ? this.callShowCaller : callShowCaller as bool?,
+        callSystemHistory: identical(callSystemHistory, _keep) ? this.callSystemHistory : callSystemHistory as bool?,
+        serverCallShowCaller: identical(serverCallShowCaller, _keep) ? this.serverCallShowCaller : serverCallShowCaller as bool?,
+        serverCallSystemHistory: identical(serverCallSystemHistory, _keep) ? this.serverCallSystemHistory : serverCallSystemHistory as bool?,
+        chatSwipe: chatSwipe ?? this.chatSwipe,
       );
 
   Map<String, dynamic> toJson() => {
@@ -176,6 +247,7 @@ class Prefs {
         'sound': sound,
         'soundInChat': soundInChat,
         'lockedAccounts': lockedAccounts.toList(),
+        'biometricAccounts': biometricAccounts.toList(),
         'setupPending': setupPending.toList(),
         'textScale': textScale,
         'recentEmoji': recentEmoji,
@@ -186,12 +258,22 @@ class Prefs {
         'transferLimit': transferLimit,
         'voiceMask': voiceMask,
         'callDenoise': callDenoise,
+        'groupCallSpeakerView': groupCallSpeakerView,
         'relockAfterMinutes': relockAfterMinutes,
         'dndUntil': dndUntil,
         'callRatingCalls': callRatingCalls,
         'callRatingAskedAt': callRatingAskedAt,
+        'callRatingTroubleAt': callRatingTroubleAt,
+        'storeReviewGoodCalls': storeReviewGoodCalls,
+        'storeReviewAskedAt': storeReviewAskedAt,
         'appIcon': appIcon,
         'neutralNotifications': neutralNotifications,
+        'accessibilityAnnounced': accessibilityAnnounced.toList(),
+        'callShowCaller': callShowCaller,
+        'callSystemHistory': callSystemHistory,
+        'serverCallShowCaller': serverCallShowCaller,
+        'serverCallSystemHistory': serverCallSystemHistory,
+        'chatSwipe': chatSwipe,
       };
 
   factory Prefs.fromJson(Map<String, dynamic> j) {
@@ -205,6 +287,7 @@ class Prefs {
       sound: j['sound'] != false,
       soundInChat: j['soundInChat'] != false,
       lockedAccounts: j['lockedAccounts'] is List ? (j['lockedAccounts'] as List).map((e) => '$e').toSet() : const {},
+      biometricAccounts: j['biometricAccounts'] is List ? (j['biometricAccounts'] as List).map((e) => '$e').toSet() : const {},
       setupPending: j['setupPending'] is List ? (j['setupPending'] as List).map((e) => '$e').toSet() : const {},
       textScale: j['textScale'] is num ? (j['textScale'] as num).toDouble().clamp(kMinTextScale, kMaxTextScale) : 1.0,
       recentEmoji: j['recentEmoji'] is List ? (j['recentEmoji'] as List).map((e) => '$e').toList() : const [],
@@ -215,12 +298,23 @@ class Prefs {
       transferLimit: j['transferLimit'] is int ? j['transferLimit'] as int : 0,
       voiceMask: j['voiceMask'] == true,
       callDenoise: j['callDenoise'] == true,
+      groupCallSpeakerView: j['groupCallSpeakerView'] == true,
       relockAfterMinutes: kRelockChoicesMinutes.contains(j['relockAfterMinutes']) ? j['relockAfterMinutes'] as int : 0,
       dndUntil: j['dndUntil'] is int ? j['dndUntil'] as int : 0,
       callRatingCalls: j['callRatingCalls'] is int ? j['callRatingCalls'] as int : 0,
       callRatingAskedAt: j['callRatingAskedAt'] is int ? j['callRatingAskedAt'] as int : 0,
+      callRatingTroubleAt: j['callRatingTroubleAt'] is int ? j['callRatingTroubleAt'] as int : 0,
+      storeReviewGoodCalls: j['storeReviewGoodCalls'] is int ? j['storeReviewGoodCalls'] as int : 0,
+      storeReviewAskedAt: j['storeReviewAskedAt'] is int ? j['storeReviewAskedAt'] as int : 0,
       appIcon: kAppIcons.contains(j['appIcon']) ? j['appIcon'] as String : 'default',
       neutralNotifications: j['neutralNotifications'] == true,
+      accessibilityAnnounced:
+          j['accessibilityAnnounced'] is List ? (j['accessibilityAnnounced'] as List).map((e) => '$e').toSet() : const {},
+      callShowCaller: _optBool(j['callShowCaller']),
+      callSystemHistory: _optBool(j['callSystemHistory']),
+      serverCallShowCaller: _optBool(j['serverCallShowCaller']),
+      serverCallSystemHistory: _optBool(j['serverCallSystemHistory']),
+      chatSwipe: j['chatSwipe'] != false,
     );
   }
 }
@@ -262,7 +356,22 @@ class PrefsNotifier extends Notifier<Prefs> {
   void setLock(String accountId, bool enabled) => update((p) {
         final s = {...p.lockedAccounts};
         enabled ? s.add(accountId) : s.remove(accountId);
-        return p.copyWith(lockedAccounts: s);
+        // A lock that is turned off and on again starts without biometrics.
+        return p.copyWith(lockedAccounts: s, biometricAccounts: enabled ? null : ({...p.biometricAccounts}..remove(accountId)));
+      });
+
+  /// The account was deleted from this phone: nothing here names it any more.
+  void forgetAccount(String accountId) => update((p) => p.copyWith(
+        lockedAccounts: {...p.lockedAccounts}..remove(accountId),
+        biometricAccounts: {...p.biometricAccounts}..remove(accountId),
+        setupPending: {...p.setupPending}..remove(accountId),
+      ));
+
+  /// App lock of [accountId]: may it also be opened with the phone's biometrics?
+  void setLockBiometrics(String accountId, bool enabled) => update((p) {
+        final s = {...p.biometricAccounts};
+        enabled ? s.add(accountId) : s.remove(accountId);
+        return p.copyWith(biometricAccounts: s);
       });
 }
 

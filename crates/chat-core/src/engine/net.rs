@@ -13,13 +13,16 @@ use crate::platform::web::ws::WsMessage;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 #[cfg(not(target_arch = "wasm32"))]
-use tokio_tungstenite::tungstenite::{self, Message as WsMessage};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::Inner;
 use crate::api::Envelope;
 use crate::crypto::b64;
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::model::Presence;
+use crate::proxy::Cut;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::proxy::{connect_ws, WsError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,6 +30,26 @@ pub enum ConnState {
     Connecting,
     Online,
     Offline,
+    /// The user's proxy is on (crate::proxy) and does not answer, does not accept the user name
+    /// and password, or does not get through to the server. The names are those of the errors.
+    #[serde(rename = "proxy_unreachable")]
+    ProxyUnreachable,
+    #[serde(rename = "proxy_auth_failed")]
+    ProxyAuthFailed,
+    #[serde(rename = "proxy_server_unreachable")]
+    ProxyServerUnreachable,
+}
+
+impl ConnState {
+    /// The state after a connection failed with `e`.
+    fn after(e: &CoreError) -> Self {
+        match e.code {
+            ErrorCode::ProxyUnreachable => Self::ProxyUnreachable,
+            ErrorCode::ProxyAuthFailed => Self::ProxyAuthFailed,
+            ErrorCode::ProxyServerUnreachable => Self::ProxyServerUnreachable,
+            _ => Self::Offline,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -70,6 +93,8 @@ enum SocketEnd {
     Closed,
     /// Closed on purpose: the app is in the background (no reconnect until a push or resume).
     Suspended,
+    /// The proxy setting changed: connect again, the new way.
+    Rerouted,
     Unauthorized,
     AccountDeleted,
 }
@@ -167,8 +192,14 @@ impl Inner {
             }
             self.set_conn_state(ConnState::Connecting);
             let started = crate::platform::rt::Instant::now();
-            match self.clone().run_socket().await {
+            let cut = Cut::new();
+            let mut after = ConnState::Offline;
+            match self.clone().run_socket(&cut).await {
                 Ok(SocketEnd::Closed) => {}
+                Ok(SocketEnd::Rerouted) => {
+                    backoff = Duration::from_secs(1);
+                    continue;
+                }
                 Ok(SocketEnd::Suspended) => continue,
                 Ok(SocketEnd::AccountDeleted) => {
                     let _ = self.wipe_local("account_deleted");
@@ -179,10 +210,13 @@ impl Inner {
                     let _ = self.wipe_local("device_removed");
                     return;
                 }
-                Err(e) => log::warn!("websocket: {e}"),
+                Err(e) => {
+                    log::warn!("websocket: {e}");
+                    after = ConnState::after(&e);
+                }
             }
             *self.ws_out.borrow_mut() = None;
-            self.set_conn_state(ConnState::Offline);
+            self.set_conn_state(after);
             if started.elapsed() > Duration::from_secs(30) {
                 backoff = Duration::from_secs(1);
             }
@@ -193,11 +227,12 @@ impl Inner {
                 // A push arrived: messages wait on the server, try right away.
                 _ = self.net_wake.notified() => backoff = Duration::from_secs(1),
                 _ = self.bg_changed.notified(), if self.suspended() => {}
+                _ = cut.changed() => backoff = Duration::from_secs(1),
             }
         }
     }
 
-    async fn run_socket(self: Rc<Self>) -> Result<SocketEnd> {
+    async fn run_socket(self: Rc<Self>, cut: &Cut) -> Result<SocketEnd> {
         let s = self.session()?;
         let mut url = s.api.ws_url();
         if self.away_since.get().is_some() {
@@ -220,12 +255,14 @@ impl Inner {
                 "Authorization",
                 format!("Bearer {token}").parse().map_err(|_| CoreError::internal("bad token"))?,
             );
-            let connect = crate::platform::rt::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req));
-            let ws = match connect.await {
-                Ok(Ok((ws, _))) => ws,
-                Ok(Err(tungstenite::Error::Http(resp))) if resp.status() == 401 => return Ok(SocketEnd::Unauthorized),
-                Ok(Err(e)) => return Err(CoreError::network(e.to_string())),
-                Err(_) => return Err(CoreError::network("websocket connect timed out")),
+            let ws = tokio::select! {
+                _ = cut.changed() => return Ok(SocketEnd::Rerouted),
+                r = connect_ws(req, WS_CONNECT_TIMEOUT) => match r {
+                    Ok(ws) => ws,
+                    Err(WsError::Status(401)) => return Ok(SocketEnd::Unauthorized),
+                    Err(WsError::Status(n)) => return Err(CoreError::network(format!("HTTP error: {n}"))),
+                    Err(WsError::Failed(e)) => return Err(e),
+                },
             };
             ws.split()
         };
@@ -289,6 +326,10 @@ impl Inner {
                     continue;
                 }
                 _ = self.bg_changed.notified() => continue,
+                _ = cut.changed() => {
+                    end = SocketEnd::Rerouted;
+                    break;
+                }
                 _ = self.net_wake.notified() => {
                     // The server pushed because it could not reach this socket: a phone that
                     // slept may hold a dead connection. Without an answer within 5 s, reconnect.
@@ -344,16 +385,22 @@ impl Inner {
                     self.set_conn_state(ConnState::Online);
                     self.wake_no_device_jobs(None);
                     self.outbox_notify.notify_one();
+                    self.resume_downloads();
                     self.vault_notify.notify_one();
                     // Devices added or logins waiting while we were offline.
                     self.spawn_device_check();
                     self.spawn_login_requests_refresh();
-                    // Notices published while we were offline.
+                    // Notices published while we were offline, and those read meanwhile.
+                    self.notice_reads_refused.set(false);
                     self.spawn_notices_fetch();
                     // Bots started or stopped on our other devices meanwhile.
                     self.spawn_bot_chats_sync();
                     let me = self.clone();
                     crate::platform::rt::spawn_local(async move {
+                        // Whether the server wants the calls with non-contacts relayed.
+                        if let Err(e) = me.refresh_relay_strangers().await {
+                            log::warn!("call relay setting: {e}");
+                        }
                         if let Err(e) = me.refresh_keys().await {
                             log::warn!("key refresh: {e}");
                         }

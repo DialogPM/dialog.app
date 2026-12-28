@@ -1,6 +1,8 @@
 // "Rate the call quality": asked now and then after a one-to-one call (the rules are in
 // state/call_rating.dart). The answer is anonymous: the stars, what was ticked, whether it was
-// a video call and the app's version, nothing about the call or the peer.
+// a video call and the app's version, nothing about the call or the peer; the call's technical
+// statistics (state/call_stats.dart) only when "Include technical call statistics" is ticked
+// (by default for a low rating and after a call that could not connect or dropped).
 
 import 'dart:async';
 
@@ -9,11 +11,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/globals.dart';
 import '../../l10n/i18n.dart';
+import '../../services/store_review.dart';
 import '../../state/call_rating.dart';
 import '../../state/calls.dart' show callState;
 import '../../state/events.dart' show appInForeground;
 import '../../state/group_calls.dart' show groupCallState;
 import '../../state/store.dart';
+import '../../state/store_review.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
@@ -31,15 +35,46 @@ bool _mayShow() =>
     groupCallState.value == null &&
     navigatorKey.currentContext != null;
 
+/// Time for the call screen to go away before the store's review card comes up.
+const _reviewDelay = Duration(milliseconds: 1500);
+
+/// The store's review card, once on this device: after three calls rated with five stars, at the
+/// end of a later good call about which nothing is asked (never right after the rating question:
+/// the stores do not want a question of the app's before their card).
+void _maybeAskStoreReview() {
+  if (!StoreReview.supported || !storeReviewDue(goodCalls: prefs.storeReviewGoodCalls, askedAt: prefs.storeReviewAskedAt) || !_mayShow()) return;
+  Timer(_reviewDelay, () async {
+    try {
+      if (!_mayShow() || prefs.storeReviewAskedAt != 0) return;
+      // Asked counts as done, whether or not the system showed its card: it does not say.
+      if (await StoreReview.request()) {
+        prefsNotifier.update((p) => p.copyWith(storeReviewAskedAt: DateTime.now().millisecondsSinceEpoch));
+      }
+    } catch (e) {
+      debugPrint('store review: $e');
+    }
+  });
+}
+
 /// A connected one-to-one call of at least kCallRatingMinMs just ended (state/calls.dart):
 /// counts it and, when it is time, asks how it went. A call that ends while the app is locked
 /// or in the background is counted but not asked about, and the question is not kept for later.
-void callEndedForRating({required bool video}) {
+/// [trouble]: it could not connect or dropped; then the question comes anyway, at most once a
+/// day. [stats]: its technical statistics, offered to go with the rating.
+void callEndedForRating({required bool video, bool trouble = false, Map<String, Object?>? stats}) {
   try {
-    final calls = prefs.callRatingCalls + 1;
-    prefsNotifier.update((p) => p.copyWith(callRatingCalls: calls));
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (!shouldAskCallRating(callsSinceAsk: calls, lastAskAt: prefs.callRatingAskedAt, now: now) || !_mayShow()) return;
+    if (trouble) {
+      if (!shouldAskAfterTrouble(lastTroubleAt: prefs.callRatingTroubleAt, now: now) || !_mayShow()) return;
+      prefsNotifier.update((p) => p.copyWith(callRatingTroubleAt: now));
+    } else {
+      final calls = prefs.callRatingCalls + 1;
+      prefsNotifier.update((p) => p.copyWith(callRatingCalls: calls));
+      if (!shouldAskCallRating(callsSinceAsk: calls, lastAskAt: prefs.callRatingAskedAt, now: now) || !_mayShow()) {
+        _maybeAskStoreReview();
+        return;
+      }
+    }
     Timer(_showDelay, () {
       try {
         // Checked again: the app may have been locked or left, or another call may have come.
@@ -51,7 +86,7 @@ void callEndedForRating({required bool video}) {
           context: context,
           useSafeArea: true,
           isScrollControlled: true,
-          builder: (_) => CallRatingSheet(video: video),
+          builder: (_) => CallRatingSheet(video: video, trouble: trouble, stats: stats),
         ));
       } catch (e) {
         debugPrint('call rating: $e');
@@ -65,10 +100,16 @@ void callEndedForRating({required bool video}) {
 
 /// Content of the bottom sheet.
 class CallRatingSheet extends ConsumerStatefulWidget {
-  const CallRatingSheet({super.key, required this.video});
+  const CallRatingSheet({super.key, required this.video, this.trouble = false, this.stats});
 
   /// A video call: the issues about the picture are offered too.
   final bool video;
+
+  /// Asked after a call that could not connect or dropped.
+  final bool trouble;
+
+  /// The call's technical statistics; sent only if ticked.
+  final Map<String, Object?>? stats;
 
   @override
   ConsumerState<CallRatingSheet> createState() => _CallRatingSheetState();
@@ -77,6 +118,11 @@ class CallRatingSheet extends ConsumerStatefulWidget {
 class _CallRatingSheetState extends ConsumerState<CallRatingSheet> {
   int _stars = 0;
   final _issues = <String>{};
+  // The box as the person set it by hand (null: untouched, its default follows the stars,
+  // state/call_rating.dart callStatsTicked).
+  bool? _statsChosen;
+
+  bool get _withStats => callStatsTicked(stars: _stars, trouble: widget.trouble, chosen: _statsChosen);
 
   @override
   void initState() {
@@ -111,8 +157,12 @@ class _CallRatingSheetState extends ConsumerState<CallRatingSheet> {
     if (stars < 1) return;
     final issues = callRatingIssuesToSend(stars: stars, video: widget.video, chosen: _issues);
     Navigator.of(context).pop();
+    if (ratingCountsForStoreReview(stars) && prefs.storeReviewAskedAt == 0) {
+      prefsNotifier.update((p) => p.copyWith(storeReviewGoodCalls: p.storeReviewGoodCalls + 1));
+    }
     // Closed at once; a rating that could not be sent is simply lost.
-    unawaited(backend.callFeedback(stars: stars, video: widget.video, issues: issues, version: kAppVersion).catchError((_) {}));
+    final stats = _withStats ? widget.stats : null;
+    unawaited(backend.callFeedback(stars: stars, video: widget.video, issues: issues, version: kAppVersion, stats: stats).catchError((_) {}));
   }
 
   @override
@@ -173,6 +223,31 @@ class _CallRatingSheetState extends ConsumerState<CallRatingSheet> {
                     onTap: () => setState(() => _issues.contains(issue) ? _issues.remove(issue) : _issues.add(issue)),
                   ),
               ]),
+            ],
+            if (widget.stats != null) ...[
+              const SizedBox(height: 14),
+              Semantics(
+                checked: _withStats,
+                child: GestureDetector(
+                  key: const ValueKey('call-rating-stats'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _statsChosen = !_withStats),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      CheckBox(on: _withStats),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(context.t('call.feedback.includeStats'), style: ts(14, color: t.ink)),
+                          const SizedBox(height: 2),
+                          Text(context.t('call.feedback.includeStatsHint'), style: ts(12, color: t.muted, height: 1.35)),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                ),
+              ),
             ],
             const SizedBox(height: 16),
             Text(context.t('mobile.callRating.privacy'), textAlign: TextAlign.center, style: ts(12, color: t.muted, height: 1.4)),

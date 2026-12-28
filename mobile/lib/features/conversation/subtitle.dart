@@ -17,6 +17,8 @@ import '../../widgets/alias_label.dart';
   final presence = ref.watch(storeProvider.select((s) => conv.peerAccountId == null ? null : s.presence[conv.peerAccountId]));
   final group = ref.watch(storeProvider.select((s) => s.groups[conv.id]));
   final names = typing?.values.map((x) => x.name).toList() ?? const <String>[];
+  // Note to Self: no presence or typing of our own, what it is instead.
+  if (conv.noteToSelf) return (text: context.t('noteToSelf.hint'), accent: false);
   final lang = context.lang;
   if (names.isNotEmpty) {
     if (!conv.isGroup) return (text: context.t(conv.peerAssistant ? 'mobile.assistant.typing' : 'presence.typing'), accent: true);

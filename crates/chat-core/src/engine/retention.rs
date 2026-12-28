@@ -292,6 +292,9 @@ impl Inner {
             }
             i += 1;
         }
+        for a in due.iter().flat_map(|d| &d.atts) {
+            self.drop_transfers(&a.id);
+        }
         for d in &due {
             let expired: Vec<StoredAttachment> = d.atts.iter().map(|a| expired_attachment(a, now)).collect();
             self.db.borrow().conn.execute(
@@ -340,7 +343,14 @@ impl Inner {
     pub async fn run_media_check(&self) -> Result<MediaCheck> {
         let limit = std::time::Duration::from_millis(self.media_retention_limit_ms().max(0) as u64);
         let messages = self.referenced_message_media()?;
-        let avatars = self.referenced_avatars()?;
+        // In use and under no period: avatars, the files of scheduled messages (kept from the
+        // moment a message is scheduled until it is sent, engine/scheduled.rs), and the videos of
+        // the operator's notices (they go with their notice, engine/operator.rs).
+        let mut avatars = self.referenced_avatars()?;
+        avatars.extend(self.referenced_scheduled_media()?);
+        avatars.extend(self.referenced_notice_media()?);
+        // Downloads to be continued: they have their own, shorter, limit.
+        avatars.extend(self.referenced_partials()?);
         let now = crate::platform::time::now();
         let mut stray = Vec::new();
         let mut too_old = Vec::new();
@@ -443,6 +453,7 @@ mod tests {
             key: Some("a2V5".into()),
             digest: Some("ZGlnZXN0".into()),
             kind: "image".into(),
+            note: false,
             expired_at: None,
         }
     }
@@ -472,6 +483,9 @@ mod tests {
     fn document_names_are_kept() {
         let doc = StoredAttachment { kind: "file".into(), file_name: "contract.pdf".into(), ..full() };
         assert_eq!(expired_attachment(&doc, 1).file_name, "contract.pdf");
+        // Erased, a video message is the placeholder any other media leaves, not a round clip.
+        let clip = StoredAttachment { kind: "video".into(), note: true, ..full() };
+        assert!(!expired_attachment(&clip, 1).note);
         let voice = StoredAttachment { kind: "voice".into(), file_name: "voice-1.webm".into(), ..full() };
         assert!(expired_attachment(&voice, 1).file_name.is_empty());
     }
@@ -590,6 +604,60 @@ mod tests {
         assert!(fresh.exists(), "a file being written right now stays");
         let last = core.run(|i| async move { Ok(i.get_media_retention().last_check) }).await.unwrap();
         assert_eq!(last, Some(check));
+    }
+
+    /// The file of a scheduled message's attachment is stored when the message is scheduled,
+    /// long before any message refers to it: neither the media check nor the sweep may take it.
+    #[tokio::test]
+    async fn the_files_of_scheduled_messages_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        struct Nothing;
+        impl crate::engine::EventSink for Nothing {
+            fn emit(&self, _: &str, _: serde_json::Value) {}
+        }
+        let core = crate::engine::Core::start(crate::engine::CoreConfig {
+            data_dir: dir.path().to_path_buf(),
+            db_key: [3u8; 32],
+            default_server_url: String::new(),
+            platform: "test".into(),
+            events: std::sync::Arc::new(Nothing),
+        })
+        .unwrap();
+        let media = dir.path().join("media");
+        // Older than the two minutes a file being written is left alone, and older than the
+        // longest retention period: scheduled months ago for a day still to come.
+        let old = crate::platform::time::now() - std::time::Duration::from_secs(60 * 24 * 3600);
+        let plant = |name: &str| {
+            let p = media.join(name);
+            crate::platform::fs::write(&p, b"x").unwrap();
+            crate::platform::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+            p
+        };
+        let (kept, stray) = (plant("sched-0.jpg"), plant("stray.jpg"));
+        let atts = serde_json::to_string(&vec![StoredAttachment { id: "sched-0".into(), local_path: Some(kept.to_string_lossy().into_owned()), ..full() }]).unwrap();
+        let removed = core
+            .run(move |i| async move {
+                i.db.borrow().conn.execute(
+                    "INSERT INTO scheduled_messages (id, conversation_id, send_at, payload_json, attachments_json, created_at)
+                     VALUES ('sched', 'c', ?1, '{}', ?2, 0)",
+                    params![now_ms() + 86_400_000, atts],
+                )?;
+                let check = i.run_media_check().await?;
+                Ok(check.removed + i.sweep_orphan_media()? as i64)
+            })
+            .await
+            .unwrap();
+        assert!(kept.exists(), "the attachment of a scheduled message was deleted before it was sent");
+        assert!(!stray.exists() && removed == 1, "a file nothing uses still goes");
+        // Once the scheduled message is gone, so is the reason to keep the file.
+        let check = core
+            .run(|i| async move {
+                i.db.borrow().conn.execute("DELETE FROM scheduled_messages", [])?;
+                i.run_media_check().await
+            })
+            .await
+            .unwrap();
+        assert!(!kept.exists() && check.removed == 1);
     }
 
     #[test]

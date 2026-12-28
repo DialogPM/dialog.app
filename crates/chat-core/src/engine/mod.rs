@@ -8,17 +8,28 @@
 mod account;
 pub mod assistant;
 mod attachments;
+mod attachment_transfer;
+pub mod attachment_backfill;
+pub mod backup;
 mod attest;
 mod bots;
+mod auto_answer;
 mod call_checks;
 mod call_settings;
+mod call_log;
+pub mod chat_folders;
 mod calls;
+mod open_line;
+pub mod call_links;
 pub mod conferences;
 pub mod recordings;
 mod default_timer;
 pub mod file_transfers;
 mod dnd;
+pub mod chat_alerts;
+pub mod notification_profiles;
 mod group_calls;
+pub mod sfu_keys;
 mod temporary;
 mod wipe;
 mod zk;
@@ -27,6 +38,7 @@ mod conversations;
 mod edits;
 pub mod export;
 mod integrity;
+mod group_admin;
 mod groups;
 mod groups_v2;
 pub mod group_bans;
@@ -34,7 +46,11 @@ pub mod invites;
 pub mod keytrans;
 mod link;
 mod media;
+pub mod media_settings;
+mod private_replies;
 pub(crate) mod local_lock;
+mod local_ui;
+mod mark_unread;
 mod marks;
 mod messages;
 mod net;
@@ -46,7 +62,9 @@ pub mod retention;
 mod sealed;
 pub mod security;
 pub mod sensitive;
+mod scheduled;
 mod send;
+pub mod storage;
 pub mod trust;
 mod vault;
 pub mod view_once;
@@ -81,11 +99,14 @@ use crate::error::{CoreError, ErrorCode, Result};
 use crate::model::AccountInfo;
 use crate::store::SignalStore;
 
-pub use call_settings::{CallSettings, CallSettingsPatch};
+pub use auto_answer::{AutoAnswer, AutoAnswerAccount, AutoAnswerPatch, AutoAnswerWho};
+pub use call_settings::{CallSettings, CallSettingsPatch, LowData, RelayPolicy};
+pub use open_line::{OpenLine, OpenLinePatch};
+pub use call_log::{CallLogDeleteRequest, CallLogEntry, CallLogRequest, CallLogState};
 pub use calls::{CallFeedbackRequest, CallSignalRequest, RecordCallRequest};
 pub use default_timer::DefaultDisappearing;
 pub use dnd::{DndState, DND_FOREVER};
-pub use group_calls::{GroupCallInfo, GroupCallJoinRequest, GroupCallRecordingRequest, GroupCallSignalRequest, GroupCallStartRequest, MAX_PARTICIPANTS as MAX_GROUP_CALL_PARTICIPANTS};
+pub use group_calls::{GroupCallInfo, GroupCallJoinRequest, GroupCallKeyEvent, GroupCallKeyRequest, GroupCallRoomEvent, GroupCallSfuAccess, GroupCallSfuAnswer, GroupCallSfuJoinRequest, SFU_MAX_PARTICIPANTS, GroupCallRecordingRequest, GroupCallSignalRequest, GroupCallStartRequest, MAX_PARTICIPANTS as MAX_GROUP_CALL_PARTICIPANTS};
 pub use net::ConnState;
 
 /// Receives events for the UI (implemented by the Tauri shell).
@@ -363,6 +384,8 @@ pub struct Inner {
     pub outbox_notify: Rc<Notify>,
     /// Wakes the expiry loop when a disappearing message is stored.
     pub expiry_notify: Rc<Notify>,
+    /// Wakes `scheduled_loop` when the scheduled messages change (engine/scheduled.rs).
+    pub scheduled_notify: Rc<Notify>,
     pub vault_notify: Rc<Notify>,
     /// The vault versions the device that links this one vouched for (engine/link.rs), kept
     /// until the login stores them.
@@ -394,18 +417,37 @@ pub struct Inner {
     /// Serializes the steps that read our key transparency head, ask the server about it and
     /// store the next one (engine/keytrans.rs).
     pub kt_lock: Rc<tokio::sync::Mutex<()>>,
+    /// One download of a notice's video at a time (engine/operator.rs).
+    pub(crate) notice_media_lock: Rc<tokio::sync::Mutex<()>>,
+    /// The server refused the report of the notices read here (an older one does not know it):
+    /// not tried again until the next connection (engine/operator.rs).
+    pub(crate) notice_reads_refused: Cell<bool>,
     /// Set after a send to our own account succeeded with no other devices.
     pub no_other_devices: Cell<bool>,
     /// Device linking in progress on this device (either side).
     pub link: RefCell<Option<link::LinkSession>>,
     /// Recent call offers per caller: (call id, time), for the limit in calls.rs.
     pub call_offers: RefCell<HashMap<String, Vec<(String, i64)>>>,
+    /// Whether the recent calls' offers said video, by call id (calls.rs, for their entries).
+    pub call_video: RefCell<HashMap<String, bool>>,
+    /// The notification profile last announced as on (engine/notification_profiles.rs).
+    profile_last_active: RefCell<Option<String>>,
     /// Group calls in progress, by group id (group_calls.rs).
     pub group_calls: RefCell<HashMap<String, group_calls::GroupCall>>,
+    /// Recent in-call signals (reactions, mute requests, raised hands) per sender and kind,
+    /// for their burst limits (group_calls.rs `call_burst_ok`).
+    pub call_bursts: RefCell<HashMap<String, Vec<i64>>>,
     /// A password login of this device waiting for approval (security.rs).
     pub pending_login: RefCell<Option<security::PendingLogin>>,
     /// The virtual assistant's running and waiting answers (engine/assistant).
     pub(crate) assistant: assistant::Runtime,
+    /// A local backup or restore in progress (engine/backup.rs).
+    pub(crate) backup_rt: backup::Runtime,
+    /// Attachments asked of our other devices, and the uploads done for them
+    /// (engine/attachment_backfill.rs).
+    pub(crate) backfill: attachment_backfill::Runtime,
+    /// Uploads and downloads that go on after a break (engine/attachment_transfer.rs).
+    pub(crate) transfers: attachment_transfer::Runtime,
     /// Ends the engine loop ([`Core::shutdown`]).
     shutdown: Notify,
 }
@@ -451,6 +493,7 @@ impl Inner {
             conn_state: Cell::new(ConnState::Offline),
             outbox_notify: Rc::new(Notify::new()),
             expiry_notify: Rc::new(Notify::new()),
+            scheduled_notify: Rc::new(Notify::new()),
             vault_notify: Rc::new(Notify::new()),
             link_floor: RefCell::new(None),
             vault_healed: RefCell::new(HashMap::new()),
@@ -465,12 +508,20 @@ impl Inner {
             background: RefCell::new(Vec::new()),
             send_lock: Rc::new(tokio::sync::Mutex::new(())),
             kt_lock: Rc::new(tokio::sync::Mutex::new(())),
+            notice_media_lock: Rc::new(tokio::sync::Mutex::new(())),
+            notice_reads_refused: Cell::new(false),
             no_other_devices: Cell::new(false),
             link: RefCell::new(None),
             call_offers: RefCell::new(HashMap::new()),
+            call_video: RefCell::new(HashMap::new()),
+            profile_last_active: RefCell::new(None),
             group_calls: RefCell::new(HashMap::new()),
+            call_bursts: RefCell::new(HashMap::new()),
             pending_login: RefCell::new(None),
             assistant: assistant::Runtime::default(),
+            backup_rt: backup::Runtime::default(),
+            backfill: attachment_backfill::Runtime::default(),
+            transfers: attachment_transfer::Runtime::default(),
             shutdown: Notify::new(),
         };
         if !locked {
@@ -563,10 +614,14 @@ impl Inner {
     /// Starts the WebSocket loop, the outbox worker and periodic maintenance.
     pub fn start_background(self: Rc<Self>) {
         self.stop_background();
+        if let Err(e) = self.reset_stuck_downloads() {
+            log::warn!("interrupted downloads: {e}");
+        }
         let mut tasks = Vec::new();
         tasks.push(crate::platform::rt::spawn_local(self.clone().connection_loop()));
         tasks.push(crate::platform::rt::spawn_local(self.clone().outbox_loop()));
         tasks.push(crate::platform::rt::spawn_local(self.clone().expiry_loop()));
+        tasks.push(crate::platform::rt::spawn_local(self.clone().scheduled_loop()));
         tasks.push(crate::platform::rt::spawn_local(self.clone().maintenance_loop()));
         tasks.push(crate::platform::rt::spawn_local(self.clone().vault_loop()));
         tasks.push(crate::platform::rt::spawn_local(self.clone().media_loop()));
@@ -574,9 +629,11 @@ impl Inner {
         tasks.push(crate::platform::rt::spawn_local(self.clone().view_once_loop()));
         self.resume_profile_key_rotation();
         tasks.push(crate::platform::rt::spawn_local(self.clone().group_call_loop()));
+        tasks.push(crate::platform::rt::spawn_local(self.clone().notification_profile_loop()));
         tasks.push(crate::platform::rt::spawn_local(self.clone().conference_loop()));
         tasks.push(crate::platform::rt::spawn_local(self.clone().revocation_setup()));
         tasks.push(crate::platform::rt::spawn_local(self.clone().assistant_loop()));
+        tasks.push(crate::platform::rt::spawn_local(self.clone().local_backup_loop()));
         let me = self.clone();
         tasks.push(crate::platform::rt::spawn_local(async move {
             if let Err(e) = me.zk_setup().await {
@@ -625,6 +682,7 @@ impl Inner {
         self.group_devices.borrow_mut().clear();
         self.presence_watch.borrow_mut().clear();
         self.group_calls.borrow_mut().clear();
+        self.transfers.clear();
         {
             // Swap in a throwaway DB so the file can be deleted.
             let mut db = self.db.borrow_mut();
@@ -636,6 +694,7 @@ impl Inner {
         let _ = crate::platform::fs::remove_dir_all(self.media_dir());
         let _ = crate::platform::fs::remove_dir_all(self.data_dir.join("media-temp"));
         crate::revocation::forget(&self.data_dir);
+        let _ = crate::platform::fs::remove_file(self.data_dir.join(backup::PURGE_FILE));
         crate::platform::fs::create_dir_all(self.media_dir())?;
         self.remove_lock_files();
         // Back to memory until the next login locks the data with the password.

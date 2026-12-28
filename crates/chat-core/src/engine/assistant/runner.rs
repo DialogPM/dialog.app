@@ -52,8 +52,6 @@ const SOURCES_CHARS: usize = 300_000;
 pub const MAX_REPLY_CHARS: usize = 4_000;
 /// Consecutive provider failures before the chat is handed to the user.
 const FAILURES_TO_ESCALATE: u32 = 2;
-/// Longest arguments text shown in an approval.
-const MAX_APPROVAL_ARGS: usize = 4_000;
 
 /// One reply's model, prompt and tools.
 struct ReplyCtx {
@@ -616,10 +614,8 @@ impl Inner {
         let tool = ctx.tools.iter().find(|t| t.name() == call.name);
         let label = tool.map(|t| t.label()).unwrap_or_else(|| call.name.clone());
         let connector_name = tool.and_then(|t| t.connector_name()).unwrap_or_default();
-        let mut arguments = serde_json::to_string_pretty(&call.input).unwrap_or_default();
-        if arguments.chars().count() > MAX_APPROVAL_ARGS {
-            arguments = arguments.chars().take(MAX_APPROVAL_ARGS - 1).collect::<String>() + "…";
-        }
+        // Never shortened: what cannot be shown in full is refused before the pause (llm.rs).
+        let arguments = llm::approval_arguments(&call.input);
         let mut st = self.assistant_conv_state(conv_id);
         st.pending = Some(PendingApproval {
             id: new_id(),

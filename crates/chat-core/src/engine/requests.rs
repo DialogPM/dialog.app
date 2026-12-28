@@ -11,6 +11,14 @@
 //! presence, which the server only shows to holders of our access key). On our side nothing
 //! is fetched or decoded automatically: no attachment downloads, no avatar, no thumbnails, and
 //! their calls do not ring (engine/calls.rs). Messages are still stored and shown.
+//!
+//! "Messages from new people" (`messages_from` in the privacy settings, the same on all our
+//! devices): `requests` (default) is the rule above; `everyone` accepts a direct chat a stranger
+//! writes in at once, exactly as if the user tapped "Accept" (`auto_accept_request`): only
+//! chats that became requests after the setting was turned on, so the requests already waiting
+//! stay requests; only direct chats (group invitations keep their rule); never a blocked
+//! account, whose messages are dropped before this. A call alone does not accept anything: the
+//! chat it opened is accepted when the caller writes.
 
 use std::rc::Rc;
 
@@ -25,6 +33,9 @@ use crate::model::{Conversation, StoredAttachment};
 
 /// Receipts sent on acceptance cover at most this many recent messages.
 const ACCEPT_RECEIPTS_MAX: i64 = 500;
+/// When "messages from new people" last changed, here or on another of our devices (ms;
+/// absent = never).
+const MESSAGES_FROM_AT: &str = "messages_from_at";
 
 impl Inner {
     /// The account is in our contacts.
@@ -171,6 +182,43 @@ impl Inner {
         Ok(!was)
     }
 
+    /// When "messages from new people" last changed (ms; 0 = never).
+    pub(super) fn messages_from_at(&self) -> i64 {
+        self.db.borrow().kv_get_json(MESSAGES_FROM_AT).ok().flatten().unwrap_or(0)
+    }
+
+    pub(super) fn set_messages_from_at(&self, at: i64) -> Result<()> {
+        self.db.borrow().kv_set_json(MESSAGES_FROM_AT, &at)
+    }
+
+    /// Since when (ms) new people's direct chats are accepted at once; `None` while they are
+    /// message requests.
+    fn auto_accept_since(&self) -> Option<i64> {
+        let everyone = self.privacy().is_ok_and(|p| p.messages_from == "everyone");
+        everyone.then(|| self.messages_from_at())
+    }
+
+    /// `peer` wrote to us in the direct conversation `conv_id`: with "messages from new
+    /// people: everyone", a request that began since the setting was turned on is accepted,
+    /// the same as the user tapping "Accept" (`accept_conversation`), before the message is
+    /// stored, so it is handled as in any accepted chat.
+    pub(super) fn auto_accept_request(self: &Rc<Self>, conv_id: &str, peer: &str) -> Result<()> {
+        let Some(since) = self.auto_accept_since() else { return Ok(()) };
+        let row = self.conversation_row(conv_id)?;
+        if row.group_id.is_some() || row.peer_account_id.as_deref() != Some(peer) || self.is_blocked(peer) || self.conversation_accepted(&row) {
+            return Ok(());
+        }
+        let created_at: i64 = self.db.borrow().conn.query_row("SELECT created_at FROM conversations WHERE id = ?1", [conv_id], |r| r.get(0))?;
+        if created_at < since {
+            return Ok(()); // a request from before the setting: it stays one
+        }
+        if self.set_accepted(conv_id)? {
+            self.after_accept(&row)?;
+            self.emit_conversation(conv_id);
+        }
+        Ok(())
+    }
+
     /// The user accepted a message request or joined a group they were added to.
     pub async fn accept_conversation(self: &Rc<Self>, conv_id: &str) -> Result<Conversation> {
         let row = self.conversation_row(conv_id)?;
@@ -269,7 +317,7 @@ impl Inner {
         };
         for (mid, json) in rows {
             let atts: Vec<StoredAttachment> = serde_json::from_str(&json).unwrap_or_default();
-            for a in atts.into_iter().filter(|a| auto_downloadable(a) && a.download_state == "pending") {
+            for a in atts.into_iter().filter(|a| self.auto_downloadable(a) && a.download_state == "pending") {
                 let (me, mid, aid) = (self.clone(), mid.clone(), a.id);
                 crate::platform::rt::spawn_local(async move {
                     if let Err(e) = me.download_attachment(&mid, &aid).await {
@@ -280,11 +328,6 @@ impl Inner {
         }
         Ok(())
     }
-}
-
-/// Attachments downloaded without asking in accepted conversations.
-pub(super) fn auto_downloadable(a: &StoredAttachment) -> bool {
-    (a.kind == "image" || a.kind == "voice") && a.size <= super::receive::AUTO_DOWNLOAD_MAX
 }
 
 #[cfg(test)]
@@ -343,6 +386,45 @@ mod tests {
             assert!(!i.set_accepted("c1")?, "accepting twice changes nothing");
             assert!(i.conversation_accepted_id("c1"));
             assert!(i.trusts_account(PEER));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// "Messages from new people: everyone" accepts only what began after it was turned on,
+    /// never a group or a blocked account, and nothing while the setting is `requests`. (The
+    /// acceptance itself, which sends our profile key, is covered end to end in
+    /// `messages_and_calls_from_settings` in tests/e2e.rs.)
+    #[tokio::test]
+    async fn auto_accept_leaves_older_requests_groups_and_blocked_accounts() {
+        let (core, _dir) = core();
+        core.run(|i| async move {
+            // Created at 0 (insert_direct): before any setting.
+            insert_direct(&i, "c1", PEER, false);
+            assert_eq!(i.auto_accept_since(), None, "requests by default");
+            i.auto_accept_request("c1", PEER)?;
+            assert!(!i.conversation_accepted_id("c1"));
+
+            let mut p = i.privacy()?;
+            p.messages_from = "everyone".into();
+            i.db.borrow().kv_set_json("privacy", &p)?;
+            i.set_messages_from_at(500)?;
+            assert_eq!(i.auto_accept_since(), Some(500));
+            i.auto_accept_request("c1", PEER)?;
+            assert!(!i.conversation_accepted_id("c1"), "a request from before the setting stays one");
+
+            // Newer, but blocked.
+            i.db.borrow().conn.execute("UPDATE conversations SET created_at = 600 WHERE id = 'c1'", [])?;
+            i.db.borrow().conn.execute("UPDATE contacts SET blocked = 1 WHERE account_id = ?1", [PEER])?;
+            i.auto_accept_request("c1", PEER)?;
+            assert!(!i.conversation_accepted_id("c1"), "never a blocked account");
+
+            // A group invitation keeps its rule.
+            let g = i.create_group_conversation("g1")?;
+            i.db.borrow().conn.execute("UPDATE conversations SET created_at = 600 WHERE id = ?1", [&g])?;
+            i.auto_accept_request(&g, PEER)?;
+            assert!(!i.conversation_accepted_id(&g));
             Ok(())
         })
         .await
@@ -426,15 +508,5 @@ mod tests {
             .unwrap();
         let accepted: bool = db.conn.query_row("SELECT accepted FROM conversations WHERE id = 'x'", [], |r| r.get(0)).unwrap();
         assert!(accepted);
-    }
-
-    #[test]
-    fn only_small_images_and_voice_download_automatically() {
-        let a = |kind: &str, size: i64| StoredAttachment { kind: kind.into(), size, ..Default::default() };
-        assert!(auto_downloadable(&a("image", 1000)));
-        assert!(auto_downloadable(&a("voice", 1000)));
-        assert!(!auto_downloadable(&a("file", 1000)));
-        assert!(!auto_downloadable(&a("video", 1000)));
-        assert!(!auto_downloadable(&a("image", 64 * 1024 * 1024)));
     }
 }

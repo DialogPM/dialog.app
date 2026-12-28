@@ -9,7 +9,9 @@
 //! memory and is written to disk, already encrypted, when it is locked.
 //!
 //! While locked, the engine runs on an empty in-memory database until [`Inner::unlock`].
-//! Changing the password only re-wraps the key, it never re-encrypts the database.
+//! Changing the password gives the database a new key too ([`Inner::change_lock_password`]):
+//! an old copy of the lock file with the old password then opens nothing of what is stored now.
+//! In the browser, and in temporary mode, the same key is only wrapped again.
 //!
 //! Opt-in exception, per profile ("remember the password on this device"): the database key
 //! is also saved in the operating system's secret store (crate::secrets: Keychain, Credential
@@ -51,6 +53,45 @@ struct LockFile {
     kdf: KdfParams,
     /// The database key, sealed with the password-derived key.
     wrapped_key: String,
+    /// Only while the database moves to a new key (a crash in between): that key, sealed the
+    /// same way. The database opens with one of the two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_key: Option<String>,
+}
+
+impl LockFile {
+    fn seal(kdf: &KdfParams, kek: &[u8; 32], key: &[u8; 32], next: Option<&[u8; 32]>) -> Result<Self> {
+        Ok(Self {
+            v: 1,
+            kdf: kdf.clone(),
+            wrapped_key: b64(crypto::aead_seal(kek, key, LOCK_AAD)?),
+            next_key: next.map(|k| crypto::aead_seal(kek, k, LOCK_AAD).map(b64)).transpose()?,
+        })
+    }
+
+    /// Replaces `path` in one step, readable by the owner only, and returns once it is on the
+    /// disk: the database may be re-encrypted relying on it.
+    fn save(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
+        let part = path.with_extension("part");
+        {
+            let mut f = crate::platform::fs::File::create(&part)?;
+            crate::platform::restrict_to_owner(&part);
+            f.write_all(&serde_json::to_vec(self)?)?;
+            f.sync_all()?;
+        }
+        crate::platform::fs::rename(&part, path)?;
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+        }
+        Ok(())
+    }
+}
+
+fn open_key(kek: &[u8; 32], sealed: &str) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+    let plain = zeroize::Zeroizing::new(crypto::aead_open(kek, &unb64(sealed)?, LOCK_AAD)?);
+    Ok(zeroize::Zeroizing::new(crypto::key32(&plain)?))
 }
 
 /// `chat.db.auto`. v2: `id` names the entry of the secret store. v1 (older versions): `key` is
@@ -172,11 +213,6 @@ fn write_auto_file(data_dir: &Path, id: &str) -> Result<()> {
     let part = path.with_extension("auto.part");
     let file = AutoFile { v: 2, key: None, id: Some(id.to_string()) };
     crate::platform::fs::write(&part, serde_json::to_vec(&file)?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600));
-    }
     crate::platform::fs::rename(&part, &path)?;
     Ok(())
 }
@@ -203,11 +239,68 @@ impl Inner {
     /// Writes the lock file for `key` atomically (to `path`, or the real lock file).
     async fn write_lock_file(&self, password: &str, key: &[u8; 32], path: &PathBuf) -> Result<()> {
         let kdf = KdfParams::new_random();
-        let kek = derive(password, &kdf).await?;
-        let file = LockFile { v: 1, kdf, wrapped_key: b64(crypto::aead_seal(&kek, key, LOCK_AAD)?) };
-        let part = path.with_extension("part");
-        crate::platform::fs::write(&part, serde_json::to_vec(&file)?)?;
-        crate::platform::fs::rename(&part, path)?;
+        let kek = zeroize::Zeroizing::new(derive(password, &kdf).await?);
+        LockFile::seal(&kdf, &kek, key, None)?.save(path)
+    }
+
+    /// Locks the open database with a new password and moves it to a new key, so that the lock
+    /// file and the password from before open nothing any more. Never at the price of the
+    /// data: from the first step to the last the lock file on disk, under the new password,
+    /// holds the key the database has at that moment.
+    ///
+    /// 1. the lock file is replaced by one with the current key and the next one;
+    /// 2. the database is re-encrypted, one transaction ([`Db::rekey_checked`]);
+    /// 3. the lock file is replaced by one with the new key only.
+    ///
+    /// A crash before or during 2 leaves the current key valid, one after it the next key;
+    /// [`Inner::unlock`] tries both and finishes 3. If the re-encryption fails (no room for a
+    /// second copy of the database, for example) the old key stays, wrapped with the new
+    /// password only, as versions before this did.
+    async fn change_lock_password(&self, password: &str) -> Result<()> {
+        let path = self.lock_path();
+        let kdf = KdfParams::new_random();
+        let kek = zeroize::Zeroizing::new(derive(password, &kdf).await?);
+        let key = zeroize::Zeroizing::new(self.db_key.get());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // In temporary mode the chats live in this very connection, which a failed
+            // re-encryption would have to give up.
+            let movable = {
+                let db = self.db.borrow();
+                !db.is_memory() && db.conn.is_autocommit()
+            } && !self.temporary_mode();
+            if movable {
+                return self.move_to_new_key(&path, &kdf, &kek, &key).await;
+            }
+        }
+        LockFile::seal(&kdf, &kek, &key, None)?.save(&path)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn move_to_new_key(&self, path: &Path, kdf: &KdfParams, kek: &[u8; 32], key: &[u8; 32]) -> Result<()> {
+        let next = zeroize::Zeroizing::new(crypto::random_bytes::<32>());
+        LockFile::seal(kdf, kek, key, Some(&next))?.save(path)?;
+        let db_path = self.data_dir.join("chat.db");
+        let moved = self.db.borrow().rekey_checked(&db_path, &next);
+        if moved == Err(false) {
+            log::warn!("the local database could not be re-encrypted; its key stays, under the new password");
+            let db = Db::open(&db_path, key)?;
+            *self.db.borrow_mut() = db;
+            return LockFile::seal(kdf, kek, key, None)?.save(path);
+        }
+        self.db_key.set(*next);
+        if moved.is_ok() {
+            LockFile::seal(kdf, kek, &next, None)?.save(path)?;
+        } else {
+            log::warn!("the re-encrypted database is not fully written back yet; the lock file keeps both keys until the next unlock");
+        }
+        // The key saved for "remember the password" is the old one.
+        if self.auto_unlock_enabled() {
+            if let Err(e) = self.enable_auto_unlock().await {
+                log::warn!("the new key could not be saved in the system's secret store, the password will be asked: {e}");
+                self.disable_auto_unlock().await;
+            }
+        }
         Ok(())
     }
 
@@ -217,17 +310,33 @@ impl Inner {
             return Ok(());
         }
         let file = self.read_lock_file()?;
-        let kek = derive(password, &file.kdf).await?;
-        let key = crypto::aead_open(&kek, &unb64(&file.wrapped_key)?, LOCK_AAD)
-            .map_err(|_| CoreError::new(ErrorCode::InvalidPassword, "wrong password"))?;
-        let key = crypto::key32(&key)?;
+        let kek = zeroize::Zeroizing::new(derive(password, &file.kdf).await?);
+        let mut key = open_key(&kek, &file.wrapped_key).map_err(|_| CoreError::new(ErrorCode::InvalidPassword, "wrong password"))?;
         if !self.locked.get() {
             // Unlocked meanwhile by a concurrent call.
             return Ok(());
         }
-        let db = Db::open(&self.data_dir.join("chat.db"), &key)?;
+        let db_path = self.data_dir.join("chat.db");
+        let db = match (Db::open(&db_path, &key), &file.next_key) {
+            (Ok(db), _) => db,
+            // The app died while the database moved to a new key, after the move itself.
+            (Err(e), Some(next)) => {
+                key = open_key(&kek, next).map_err(|_| e)?;
+                Db::open(&db_path, &key)?
+            }
+            (Err(e), None) => return Err(e),
+        };
+        if file.next_key.is_some() {
+            // Only the key in use stays, once all of the database is in its file under it.
+            let settled = db.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
+            if matches!(settled, Ok(0)) {
+                if let Err(e) = LockFile::seal(&file.kdf, &kek, &key, None).and_then(|f| f.save(&self.lock_path())) {
+                    log::warn!("the lock file keeps a key that is no longer used: {e}");
+                }
+            }
+        }
         *self.db.borrow_mut() = db;
-        self.db_key.set(key);
+        self.db_key.set(*key);
         self.locked.set(false);
         self.load_session()?;
         self.start_temporary_mode()?;
@@ -327,6 +436,22 @@ impl Inner {
             return Err(CoreError::new(ErrorCode::InvalidPassword, "wrong password"));
         }
         self.enable_auto_unlock().await
+    }
+
+    /// Proof of the password for a setting of this device that must not be changed by whoever
+    /// merely holds the unlocked device (auto-answer, engine/auto_answer.rs). The same check as
+    /// turning on "remember the password": the password that opens the local lock file, so it
+    /// is asked even when the profile opens by itself. Data not locked with the password yet
+    /// (older versions, a device just linked) is checked against the account key instead.
+    pub(super) async fn require_lock_password(&self, password: &str) -> Result<()> {
+        if password.is_empty() {
+            return Err(CoreError::new(ErrorCode::InvalidPassword, "the password is required"));
+        }
+        let ok = if self.local_protected() { self.check_lock_password(password).await? } else { self.verify_password(password).await? };
+        if !ok {
+            return Err(CoreError::new(ErrorCode::InvalidPassword, "wrong password"));
+        }
+        Ok(())
     }
 
     /// Whether `password` opens the local lock file (the password the data on this device is
@@ -453,20 +578,18 @@ impl Inner {
         self.check_account_password(password).await?;
         self.note_password_strength(password);
         if self.local_protected() {
-            let key = self.db_key.get();
-            self.write_lock_file(password, &key, &self.lock_path()).await
+            self.change_lock_password(password).await
         } else {
             self.lock_with_password(password).await
         }
     }
 
-    /// The password changed (on this device): re-wrap the database key.
-    pub(super) async fn rewrap_local_key(&self, new_password: &str) -> Result<()> {
+    /// The password changed (on this device): the local data is locked with the new one.
+    pub(super) async fn relock_local_data(&self, new_password: &str) -> Result<()> {
         if !self.local_protected() || self.locked.get() {
             return Ok(());
         }
-        let key = self.db_key.get();
-        self.write_lock_file(new_password, &key, &self.lock_path()).await
+        self.change_lock_password(new_password).await
     }
 
     /// Checks the account password: locally first, then against the current account key on
@@ -521,5 +644,202 @@ impl Inner {
         forget_saved_key(&self.data_dir, &self.secrets);
         self.db_key.set(self.device_key);
         self.locked.set(false);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::engine::{Core, CoreConfig, EventSink};
+
+    struct NoEvents;
+    impl EventSink for NoEvents {
+        fn emit(&self, _: &str, _: serde_json::Value) {}
+    }
+
+    const OLD: &str = "the first password";
+    const NEW: &str = "the second password";
+
+    fn start(dir: &Path) -> Core {
+        let secrets: Arc<dyn SecretStore> = Arc::new(crate::secrets::MemorySecrets::default());
+        let config = CoreConfig { data_dir: dir.to_path_buf(), db_key: [9u8; 32], default_server_url: String::new(), platform: "test".into(), events: Arc::new(NoEvents) };
+        Core::start_with_secrets(config, Some(secrets)).unwrap()
+    }
+
+    fn lock_file(dir: &Path) -> LockFile {
+        serde_json::from_slice(&std::fs::read(dir.join(LOCK_FILE)).unwrap()).unwrap()
+    }
+
+    /// A directory whose database holds `note`, locked with `OLD`; returns its key.
+    async fn locked_dir(dir: &Path) -> [u8; 32] {
+        let c = start(dir);
+        let key = c
+            .run(|i| async move {
+                i.lock_with_password(OLD).await?;
+                i.db.borrow().kv_set("note", b"kept")?;
+                Ok(i.db_key.get())
+            })
+            .await
+            .unwrap();
+        c.shutdown().await;
+        key
+    }
+
+    async fn opens(dir: &Path, password: &'static str) -> bool {
+        let c = start(dir);
+        let r = c.run(move |i| async move {
+            i.unlock(password).await?;
+            let note = i.db.borrow().kv_get("note")?;
+            assert_eq!(note.as_deref(), Some(&b"kept"[..]));
+            Ok(())
+        });
+        let ok = r.await.is_ok();
+        c.shutdown().await;
+        ok
+    }
+
+    #[tokio::test]
+    async fn a_password_change_leaves_nothing_for_the_old_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_key = locked_dir(dir.path()).await;
+        let old_lock = std::fs::read(dir.path().join(LOCK_FILE)).unwrap();
+        let c = start(dir.path());
+        c.run(move |i| async move {
+            i.unlock(OLD).await?;
+            i.enable_auto_unlock().await?;
+            i.relock_local_data(NEW).await?;
+            assert_ne!(i.db_key.get(), old_key);
+            // The connection goes on working, and the remembered key is the new one.
+            i.db.borrow().kv_set("after", b"x")?;
+            let Saved::Stored(id) = read_auto(&i.data_dir) else { panic!("the option stays on") };
+            let saved = i.secrets.as_ref().unwrap().get(&secret_name(&id)).await.unwrap().unwrap();
+            assert_eq!(saved, b64(i.db_key.get()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        c.shutdown().await;
+        assert!(lock_file(dir.path()).next_key.is_none());
+        assert!(Db::open(&dir.path().join("chat.db"), &old_key).is_err());
+        assert!(!opens(dir.path(), OLD).await);
+        assert!(opens(dir.path(), NEW).await);
+        // Whoever kept the old lock file and knows the old password.
+        std::fs::write(dir.path().join(LOCK_FILE), old_lock).unwrap();
+        assert!(!opens(dir.path(), OLD).await);
+    }
+
+    /// The app dies in the middle: the lock file holds both keys, the database has either.
+    #[tokio::test]
+    async fn an_interrupted_password_change_loses_nothing() {
+        for moved in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let old_key = locked_dir(dir.path()).await;
+            let next = [0x5a; 32];
+            let kdf = KdfParams::new_random();
+            let kek = derive(NEW, &kdf).await.unwrap();
+            LockFile::seal(&kdf, &kek, &old_key, Some(&next)).unwrap().save(&dir.path().join(LOCK_FILE)).unwrap();
+            let db_path = dir.path().join("chat.db");
+            if moved {
+                assert_eq!(Db::open(&db_path, &old_key).unwrap().rekey_checked(&db_path, &next), Ok(()));
+            }
+            assert!(!opens(dir.path(), OLD).await);
+            assert!(opens(dir.path(), NEW).await);
+            let left = lock_file(dir.path());
+            assert!(left.next_key.is_none(), "the unused key is dropped");
+            assert_eq!(*open_key(&kek, &left.wrapped_key).unwrap(), if moved { next } else { old_key });
+            assert!(opens(dir.path(), NEW).await);
+        }
+    }
+
+    /// Not a test by itself: the process `a_killed_reencryption_loses_nothing` kills.
+    #[test]
+    fn reencrypts_until_killed() {
+        let Ok(dir) = std::env::var("CHATAPP_TEST_REKEY_DIR") else { return };
+        let path = Path::new(&dir).join("chat.db");
+        let db = Db::open(&path, &[1; 32]).unwrap();
+        println!("started");
+        let _ = db.rekey_checked(&path, &[2; 32]);
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    /// Killed at any moment of the re-encryption, the database opens whole with one of the two
+    /// keys the lock file holds.
+    #[test]
+    fn a_killed_reencryption_loses_nothing() {
+        use std::io::BufRead;
+        for wait_ms in [0u64, 40, 80, 120, 160, 200, 250, 400] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("chat.db");
+            {
+                let db = Db::open(&path, &[1; 32]).unwrap();
+                for k in 0..64u8 {
+                    db.kv_set(&format!("k{k}"), &vec![k; 128 * 1024]).unwrap();
+                }
+            }
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "engine::local_lock::tests::reencrypts_until_killed", "--nocapture"])
+                .env("CHATAPP_TEST_REKEY_DIR", dir.path())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let out = std::io::BufReader::new(child.stdout.take().unwrap());
+            assert!(out.lines().map_while(|l| l.ok()).any(|l| l.contains("started")));
+            std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let db = Db::open(&path, &[1; 32]).or_else(|_| Db::open(&path, &[2; 32])).unwrap_or_else(|e| panic!("killed after {wait_ms} ms: {e}"));
+            for k in 0..64u8 {
+                assert_eq!(db.kv_get(&format!("k{k}")).unwrap().unwrap(), vec![k; 128 * 1024], "killed after {wait_ms} ms");
+            }
+        }
+    }
+
+    /// The re-encryption cannot run (here another connection holds the write lock; a full disk
+    /// ends the same way): the data stays readable and writable, under the new password.
+    #[tokio::test]
+    async fn a_failed_reencryption_keeps_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_key = locked_dir(dir.path()).await;
+        let c = start(dir.path());
+        let path = dir.path().join("chat.db");
+        c.run(move |i| async move {
+            i.unlock(OLD).await?;
+            i.db.borrow().conn.busy_timeout(std::time::Duration::from_millis(50))?;
+            let other = Db::open(&path, &old_key)?;
+            other.conn.execute_batch("BEGIN IMMEDIATE;")?;
+            i.relock_local_data(NEW).await?;
+            other.conn.execute_batch("ROLLBACK;")?;
+            assert_eq!(i.db_key.get(), old_key);
+            i.db.borrow().kv_set("after", b"x")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        c.shutdown().await;
+        assert!(lock_file(dir.path()).next_key.is_none());
+        assert!(!opens(dir.path(), OLD).await);
+        assert!(opens(dir.path(), NEW).await);
+        assert_eq!(Db::open(&dir.path().join("chat.db"), &old_key).unwrap().kv_get("after").unwrap().as_deref(), Some(&b"x"[..]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_local_files_are_for_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        locked_dir(dir.path()).await;
+        let c = start(dir.path());
+        c.run(|i| async move {
+            i.unlock(OLD).await?;
+            i.db.borrow().kv_set("after", b"x")
+        })
+        .await
+        .unwrap();
+        for f in ["chat.db", "chat.db-wal", "chat.db-shm", LOCK_FILE] {
+            let mode = std::fs::metadata(dir.path().join(f)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{f}");
+        }
+        c.shutdown().await;
     }
 }

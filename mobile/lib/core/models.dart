@@ -1,6 +1,8 @@
 // Data types shared with the Rust core. They mirror app/src/lib/types.ts (and the serde structs
 // of chat-core) 1:1; JSON field names are snake_case. Timestamps are milliseconds since the epoch.
 
+import '../l10n/i18n.dart';
+
 typedef Json = Map<String, dynamic>;
 
 String? _str(Object? v) => v?.toString();
@@ -90,6 +92,9 @@ class AppState {
   /// Recovery phrase of a just-created account not yet confirmed by the user.
   final List<String>? pendingMnemonic;
 
+  /// That phrase replaces the old one: the account was just recovered, the old words no longer work.
+  final bool mnemonicReplaced;
+
   /// The account has a seed passphrase ("25th word"): recovery needs it besides the words.
   final bool seedPassphrase;
 
@@ -103,7 +108,7 @@ class AppState {
   /// store has not taken it over yet.
   final bool autoUnlockPlain;
 
-  const AppState({required this.status, this.account, required this.defaultServerUrl, this.pendingMnemonic, this.seedPassphrase = false, this.localProtected = false, this.autoUnlock = false, this.autoUnlockPlain = false});
+  const AppState({required this.status, this.account, required this.defaultServerUrl, this.pendingMnemonic, this.mnemonicReplaced = false, this.seedPassphrase = false, this.localProtected = false, this.autoUnlock = false, this.autoUnlockPlain = false});
 
   bool get ready => status == 'ready';
 
@@ -112,6 +117,7 @@ class AppState {
         account: _map(j['account']) == null ? null : AccountInfo.fromJson(_map(j['account'])!),
         defaultServerUrl: _str(j['default_server_url']) ?? '',
         pendingMnemonic: j['pending_mnemonic'] is List ? _strings(j['pending_mnemonic']) : null,
+        mnemonicReplaced: _bool(j['mnemonic_replaced']),
         seedPassphrase: _bool(j['seed_passphrase']),
         localProtected: _bool(j['local_protected']),
         autoUnlock: _bool(j['auto_unlock']),
@@ -137,8 +143,38 @@ class RegisterResult {
       );
 }
 
-/// "connecting" | "online" | "offline"
+/// "connecting" | "online" | "offline", or with the user's proxy on and in the way:
+/// "proxy_unreachable" | "proxy_auth_failed" | "proxy_server_unreachable"
 typedef ConnectionState = String;
+
+/// What to say about a connection that is not online (translation key).
+String connectionKey(ConnectionState c) => c.startsWith('proxy_') ? 'errors.$c' : 'connection.${c == 'connecting' ? c : 'offline'}';
+
+/// The SOCKS5 proxy of this phone, for every account (chat-core proxy.rs). Never the saved
+/// password itself.
+class ProxySettings {
+  const ProxySettings({this.enabled = false, this.host = '', this.port = 0, this.username = '', this.hasPassword = false, this.broken = false});
+
+  final bool enabled;
+  final String host;
+
+  /// 0: not set.
+  final int port;
+  final String username;
+  final bool hasPassword;
+
+  /// The saved setting cannot be read: nothing connects until it is saved again.
+  final bool broken;
+
+  factory ProxySettings.fromJson(Json j) => ProxySettings(
+        enabled: _bool(j['enabled']),
+        host: _str(j['host']) ?? '',
+        port: (j['port'] as num?)?.toInt() ?? 0,
+        username: _str(j['username']) ?? '',
+        hasPassword: _bool(j['has_password']),
+        broken: _bool(j['broken']),
+      );
+}
 
 class Profile {
   final String name;
@@ -281,6 +317,9 @@ class MessagePreview {
   /// A poll (features/polls): [text] is then its question alone.
   final bool poll;
 
+  /// A video message ([Message.isVideoNote]).
+  final bool note;
+
   const MessagePreview({
     required this.id,
     required this.kind,
@@ -295,6 +334,7 @@ class MessagePreview {
     this.mediaExpired = false,
     this.prompt,
     this.poll = false,
+    this.note = false,
   });
 
   factory MessagePreview.fromJson(Json j) => MessagePreview(
@@ -311,6 +351,7 @@ class MessagePreview {
         mediaExpired: _bool(j['media_expired']),
         prompt: _str(j['prompt']),
         poll: _bool(j['poll']),
+        note: _bool(j['note']),
       );
 }
 
@@ -319,13 +360,21 @@ class Conversation {
 
   /// "direct" | "group"
   final String kind;
-  final String title;
+
+  /// The core's title; "Note to Self" is shown in the app's language instead.
+  final String _title;
+  String get title => noteToSelf ? tr('noteToSelf.title') : _title;
   final String? avatarPath;
   final String? peerAccountId;
   final String? peerNumber;
   final String? groupId;
   final int? memberCount;
   final bool isAdmin;
+
+  /// We may pin messages here for everyone (crates/chat-core/src/engine/marks.rs): any direct
+  /// chat; a group we are in, unless only admins edit its info and we are not one. An older
+  /// core does not say: true.
+  final bool canPin;
   final bool left;
   final MessagePreview? lastMessage;
   final int unreadCount;
@@ -351,7 +400,8 @@ class Conversation {
   /// Until accepted nothing is downloaded or acknowledged and calls do not ring.
   final bool accepted;
 
-  /// Direct chats: the peer is in our contacts (calls with anyone else are relayed).
+  /// Direct chats: the peer is in our contacts (calls with anyone else are relayed when the
+  /// server says so, see CallSettings.relayStrangers).
   final bool peerIsContact;
 
   /// Direct chats: the peer's official badge label (checked by the core), null otherwise and
@@ -390,16 +440,41 @@ class Conversation {
   /// API bot keeps its own in [bot].
   final List<BotCommand> commands;
 
+  /// Our conversation with ourselves ("Note to Self"): its messages go to our own linked
+  /// devices only; no receipts, typing or calls.
+  final bool noteToSelf;
+
+  /// Messages scheduled here from this device (features/conversation/scheduled.dart).
+  final int scheduledCount;
+
+  /// The group is a call link (features/calls/call_links.dart): listed with the calls, not
+  /// among the chats.
+  final bool callLink;
+  /// Exceptions while muted (crates/chat-core/src/engine/chat_alerts.rs): @mentions of us
+  /// (on unless turned off), replies to our messages, and calls (null = as before: direct
+  /// calls ring, group calls do not).
+  final bool notifyMentions;
+  final bool notifyReplies;
+  final bool? ringCalls;
+
+  /// Reading without receipts is on (this device only): opening the chat marks nothing read.
+  final bool readIncognito;
+
+  /// Marked as unread by hand: show it as unread (a dot, no number) even with [unreadCount] 0,
+  /// until [Backend.markRead].
+  final bool markedUnread;
+
   const Conversation({
     required this.id,
     required this.kind,
-    required this.title,
+    required String title,
     this.avatarPath,
     this.peerAccountId,
     this.peerNumber,
     this.groupId,
     this.memberCount,
     required this.isAdmin,
+    this.canPin = true,
     required this.left,
     this.lastMessage,
     required this.unreadCount,
@@ -424,7 +499,17 @@ class Conversation {
     this.sessionsEnabled = false,
     this.session,
     this.commands = const [],
-  });
+    this.noteToSelf = false,
+    this.scheduledCount = 0,
+    this.callLink = false,
+    this.notifyMentions = true,
+    this.notifyReplies = false,
+    this.ringCalls,
+    this.readIncognito = false,
+    this.markedUnread = false,
+    // A private field cannot be a named initializing formal.
+    // ignore: prefer_initializing_formals
+  }) : _title = title;
 
   bool get isGroup => kind == 'group';
 
@@ -462,6 +547,7 @@ class Conversation {
         groupId: _str(j['group_id']),
         memberCount: _intOrNull(j['member_count']),
         isAdmin: _bool(j['is_admin']),
+        canPin: j['can_pin'] is bool ? j['can_pin'] as bool : true,
         left: _bool(j['left']),
         lastMessage: _map(j['last_message']) == null ? null : MessagePreview.fromJson(_map(j['last_message'])!),
         unreadCount: _int(j['unread_count']),
@@ -487,7 +573,67 @@ class Conversation {
         sessionsEnabled: _bool(j['sessions_enabled']),
         session: _bool(j['sessions_enabled']) && _map(j['session']) != null ? Session.fromJson(_map(j['session'])!) : null,
         commands: _str(j['kind']) == 'group' ? const [] : _botCommands(j['commands']),
+        noteToSelf: _str(j['kind']) != 'group' && _bool(j['note_to_self']),
+        scheduledCount: _int(j['scheduled_count']),
+        callLink: _bool(j['call_link']),
+        notifyMentions: j['notify_mentions'] != false,
+        notifyReplies: _bool(j['notify_replies']),
+        ringCalls: j['ring_calls'] is bool ? j['ring_calls'] as bool : null,
+        readIncognito: _bool(j['read_incognito']),
+        markedUnread: _bool(j['marked_unread']),
       );
+}
+
+/// A message scheduled to be sent later from this device (crates/chat-core/src/engine/scheduled.rs).
+class ScheduledMessage {
+  final String id;
+  final String conversationId;
+
+  /// When it goes (ms).
+  final int sendAt;
+  final String? text;
+  final List<ScheduledAttachment> attachments;
+  final bool hasLocation;
+  final int contacts;
+
+  /// It will be sent without sound.
+  final bool silent;
+
+  /// Why it could not go when due; it waits for the user.
+  final String? error;
+
+  const ScheduledMessage({
+    required this.id,
+    required this.conversationId,
+    required this.sendAt,
+    this.text,
+    this.attachments = const [],
+    this.hasLocation = false,
+    this.contacts = 0,
+    this.silent = false,
+    this.error,
+  });
+
+  factory ScheduledMessage.fromJson(Json j) => ScheduledMessage(
+        id: _str(j['id']) ?? '',
+        conversationId: _str(j['conversation_id']) ?? '',
+        sendAt: _int(j['send_at']),
+        text: _str(j['text']),
+        attachments: [
+          for (final a in (j['attachments'] as List? ?? const []))
+            if (a is Map) ScheduledAttachment(kind: _str(a['kind']) ?? 'file', fileName: _str(a['file_name']) ?? ''),
+        ],
+        hasLocation: _bool(j['has_location']),
+        contacts: _int(j['contacts']),
+        silent: _bool(j['silent']),
+        error: _str(j['error']),
+      );
+}
+
+class ScheduledAttachment {
+  final String kind;
+  final String fileName;
+  const ScheduledAttachment({required this.kind, required this.fileName});
 }
 
 /// One session of a direct conversation (features/sessions): a fresh start inside the same
@@ -560,7 +706,8 @@ class Attachment {
   /// Normalized 0..1 amplitudes for voice notes (<= 64 values).
   final List<double>? waveform;
 
-  /// Tiny blurred preview (data: URL), available before download.
+  /// Small preview (data: URL), available before download: blurred for pictures, a still frame
+  /// for videos.
   final String? thumbnail;
 
   /// Decrypted local file.
@@ -573,6 +720,13 @@ class Attachment {
 
   /// When the retention erased the media (ms); null while it is available.
   final int? expiredAt;
+
+  /// Asked of our other devices (Backend.requestAttachmentFromDevices): "requested" while
+  /// waiting, "unavailable" when none had it; null otherwise.
+  final String? backfill;
+
+  /// A video recorded as a video message, shown as a circle ([Message.isVideoNote]).
+  final bool note;
 
   const Attachment({
     required this.id,
@@ -588,6 +742,8 @@ class Attachment {
     required this.downloadState,
     this.progress,
     this.expiredAt,
+    this.backfill,
+    this.note = false,
   });
 
   bool get isImage => mime.startsWith('image/');
@@ -609,6 +765,8 @@ class Attachment {
         downloadState: _str(j['download_state']) ?? 'pending',
         progress: j['progress'] is num ? (j['progress'] as num).toDouble() : null,
         expiredAt: _intOrNull(j['expired_at']),
+        backfill: _str(j['backfill']),
+        note: _bool(j['note']),
       );
 }
 
@@ -663,8 +821,16 @@ class QuotedMessage {
   final MessageKind kind;
   final String? text;
   final String? thumbnail;
+  /// Reply privately: the quoted message was written in this group.
+  final String? groupId;
+  /// That group's name, only while we are a member and have the message there.
+  final String? groupName;
 
-  const QuotedMessage({required this.id, required this.senderName, required this.kind, this.text, this.thumbnail});
+  /// A video message is quoted ([Message.isVideoNote]).
+  final bool note;
+
+  const QuotedMessage(
+      {required this.id, required this.senderName, required this.kind, this.text, this.thumbnail, this.groupId, this.groupName, this.note = false});
 
   factory QuotedMessage.fromJson(Json j) => QuotedMessage(
         id: _str(j['id']) ?? '',
@@ -672,6 +838,9 @@ class QuotedMessage {
         kind: _str(j['kind']) ?? 'text',
         text: _str(j['text']),
         thumbnail: _str(j['thumbnail']),
+        groupId: _str(j['group_id']),
+        groupName: _str(j['group_name']),
+        note: _bool(j['note']),
       );
 }
 
@@ -727,6 +896,9 @@ class Message {
   /// We are mentioned.
   final bool mentionsMe;
 
+  /// An incoming reply to one of our messages.
+  final bool repliesToMe;
+
   /// Pinned in its chat (this device only) until this time (ms).
   final int? pinnedUntil;
 
@@ -751,6 +923,9 @@ class Message {
   /// The sender pressed "I want to talk to a human".
   final bool wantsHuman;
 
+  /// Sent without sound: an incoming one is announced without sound or vibration.
+  final bool silent;
+
   /// A structured request (features/prompts): the message is shown as a card with the
   /// question and its options; [text] holds the same as plain text. Null for everything else.
   final Prompt? prompt;
@@ -770,10 +945,17 @@ class Message {
   /// position, null once it ended without the sender leaving the last one. Null otherwise.
   final LiveLocationView? liveLocation;
 
+  /// Groups: the sender's member label ("🎤 Host"), if any.
+  final String? senderLabel;
+
   bool get isAssistantReply => assistant == 'reply';
   bool get isAssistantNotice => assistant == 'notice';
 
   bool get isViewOnce => viewOnce != null;
+
+  /// A video message: a short clip recorded in the chat, shown as a circle. Its kind stays
+  /// "video" (older apps show it as one); the first attachment says so.
+  bool get isVideoNote => attachments.isNotEmpty && attachments.first.note;
 
   const Message({
     required this.id,
@@ -799,6 +981,7 @@ class Message {
     this.system,
     this.mentions = const [],
     this.mentionsMe = false,
+    this.repliesToMe = false,
     this.pinnedUntil,
     this.starred = false,
     this.viewOnce,
@@ -806,11 +989,13 @@ class Message {
     this.buttons = const [],
     this.assistant,
     this.wantsHuman = false,
+    this.silent = false,
     this.prompt,
     this.sessionId,
     this.poll,
     this.deletedBy,
     this.liveLocation,
+    this.senderLabel,
   });
 
   factory Message.fromJson(Json j) => Message(
@@ -837,6 +1022,7 @@ class Message {
         system: _map(j['system']) == null ? null : SystemEvent.fromJson(_map(j['system'])!),
         mentions: _list(j['mentions'], Mention.fromJson),
         mentionsMe: _bool(j['mentions_me']),
+        repliesToMe: _bool(j['replies_to_me']),
         pinnedUntil: _intOrNull(j['pinned_until']),
         starred: _bool(j['starred']),
         viewOnce: _str(j['view_once']),
@@ -844,11 +1030,13 @@ class Message {
         buttons: _botButtons(j['buttons']),
         assistant: switch (_str(j['assistant'])) { final a? when a == 'reply' || a == 'notice' => a, _ => null },
         wantsHuman: _bool(j['wants_human']),
+        silent: _bool(j['silent']),
         prompt: Prompt.fromJson(_map(j['prompt'])),
         sessionId: switch (_str(j['session_id'])) { final s? when s.isNotEmpty => s, _ => null },
         poll: Poll.fromJson(_map(j['poll'])),
         deletedBy: _str(j['deleted_by']),
         liveLocation: LiveLocationView.fromJson(_map(j['live_location'])),
+        senderLabel: _str(j['sender_label']),
       );
 }
 
@@ -1119,12 +1307,17 @@ class GroupSettings {
   /// "number" | "first_name" (profile name required, only its first word is shown).
   final String memberNames;
 
+  /// Only admins set member labels (otherwise every member sets their own). Changed with
+  /// `set_labels_admins_only`, not with the other settings.
+  final bool labelsAdminsOnly;
+
   const GroupSettings({
     required this.onlyAdminsSend,
     required this.onlyAdminsEdit,
     this.disappearingSeconds = 0,
     this.hideMembers = false,
     this.memberNames = 'number',
+    this.labelsAdminsOnly = false,
   });
 
   bool get firstNames => memberNames == 'first_name';
@@ -1135,6 +1328,7 @@ class GroupSettings {
         disappearingSeconds: _int(j['disappearing_seconds']),
         hideMembers: _bool(j['hide_members']),
         memberNames: _str(j['member_names']) ?? 'number',
+        labelsAdminsOnly: _bool(j['labels_admins_only']),
       );
 
   Json toJson() => {
@@ -1151,6 +1345,7 @@ class GroupSettings {
         disappearingSeconds: disappearingSeconds,
         hideMembers: hideMembers ?? this.hideMembers,
         memberNames: memberNames ?? this.memberNames,
+        labelsAdminsOnly: labelsAdminsOnly,
       );
 }
 
@@ -1167,6 +1362,9 @@ class GroupMember {
   /// Confirmed end to end by an admin (false: only the server lists this member).
   final bool verified;
 
+  /// The member's label in this group ("🎤 Host"), if any.
+  final String? label;
+
   const GroupMember({
     required this.accountId,
     required this.number,
@@ -1175,6 +1373,7 @@ class GroupMember {
     required this.role,
     required this.isMe,
     this.verified = true,
+    this.label,
   });
 
   bool get isAdmin => role == 'admin';
@@ -1187,7 +1386,22 @@ class GroupMember {
         role: _str(j['role']) ?? 'member',
         isMe: _bool(j['is_me']),
         verified: j['verified'] == null || _bool(j['verified']),
+        label: switch (_str(j['label'])) { final l? when l.isNotEmpty => l, _ => null },
       );
+}
+
+/// Who ended a group, and when.
+class GroupEnd {
+  final String by;
+
+  /// "You" when it was us.
+  final String byName;
+  final int at;
+
+  const GroupEnd({required this.by, required this.byName, required this.at});
+
+  static GroupEnd? fromJson(Json? j) =>
+      j == null ? null : GroupEnd(by: _str(j['by']) ?? '', byName: _str(j['by_name']) ?? '', at: _int(j['at']));
 }
 
 /// A scheduled conference: an ordinary group plus conference data in its encrypted metadata
@@ -1357,8 +1571,17 @@ class GroupInfo {
   /// Pending join requests (admins only).
   final int joinRequests;
 
+  /// The name the group is public under (lower case, without "@"); null for a private group.
+  final String? publicName;
+
+  /// The web address of the public group, where the server has one.
+  final String? publicLink;
+
   /// The group is a scheduled conference.
   final Conference? conference;
+
+  /// Set once an admin ended the group: nobody sends to it anymore.
+  final GroupEnd? ended;
 
   const GroupInfo({
     required this.conversationId,
@@ -1376,7 +1599,10 @@ class GroupInfo {
     this.inviteLink,
     this.inviteApproval = false,
     this.joinRequests = 0,
+    this.publicName,
+    this.publicLink,
     this.conference,
+    this.ended,
   });
 
   factory GroupInfo.fromJson(Json j) => GroupInfo(
@@ -1395,7 +1621,10 @@ class GroupInfo {
         inviteLink: _str(j['invite_link']),
         inviteApproval: _bool(j['invite_approval']),
         joinRequests: _int(j['join_requests']),
+        publicName: _str(j['public_name']),
+        publicLink: _str(j['public_link']),
         conference: _map(j['conference']) == null ? null : Conference.fromJson(_map(j['conference'])!),
+        ended: GroupEnd.fromJson(_map(j['ended'])),
       );
 }
 
@@ -1416,6 +1645,9 @@ class InvitePreview {
   /// The link leads to a scheduled conference.
   final ConferenceInvite? conference;
 
+  /// The link leads to a call link (its call rather than a chat).
+  final CallLinkPreview? callLink;
+
   const InvitePreview({
     required this.groupId,
     required this.name,
@@ -1427,7 +1659,22 @@ class InvitePreview {
     this.banned = false,
     this.conversationId,
     this.conference,
+    this.callLink,
   });
+
+  InvitePreview copyWith({bool? requested, bool? banned}) => InvitePreview(
+        groupId: groupId,
+        name: name,
+        description: description,
+        memberCount: memberCount,
+        approval: approval,
+        isMember: isMember,
+        requested: requested ?? this.requested,
+        banned: banned ?? this.banned,
+        conversationId: conversationId,
+        conference: conference,
+        callLink: callLink,
+      );
 
   factory InvitePreview.fromJson(Json j) => InvitePreview(
         groupId: _str(j['group_id']) ?? '',
@@ -1440,6 +1687,80 @@ class InvitePreview {
         banned: _bool(j['banned']),
         conversationId: _str(j['conversation_id']),
         conference: _map(j['conference']) == null ? null : ConferenceInvite.fromJson(_map(j['conference'])!),
+        callLink: _map(j['call_link']) == null ? null : CallLinkPreview.fromJson(_map(j['call_link'])!),
+      );
+}
+
+/// What a link says about its call link before joining.
+class CallLinkPreview {
+  final int? expiresAt;
+
+  /// The link no longer lets anyone in (expired or deleted).
+  final bool ended;
+  final int maxPeople;
+
+  const CallLinkPreview({this.expiresAt, this.ended = false, this.maxPeople = 8});
+
+  factory CallLinkPreview.fromJson(Json j) =>
+      CallLinkPreview(expiresAt: _intOrNull(j['expires_at']), ended: _bool(j['ended']), maxPeople: _int(j['max_people'], 8));
+}
+
+/// A call link: a room for a call that is not tied to a chat, joined with its link
+/// (crates/chat-core/src/engine/call_links.rs). Times are UTC milliseconds.
+class CallLink {
+  final String conversationId;
+  final String groupId;
+  final String name;
+
+  /// The link (admins, while it works).
+  final String? link;
+  final bool linkOn;
+
+  /// "Approve new participants".
+  final bool approval;
+  final int? expiresAt;
+  final bool expired;
+  final String createdBy;
+  final bool mine;
+  final bool admin;
+  final int memberCount;
+  final int maxPeople;
+
+  /// People waiting to be let in (admins).
+  final int joinRequests;
+
+  const CallLink({
+    required this.conversationId,
+    this.groupId = '',
+    required this.name,
+    this.link,
+    this.linkOn = false,
+    this.approval = true,
+    this.expiresAt,
+    this.expired = false,
+    this.createdBy = '',
+    this.mine = false,
+    this.admin = false,
+    this.memberCount = 0,
+    this.maxPeople = 8,
+    this.joinRequests = 0,
+  });
+
+  factory CallLink.fromJson(Json j) => CallLink(
+        conversationId: _str(j['conversation_id']) ?? '',
+        groupId: _str(j['group_id']) ?? '',
+        name: _str(j['name']) ?? '',
+        link: _str(j['link']),
+        linkOn: _bool(j['link_on']),
+        approval: _bool(j['approval']),
+        expiresAt: _intOrNull(j['expires_at']),
+        expired: _bool(j['expired']),
+        createdBy: _str(j['created_by']) ?? '',
+        mine: _bool(j['mine']),
+        admin: _bool(j['admin']),
+        memberCount: _int(j['member_count']),
+        maxPeople: _int(j['max_people'], 8),
+        joinRequests: _int(j['join_requests']),
       );
 }
 
@@ -1569,12 +1890,63 @@ class GuardSettings {
   /// "hidden" | "all"
   final String wipe;
   final List<int> options;
-  const GuardSettings({required this.maxAttempts, required this.wipe, required this.options});
+
+  /// The emergency password also deletes every conversation of the account that stays open
+  /// (otherwise only its disappearing and view-once messages).
+  final bool duressAll;
+  const GuardSettings({required this.maxAttempts, required this.wipe, required this.options, this.duressAll = false});
 
   factory GuardSettings.fromJson(Json j) => GuardSettings(
         maxAttempts: (j['max_attempts'] as num?)?.toInt() ?? 0,
         wipe: j['wipe'] == 'all' ? 'all' : 'hidden',
         options: (j['options'] as List? ?? const [0]).whereType<num>().map((n) => n.toInt()).toList(),
+        duressAll: j['duress_all'] == true,
+      );
+}
+
+/// A new two-step verification key (`totp_setup`), not active until confirmed with a code.
+class TotpSetup {
+  /// The key in base32, for typing it into the authenticator app.
+  final String secret;
+
+  /// The same key as an `otpauth://` address, for the QR code.
+  final String uri;
+  const TotpSetup({required this.secret, required this.uri});
+
+  factory TotpSetup.fromJson(Json j) => TotpSetup(secret: '${j['secret'] ?? ''}', uri: '${j['uri'] ?? ''}');
+}
+
+/// A passkey added to the account (chat-core engine/passkey.rs).
+class Passkey {
+  /// The credential id.
+  final String id;
+
+  /// Where it was added: "ios", "android" or "macos".
+  final String platform;
+  final int createdAt;
+  const Passkey({required this.id, required this.platform, required this.createdAt});
+
+  factory Passkey.fromJson(Json j) =>
+      Passkey(id: '${j['id'] ?? ''}', platform: '${j['platform'] ?? ''}', createdAt: (j['created_at'] as num?)?.toInt() ?? 0);
+}
+
+/// The account's passkeys (`passkey_list`).
+class Passkeys {
+  final List<Passkey> passkeys;
+
+  /// The most the server allows per account.
+  final int max;
+
+  /// False for accounts with a seed passphrase: a passkey would open them without it.
+  final bool available;
+  const Passkeys({required this.passkeys, required this.max, required this.available});
+
+  bool get full => passkeys.length >= max;
+
+  factory Passkeys.fromJson(Json j) => Passkeys(
+        passkeys: _list(j['passkeys'], Passkey.fromJson),
+        max: (j['max'] as num?)?.toInt() ?? 0,
+        available: j['available'] == true,
       );
 }
 
@@ -1599,18 +1971,35 @@ class HiddenClose {
       HiddenClose(policy: '${j['policy'] ?? 'bg60'}', options: (j['options'] as List? ?? const []).map((e) => '$e').toList());
 }
 
+/// Messages from new people (engine/requests.rs): message requests, or every new chat accepted
+/// at once, as if the user tapped "Accept".
+enum MessagesFrom {
+  requests,
+  everyone;
+
+  /// The core's value; anything unknown (or missing, an older core) is requests.
+  static MessagesFrom parse(Object? v) => v == 'everyone' ? MessagesFrom.everyone : MessagesFrom.requests;
+}
+
 class PrivacySettings {
   /// "everyone" | "nobody" (server-enforced)
   final String lastSeen;
   final bool readReceipts;
   final bool typingIndicators;
+  final MessagesFrom messagesFrom;
 
-  const PrivacySettings({required this.lastSeen, required this.readReceipts, required this.typingIndicators});
+  const PrivacySettings({
+    required this.lastSeen,
+    required this.readReceipts,
+    required this.typingIndicators,
+    this.messagesFrom = MessagesFrom.requests,
+  });
 
   factory PrivacySettings.fromJson(Json j) => PrivacySettings(
         lastSeen: _str(j['last_seen']) ?? 'everyone',
         readReceipts: j['read_receipts'] != false,
         typingIndicators: j['typing_indicators'] != false,
+        messagesFrom: MessagesFrom.parse(j['messages_from']),
       );
 }
 
@@ -1634,6 +2023,9 @@ class AccountDetails {
   /// New password logins must be approved on one of the account's devices.
   final bool loginApproval;
 
+  /// Two-step verification: logging in also asks for a code from an authenticator app.
+  final bool totpEnabled;
+
   /// The server deletes the account after this many days without any connection from its
   /// devices (0 = never). null: the server does not delete inactive accounts.
   final int? inactiveDeleteDays;
@@ -1649,6 +2041,7 @@ class AccountDetails {
     this.localPasswordOutdated = false,
     this.passwordWeak = false,
     this.loginApproval = false,
+    this.totpEnabled = false,
     this.inactiveDeleteDays,
   });
 
@@ -1663,6 +2056,7 @@ class AccountDetails {
         localPasswordOutdated: _bool(j['local_password_outdated']),
         passwordWeak: _bool(j['password_weak']),
         loginApproval: _bool(j['login_approval']),
+        totpEnabled: _bool(j['totp_enabled']),
         inactiveDeleteDays: (j['inactive_delete_days'] as num?)?.toInt(),
       );
 
@@ -1685,6 +2079,7 @@ class AccountDetails {
         localPasswordOutdated: localPasswordOutdated ?? this.localPasswordOutdated,
         passwordWeak: passwordWeak,
         loginApproval: loginApproval ?? this.loginApproval,
+        totpEnabled: totpEnabled,
         inactiveDeleteDays: inactiveDeleteDays,
       );
 }
@@ -1869,7 +2264,7 @@ class Presence {
 
 /// A notice from the operator of our server ("maintenance tonight", "update required"). The
 /// core keeps only notices whose operator signature checks out. Plain text: [body] is shown as
-/// is (line breaks kept), never parsed as markdown or links.
+/// is (line breaks kept), never parsed as markdown.
 class Notice {
   final int id;
   final String title;
@@ -1878,9 +2273,20 @@ class Notice {
   final int receivedAt;
   final bool read;
 
-  const Notice({required this.id, required this.title, required this.body, required this.createdAt, required this.receivedAt, required this.read});
+  /// The video that comes with it, signed by the operator like the text.
+  final NoticeMedia? media;
 
-  Notice markedRead() => Notice(id: id, title: title, body: body, createdAt: createdAt, receivedAt: receivedAt, read: true);
+  const Notice({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.createdAt,
+    required this.receivedAt,
+    required this.read,
+    this.media,
+  });
+
+  Notice markedRead() => Notice(id: id, title: title, body: body, createdAt: createdAt, receivedAt: receivedAt, read: true, media: media);
 
   factory Notice.fromJson(Json j) => Notice(
         id: _int(j['id']),
@@ -1889,6 +2295,92 @@ class Notice {
         createdAt: _int(j['created_at']),
         receivedAt: _int(j['received_at']),
         read: _bool(j['read']),
+        media: switch (j['media']) { final Map<dynamic, dynamic> m => NoticeMedia.fromJson(m.cast<String, dynamic>()), _ => null },
+      );
+}
+
+class NoticeMedia {
+  final String mime;
+  final int size;
+
+  /// The file on this device; null until the user asked for it (download_notice_media).
+  final String? localPath;
+
+  const NoticeMedia({required this.mime, required this.size, this.localPath});
+
+  factory NoticeMedia.fromJson(Json j) => NoticeMedia(mime: _str(j['mime']) ?? '', size: _int(j['size']), localPath: _str(j['local_path']));
+}
+
+/// A row of the call log (Calls tab; crates/chat-core/src/engine/call_log.rs): one call, or
+/// several consecutive ones with the same chat, direction and kind ([count]).
+class CallLogEntry {
+  /// Message id of the newest call of the row (its entry in the chat).
+  final String id;
+
+  /// Every call of the row, newest first.
+  final List<String> messageIds;
+  final String conversationId;
+  final bool group;
+  final String? peerAccountId;
+
+  /// "incoming" | "outgoing" | "missed" | "declined".
+  final String direction;
+  final String status;
+  final bool video;
+  final int at;
+  final int durationMs;
+  final int count;
+
+  /// A missed call of the row was not seen yet.
+  final bool unseen;
+
+  const CallLogEntry({
+    required this.id,
+    required this.messageIds,
+    required this.conversationId,
+    this.group = false,
+    this.peerAccountId,
+    required this.direction,
+    this.status = '',
+    this.video = false,
+    required this.at,
+    this.durationMs = 0,
+    this.count = 1,
+    this.unseen = false,
+  });
+
+  factory CallLogEntry.fromJson(Json j) => CallLogEntry(
+        id: '${j['id']}',
+        messageIds: [for (final m in (j['message_ids'] as List? ?? const [])) '$m'],
+        conversationId: '${j['conversation_id']}',
+        group: j['group'] == true,
+        peerAccountId: j['peer_account_id'] as String?,
+        direction: '${j['direction'] ?? 'incoming'}',
+        status: '${j['status'] ?? ''}',
+        video: j['video'] == true,
+        at: (j['at'] as num?)?.toInt() ?? 0,
+        durationMs: (j['duration_ms'] as num?)?.toInt() ?? 0,
+        count: (j['count'] as num?)?.toInt() ?? 1,
+        unseen: j['unseen'] == true,
+      );
+}
+
+/// A call nobody answered on any of our devices (for the notification).
+class MissedCallEvent {
+  final String conversationId;
+  final String accountId;
+  final String callId;
+  final bool video;
+  final int at;
+
+  const MissedCallEvent({required this.conversationId, required this.accountId, required this.callId, this.video = false, this.at = 0});
+
+  factory MissedCallEvent.fromJson(Json j) => MissedCallEvent(
+        conversationId: '${j['conversation_id']}',
+        accountId: '${j['account_id']}',
+        callId: '${j['call_id']}',
+        video: j['video'] == true,
+        at: (j['at'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -1924,6 +2416,14 @@ class OutgoingAttachment {
   final List<double>? waveform;
   final int? width;
   final int? height;
+  /// Photos: high (true) or standard (false) quality instead of the media setting (the HD button).
+  final bool? hd;
+
+  /// Videos: a still frame (JPEG data: URL) that travels with the message (services/video_frame.dart).
+  final String? thumbnail;
+
+  /// A video message (features/conversation/video_note.dart).
+  final bool note;
 
   const OutgoingAttachment({
     this.path,
@@ -1935,6 +2435,9 @@ class OutgoingAttachment {
     this.waveform,
     this.width,
     this.height,
+    this.hd,
+    this.thumbnail,
+    this.note = false,
   });
 
   Json toJson() => {
@@ -1947,6 +2450,9 @@ class OutgoingAttachment {
         'waveform': ?waveform,
         'width': ?width,
         'height': ?height,
+        'hd': ?hd,
+        'thumbnail': ?thumbnail,
+        if (note) 'note': true,
       };
 }
 
@@ -1961,6 +2467,11 @@ class ConversationSettingsPatch {
   /// Screenshot notices (direct chats: either side; groups: admins).
   final bool? screenshotNotices;
 
+  /// Exceptions while muted (crates/chat-core/src/engine/chat_alerts.rs).
+  final bool? notifyMentions;
+  final bool? notifyReplies;
+  final bool? ringCalls;
+
   const ConversationSettingsPatch({
     this.setMuted = false,
     this.mutedUntil,
@@ -1968,6 +2479,9 @@ class ConversationSettingsPatch {
     this.pinned,
     this.disappearingSeconds,
     this.screenshotNotices,
+    this.notifyMentions,
+    this.notifyReplies,
+    this.ringCalls,
   });
 
   Json toJson() => {
@@ -1976,6 +2490,9 @@ class ConversationSettingsPatch {
         'pinned': ?pinned,
         'disappearing_seconds': ?disappearingSeconds,
         'screenshot_notices': ?screenshotNotices,
+        'notify_mentions': ?notifyMentions,
+        'notify_replies': ?notifyReplies,
+        'ring_calls': ?ringCalls,
       };
 }
 
@@ -2218,3 +2735,279 @@ List<List<BotButton>> _botButtons(Object? v) => v is List
         .where((row) => row.isNotEmpty)
         .toList()
     : const [];
+
+/// The most chat folders (state/chat_folders.dart); the core says the same in `max`.
+const kMaxFolders = 10;
+
+/// A chat folder (crates/chat-core/src/engine/chat_folders.rs): a tab of the chat list.
+class ChatFolder {
+  const ChatFolder({
+    required this.id,
+    this.name = '',
+    this.emoji,
+    this.preset,
+    this.direct = false,
+    this.groups = false,
+    this.unreadOnly = false,
+    this.muted = true,
+    this.include = const [],
+    this.exclude = const [],
+  });
+
+  final String id;
+
+  /// Empty only for a preset that keeps its translated name.
+  final String name;
+  final String? emoji;
+
+  /// "unread" | "direct" | "groups" when made from a suggestion.
+  final String? preset;
+
+  /// Every direct chat / every group.
+  final bool direct;
+  final bool groups;
+
+  /// Only chats with unread messages.
+  final bool unreadOnly;
+
+  /// Muted chats too (false: left out).
+  final bool muted;
+
+  /// Chats picked one by one (`peer:<account id>` / `group:<group id>`) and chats left out.
+  final List<String> include;
+  final List<String> exclude;
+
+  factory ChatFolder.fromJson(Json j) => ChatFolder(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        emoji: j['emoji'] as String?,
+        preset: j['preset'] as String?,
+        direct: j['direct'] == true,
+        groups: j['groups'] == true,
+        unreadOnly: j['unread_only'] == true,
+        muted: j['muted'] != false,
+        include: [for (final r in (j['include'] as List? ?? const [])) '$r'],
+        exclude: [for (final r in (j['exclude'] as List? ?? const [])) '$r'],
+      );
+
+  Json toJson() => {
+        'id': id,
+        'name': name,
+        'emoji': ?emoji,
+        'preset': ?preset,
+        'direct': direct,
+        'groups': groups,
+        'unread_only': unreadOnly,
+        'muted': muted,
+        'include': include,
+        'exclude': exclude,
+      };
+
+  ChatFolder copyWith({
+    String? name,
+    String? emoji,
+    bool clearEmoji = false,
+    bool? direct,
+    bool? groups,
+    bool? unreadOnly,
+    bool? muted,
+    List<String>? include,
+    List<String>? exclude,
+  }) =>
+      ChatFolder(
+        id: id,
+        name: name ?? this.name,
+        emoji: clearEmoji ? null : (emoji ?? this.emoji),
+        preset: preset,
+        direct: direct ?? this.direct,
+        groups: groups ?? this.groups,
+        unreadOnly: unreadOnly ?? this.unreadOnly,
+        muted: muted ?? this.muted,
+        include: include ?? this.include,
+        exclude: exclude ?? this.exclude,
+      );
+}
+
+/// When a notification profile turns on by itself (local time). Days: 0 = Monday … 6 = Sunday;
+/// minutes of the day; an end before the start runs past midnight; equal = the whole day.
+class ProfileSchedule {
+  const ProfileSchedule({this.enabled = true, this.days = const [0, 1, 2, 3, 4], this.start = 540, this.end = 1020});
+  final bool enabled;
+  final List<int> days;
+  final int start;
+  final int end;
+
+  factory ProfileSchedule.fromJson(Json j) => ProfileSchedule(
+        enabled: j['enabled'] != false,
+        days: [for (final d in (j['days'] as List? ?? const [])) (d as num).toInt()],
+        start: _int(j['start']),
+        end: _int(j['end']),
+      );
+
+  Json toJson() => {'enabled': enabled, 'days': days, 'start': start, 'end': end};
+
+  ProfileSchedule copyWith({bool? enabled, List<int>? days, int? start, int? end}) =>
+      ProfileSchedule(enabled: enabled ?? this.enabled, days: days ?? this.days, start: start ?? this.start, end: end ?? this.end);
+}
+
+/// A notification profile (crates/chat-core/src/engine/notification_profiles.rs).
+class NotificationProfile {
+  const NotificationProfile({
+    required this.id,
+    this.name = '',
+    this.emoji,
+    this.allowed = const [],
+    this.callsFromEveryone = false,
+    this.mentions = true,
+    this.schedule,
+  });
+  final String id;
+  final String name;
+  final String? emoji;
+
+  /// Chats whose messages and calls still notify (`peer:<account id>` / `group:<group id>`).
+  final List<String> allowed;
+  final bool callsFromEveryone;
+  final bool mentions;
+  final ProfileSchedule? schedule;
+
+  factory NotificationProfile.fromJson(Json j) => NotificationProfile(
+        id: _str(j['id']) ?? '',
+        name: _str(j['name']) ?? '',
+        emoji: _str(j['emoji']),
+        allowed: [for (final r in (j['allowed'] as List? ?? const [])) '$r'],
+        callsFromEveryone: _bool(j['calls_from_everyone']),
+        mentions: j['mentions'] != false,
+        schedule: _map(j['schedule']) == null ? null : ProfileSchedule.fromJson(_map(j['schedule'])!),
+      );
+
+  Json toJson() => {
+        'id': id,
+        'name': name,
+        'emoji': ?emoji,
+        'allowed': allowed,
+        'calls_from_everyone': callsFromEveryone,
+        'mentions': mentions,
+        'schedule': ?schedule?.toJson(),
+      };
+
+  NotificationProfile copyWith({
+    String? name,
+    String? emoji,
+    bool clearEmoji = false,
+    List<String>? allowed,
+    bool? callsFromEveryone,
+    bool? mentions,
+    ProfileSchedule? schedule,
+  }) =>
+      NotificationProfile(
+        id: id,
+        name: name ?? this.name,
+        emoji: clearEmoji ? null : (emoji ?? this.emoji),
+        allowed: allowed ?? this.allowed,
+        callsFromEveryone: callsFromEveryone ?? this.callsFromEveryone,
+        mentions: mentions ?? this.mentions,
+        schedule: schedule ?? this.schedule,
+      );
+}
+
+/// The profile on right now: until when (ms; very large = until turned off), and whether the
+/// user turned it on (false: its schedule).
+class ActiveProfile {
+  const ActiveProfile({required this.id, required this.until, required this.manual});
+  final String id;
+  final int until;
+  final bool manual;
+}
+
+class NotificationProfiles {
+  const NotificationProfiles({this.profiles = const [], this.active, this.scheduleEnds = const {}, this.max = 10});
+  final List<NotificationProfile> profiles;
+  final ActiveProfile? active;
+
+  /// Per profile with a schedule: the end of its current or next window (ms).
+  final Map<String, int> scheduleEnds;
+  final int max;
+
+  factory NotificationProfiles.fromJson(Json j) {
+    final a = _map(j['active']);
+    return NotificationProfiles(
+      profiles: [for (final p in (j['profiles'] as List? ?? const [])) NotificationProfile.fromJson(Json.from(p as Map))],
+      active: a == null ? null : ActiveProfile(id: _str(a['id']) ?? '', until: (a['until'] as num?)?.toInt() ?? 0, manual: _bool(a['manual'])),
+      scheduleEnds: {for (final e in (_map(j['schedule_ends']) ?? const {}).entries) e.key: (e.value as num).toInt()},
+      max: (j['max'] as num?)?.toInt() ?? 10,
+    );
+  }
+}
+
+class ChatFolders {
+  const ChatFolders({required this.folders, this.max = kMaxFolders, this.untouched = false});
+  final List<ChatFolder> folders;
+
+  /// The most folders allowed.
+  final int max;
+
+  /// Never changed: the account has the starting folders (Unread, Groups).
+  final bool untouched;
+
+  factory ChatFolders.fromJson(Json j) => ChatFolders(
+        folders: [for (final f in (j['folders'] as List? ?? const [])) ChatFolder.fromJson(Json.from(f as Map))],
+        max: (j['max'] as num?)?.toInt() ?? kMaxFolders,
+        untouched: j['untouched'] == true,
+      );
+}
+
+/// Local backups to a folder (crates/chat-core/src/engine/backup.rs).
+class LocalBackupSettings {
+  /// Where the core writes backups (on Android its own staging folder); null until chosen.
+  final String? folder;
+
+  /// "off" | "daily" | "weekly"
+  final String schedule;
+  final int keep;
+  final bool includeMedia;
+  final bool purgeOnEmergency;
+
+  /// Android: the folder picked through the system that each backup is copied to.
+  final String? platformFolder;
+  final int? lastBackupAt;
+  final int? lastSize;
+  final String? lastError;
+
+  const LocalBackupSettings({
+    this.folder,
+    this.schedule = 'off',
+    this.keep = 2,
+    this.includeMedia = true,
+    this.purgeOnEmergency = false,
+    this.platformFolder,
+    this.lastBackupAt,
+    this.lastSize,
+    this.lastError,
+  });
+
+  factory LocalBackupSettings.fromJson(Json j) => LocalBackupSettings(
+        folder: _str(j['folder']),
+        schedule: _str(j['schedule']) ?? 'off',
+        keep: _int(j['keep'], 2),
+        includeMedia: j['include_media'] != false,
+        purgeOnEmergency: _bool(j['purge_on_emergency']),
+        platformFolder: _str(j['platform_folder']),
+        lastBackupAt: _intOrNull(j['last_backup_at']),
+        lastSize: _intOrNull(j['last_size']),
+        lastError: _str(j['last_error']),
+      );
+}
+
+/// A backup written by the core.
+class LocalBackupResult {
+  final String path;
+  final String fileName;
+  final int messages;
+  final int media;
+
+  const LocalBackupResult({required this.path, required this.fileName, required this.messages, required this.media});
+
+  factory LocalBackupResult.fromJson(Json j) => LocalBackupResult(
+      path: _str(j['path']) ?? '', fileName: _str(j['file_name']) ?? '', messages: _int(j['messages']), media: _int(j['media']));
+}

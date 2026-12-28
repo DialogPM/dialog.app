@@ -215,10 +215,17 @@ class _Thumb extends StatelessWidget {
     Widget img;
     if (path != null && a.isImage) {
       img = MediaImage(path, fit: BoxFit.cover, cacheWidth: 400);
+    } else if (a.isVideo) {
+      final play = Center(child: AppIcon('play', size: 24, color: thumb != null ? Colors.white : t.muted));
+      img = Stack(fit: StackFit.expand, children: [
+        VideoStill(message: m, a: a, placeholder: Container(color: t.sunk)),
+        if (thumb != null) Container(color: Colors.black26),
+        play,
+      ]);
     } else if (thumb != null) {
       img = ImageFiltered(imageFilter: ImageFilterBlur.sigma(4), child: SafeMemoryImage(thumb, fit: BoxFit.cover, cacheWidth: 400));
     } else {
-      img = Container(color: t.sunk, child: a.isVideo ? Center(child: AppIcon('play', size: 24, color: t.muted)) : const ImgPlaceholder());
+      img = Container(color: t.sunk, child: const ImgPlaceholder());
     }
     return GestureDetector(
       onTap: () {
@@ -232,7 +239,8 @@ class _Thumb extends StatelessWidget {
           downloadAttachment(m, a);
         }
       },
-      child: ClipRRect(borderRadius: BorderRadius.circular(10), child: SizedBox.expand(child: img)),
+      // A video message is round everywhere.
+      child: a.note ? ClipOval(child: SizedBox.expand(child: img)) : ClipRRect(borderRadius: BorderRadius.circular(10), child: SizedBox.expand(child: img)),
     );
   }
 }
@@ -691,8 +699,9 @@ class _GroupInfoState extends ConsumerState<_GroupInfo> {
     final profile = ref.watch(storeProvider.select((s) => s.profile));
     if (group == null) return const Spinner();
     final lang = context.lang;
-    final amAdmin = group.myRole == 'admin' && !conv.left;
-    final canEdit = !conv.left && (amAdmin || !group.settings.onlyAdminsEdit);
+    final ended = group.ended != null;
+    final amAdmin = group.myRole == 'admin' && !conv.left && !ended;
+    final canEdit = !conv.left && !ended && (amAdmin || !group.settings.onlyAdminsEdit);
     final members = [...group.members]..sort((a, b) {
         if (a.isMe != b.isMe) return a.isMe ? -1 : 1;
         if (a.isAdmin != b.isAdmin) return a.isAdmin ? -1 : 1;
@@ -830,10 +839,22 @@ class _GroupInfoState extends ConsumerState<_GroupInfo> {
               on: !group.settings.hideMembers,
               onToggle: () => _updateGroup(conv.id, settings: group.settings.copyWith(hideMembers: !group.settings.hideMembers)),
             ),
+            ToggleRow(
+              key: const ValueKey('labels-admins-only'),
+              label: context.t('group.labelsAdminsOnly'),
+              sub: context.t('group.labelsAdminsOnlyHint'),
+              on: group.settings.labelsAdminsOnly,
+              onToggle: () async {
+                final g = await attempt(() => backend.setLabelsAdminsOnly(conv.id, !group.settings.labelsAdminsOnly));
+                if (g != null) store.upsertGroup(g);
+              },
+            ),
             ListRow(
               icon: 'link',
               title: context.t('invite.title'),
-              sub: context.t(group.inviteLink == null ? 'invite.off' : group.inviteApproval ? 'invite.onApproval' : 'invite.on'),
+              sub: group.publicName != null
+                  ? context.t('invite.publicOn', args: {'name': '@${group.publicName}'})
+                  : context.t(group.inviteLink == null ? 'invite.off' : group.inviteApproval ? 'invite.onApproval' : 'invite.on'),
               onTap: () => openInviteLink(context, conv.id),
             ),
             if (group.inviteApproval || group.joinRequests > 0)
@@ -884,7 +905,8 @@ class _GroupInfoState extends ConsumerState<_GroupInfo> {
                 Text(context.t('group.addMembers'), style: ts(14.5, weight: 600, color: t.accentText)),
               ]),
             ),
-          for (final m in members) _MemberRow(m: m, group: group, amAdmin: amAdmin, contact: contacts[m.accountId], profile: profile),
+          for (final m in members)
+            _MemberRow(m: m, group: group, amAdmin: amAdmin, live: !conv.left && !ended, contact: contacts[m.accountId], profile: profile),
         ]),
       ),
       if (!conv.left && group.conference == null && (amAdmin || !group.settings.hideMembers))
@@ -907,9 +929,38 @@ class _GroupInfoState extends ConsumerState<_GroupInfo> {
             ]),
           ),
         ),
+      if (amAdmin && group.conference == null)
+        Sect(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Tap(
+            key: const ValueKey('end-group'),
+            onTap: () => _confirmEndGroup(context, group),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(children: [
+              AppIcon('ban', size: 19, color: t.danger),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(context.t('group.end.action'), style: ts(14.5, weight: 600, color: t.danger)),
+                  const SizedBox(height: 2),
+                  Text(context.t('group.end.hint'), style: ts(12.5, color: t.muted, height: 1.4)),
+                ]),
+              ),
+            ]),
+          ),
+        ),
       Sect(
         padding: const EdgeInsets.symmetric(vertical: 4),
-        child: !conv.left
+        child: ended && !conv.left
+            ? _DangerRow(
+                icon: 'trash',
+                label: context.t('chat.delete.action'),
+                onTap: () async {
+                  final nav = Navigator.of(context);
+                  if (await confirmDeleteEndedGroup(context, conv)) nav.popUntil((r) => r.isFirst);
+                },
+              )
+            : !conv.left
             ? _DangerRow(icon: 'logout', label: context.t('group.leave.action'), onTap: () => confirmLeaveGroup(context, conv))
             : _DangerRow(
                 icon: 'trash',
@@ -924,11 +975,78 @@ class _GroupInfoState extends ConsumerState<_GroupInfo> {
   }
 }
 
+/// Ends the group for good, after a confirmation (admins).
+Future<void> _confirmEndGroup(BuildContext context, GroupInfo group) async {
+  final ok = await showConfirm(
+    context,
+    title: context.t('group.end.title'),
+    body: context.t('group.end.body', args: {'group': group.name}),
+    confirmLabel: context.t('group.end.action'),
+  );
+  if (!ok) return;
+  final g = await attempt(() => backend.endGroup(group.conversationId));
+  if (g != null) store.upsertGroup(g);
+}
+
+/// Removing a member: null when cancelled, else whether their messages go too.
+Future<bool?> _confirmRemoveMember(BuildContext context, GroupInfo group, String name) {
+  var withMessages = false;
+  return showAppDialog<bool>(context, title: context.t('group.removeTitle', args: {'name': name}), builder: (ctx) {
+    return StatefulBuilder(builder: (ctx, setState) {
+      final t = ctx.tk;
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(ctx.t('group.removeBody', args: {'name': name, 'group': group.name}), style: ts(14, color: t.muted, height: 1.45)),
+        const SizedBox(height: 12),
+        Tap(
+          key: const ValueKey('remove-with-messages'),
+          onTap: () => setState(() => withMessages = !withMessages),
+          radius: BorderRadius.circular(10),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            CheckBox(on: withMessages),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(ctx.t('group.removeDeleteMessages'), style: ts(14.5, weight: 550, color: t.ink)),
+                const SizedBox(height: 2),
+                Text(ctx.t('group.removeDeleteMessagesHint', args: {'name': name}), style: ts(12.5, color: t.muted, height: 1.4)),
+              ]),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 14),
+        DialogActions(children: [
+          Btn(label: ctx.t('common.cancel'), kind: BtnKind.secondary, height: 42, expand: false, onPressed: () => Navigator.of(ctx).pop()),
+          Btn(label: ctx.t('common.remove'), kind: BtnKind.danger, height: 42, expand: false, onPressed: () => Navigator.of(ctx).pop(withMessages)),
+        ]),
+      ]);
+    });
+  });
+}
+
+/// A member's label ("🎤 Host"): an emoji and a few words; empty removes it.
+Future<void> _editLabel(BuildContext context, GroupInfo group, GroupMember m) async {
+  final v = await showTextEdit(
+    context,
+    title: context.t('group.label.title'),
+    initial: m.label ?? '',
+    description: context.t('group.label.hint'),
+    maxLength: 40,
+    allowEmpty: true,
+  );
+  if (v == null) return;
+  final g = await attempt(() => backend.setMemberLabel(group.conversationId, m.accountId, v.isEmpty ? null : v));
+  if (g != null) store.upsertGroup(g);
+}
+
 class _MemberRow extends StatelessWidget {
-  const _MemberRow({required this.m, required this.group, required this.amAdmin, this.contact, this.profile});
+  const _MemberRow({required this.m, required this.group, required this.amAdmin, this.live = true, this.contact, this.profile});
   final GroupMember m;
   final GroupInfo group;
   final bool amAdmin;
+
+  /// We are still a member and the group goes on.
+  final bool live;
   final Contact? contact;
   final Profile? profile;
 
@@ -953,21 +1071,20 @@ class _MemberRow extends StatelessWidget {
     }
 
     Future<void> remove() async {
-      final ok = await showConfirm(
-        context,
-        title: context.t('group.removeTitle', args: {'name': name}),
-        body: context.t('group.removeBody', args: {'name': name, 'group': group.name}),
-        confirmLabel: context.t('common.remove'),
-      );
-      if (!ok) return;
-      final g = await attempt(() => backend.removeGroupMember(cid, m.accountId));
+      final withMessages = await _confirmRemoveMember(context, group, name);
+      if (withMessages == null) return;
+      final g = await attempt(() => backend.removeGroupMember(cid, m.accountId, deleteMessages: withMessages));
       if (g != null) store.upsertGroup(g);
     }
 
+    // Labels: anyone's as an admin, our own unless only admins set them.
+    final canLabel = live && (amAdmin || (m.isMe && !group.settings.labelsAdminsOnly));
+    final labelAction = SheetAction(label: context.t('group.label.set'), icon: 'edit', hidden: !canLabel, onTap: () => _editLabel(context, group, m));
     return Tap(
       onTap: m.isMe
-          ? null
+          ? (canLabel ? () => showActionSheet(context, title: name, actions: [labelAction]) : null)
           : () => showActionSheet(context, title: name, actions: [
+                labelAction,
                 SheetAction(
                   label: context.t('group.messageMember', args: {'name': name}),
                   icon: 'chat',
@@ -986,6 +1103,7 @@ class _MemberRow extends StatelessWidget {
             Row(children: [
               Flexible(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(14.5, weight: 600, color: t.ink))),
               OfficialBadge(m.isMe ? profile?.official : contact?.official, size: 14),
+              if (m.label != null) ...[const SizedBox(width: 6), MemberLabelChip(m.label!)],
             ]),
             Text(status, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: t.muted)),
           ]),

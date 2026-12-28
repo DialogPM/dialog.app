@@ -414,6 +414,9 @@ impl Inner {
             session_id,
         })?;
         self.store_poll(&id, &conv.id, &poll)?;
+        if req.silent {
+            self.mark_silent(&id)?;
+        }
         self.assistant_on_human_outgoing(&conv.id);
         self.enqueue(&Job::Message { message_id: id.clone() })?;
         self.emit_conversation(&conv.id);

@@ -13,18 +13,26 @@ import '../services/call_sounds.dart' show playMessageTone;
 import '../services/notifications.dart';
 import '../util/format.dart';
 import 'actions.dart';
+import 'auto_answer.dart';
 import 'call_settings.dart';
+import 'chat_folders.dart';
 import 'default_timer.dart';
 import 'media_retention.dart';
+import 'media_settings.dart';
 import 'transfers.dart';
 import 'calls.dart';
 import 'conferences.dart';
 import '../features/prompts/prompt_card.dart' show promptPreview;
 import '../features/polls/poll_card.dart' show pollPreview;
 import 'dnd.dart';
+import 'notification_profiles.dart';
 import 'group_calls.dart';
 import 'notices.dart';
+import 'call_log.dart';
+import 'call_identity.dart' show showCallerOn;
 import 'live_location.dart' show startLiveLocations;
+import '../services/backup_folder.dart' show startBackupCopier;
+import '../services/backup_purge.dart' show startBackupPurger;
 
 final _typingTimers = <String, Timer>{};
 final _subs = <StreamSubscription<dynamic>>[];
@@ -34,6 +42,10 @@ bool appInForeground = true;
 
 void startEventBridge() {
   startLiveLocations();
+  // Android: new backups go into the folder the user picked (services/backup_folder.dart).
+  startBackupCopier();
+  // Android: the emergency password deletes them there too (services/backup_purge.dart).
+  startBackupPurger();
   _subs.addAll([
     backend.onConversationUpdated.listen(applyConversation),
     backend.onConversationRemoved.listen(store.removeConversation),
@@ -43,15 +55,17 @@ void startEventBridge() {
       final s = appData;
       final p = prefs;
       final conv = s.conversations[ev.conversationId];
-      // Muted chats still notify when we are @mentioned (like WhatsApp). Do not disturb silences
-      // everything (the message still arrives and counts as unread).
-      final muted = dndActive() || (conv != null && conv.isMuted() && !ev.message.mentionsMe);
+      // Do not disturb silences everything (the message still arrives and counts as unread);
+      // muted chats keep their exceptions (@mentions, replies to us); a notification profile
+      // lets only its chats through (state/notification_profiles.dart).
+      final muted = !messageNotifies(conv,
+          mentionsMe: ev.message.mentionsMe, repliesToMe: ev.message.repliesToMe, dnd: dndActive(), profile: activeProfile());
       // With sessions on, a message of another session than the one on screen is not seen:
       // it stays unread in its session and is announced like any other.
       final active = s.activeId == ev.conversationId && messageOnScreen(ev.message);
       if (active && appInForeground) {
         unawaited(backend.markRead(ev.conversationId).catchError((_) {}));
-        if (!muted && p.soundInChat) {
+        if (!muted && p.soundInChat && !ev.message.silent) {
           unawaited(HapticFeedback.lightImpact());
           if (callState.value == null) unawaited(playMessageTone(inChat: true));
         }
@@ -60,7 +74,8 @@ void startEventBridge() {
       if (muted) return;
       // In the foreground the app plays the tone itself (iOS does not sound notifications of
       // the app in use; Android would, so the notification is posted silently there).
-      if (appInForeground && p.sound && callState.value == null) unawaited(playMessageTone(inChat: false));
+      // Sent without sound: shown and counted, never heard or felt.
+      if (appInForeground && p.sound && !ev.message.silent && callState.value == null) unawaited(playMessageTone(inChat: false));
       if (!p.notifications) return;
       final m = ev.message;
       final lang = currentLanguage;
@@ -78,7 +93,7 @@ void startEventBridge() {
                           // View-once: never its content, only what it is.
                           : m.isViewOnce
                               ? viewOnceLabel(m.kind, lang)
-                              : previewText(m.kind, m.text, lang);
+                              : previewText(m.kind, m.text, lang, note: m.isVideoNote);
       final title = !p.notifPreview
           ? kBrandName
           : conv?.isGroup == true
@@ -89,9 +104,16 @@ void startEventBridge() {
         title: title,
         body: body,
         sound: p.sound && !appInForeground,
+        quiet: m.silent,
       ));
     }),
-    backend.onMessageDeleted.listen((p) => store.removeMessage(p.conversationId, p.messageId)),
+    backend.onMessageDeleted.listen((p) {
+      store.removeMessage(p.conversationId, p.messageId);
+      // A call deleted in its chat or expired with the chat's timer leaves the call log.
+      if (isCallEntryId(p.messageId)) applyCallEntriesDeleted([p.messageId]);
+    }),
+    backend.onCallLog.listen(applyCallLogChanged),
+    backend.onMissedCall.listen(_onMissedCall),
     backend.onTyping.listen(handleTyping),
     backend.onPresence.listen(store.setPresence),
     backend.onConnection.listen((c) {
@@ -103,9 +125,13 @@ void startEventBridge() {
     backend.onProfileUpdated.listen((p) => store.set((d) => d.copyWith(profile: p))),
     backend.onDndChanged.listen(applyDnd),
     backend.onCallSettingsChanged.listen(applyCallSettings),
+    backend.onAutoAnswerChanged.listen(applyAutoAnswer),
     backend.onMediaRetentionChanged.listen(applyMediaRetention),
+    backend.onMediaSettingsChanged.listen(applyMediaSettings),
     backend.onMediaCheck.listen(applyMediaCheck),
     backend.onDefaultDisappearingChanged.listen(applyDefaultTimer),
+    backend.onChatFoldersChanged.listen(applyChatFolders),
+    backend.onNotificationProfilesChanged.listen(applyProfiles),
     backend.onDevicesChanged.listen((_) => store.set((d) => d.copyWith(devicesVersion: d.devicesVersion + 1))),
     backend.onPinsChanged.listen((_) => store.set((d) => d.copyWith(pinsVersion: d.pinsVersion + 1))),
     backend.onGroupUpdated.listen(store.upsertGroup),
@@ -131,9 +157,11 @@ void startEventBridge() {
     backend.onFileTransferSignal.listen((ev) => unawaited(handleTransferSignal(ev))),
     backend.onGroupCall.listen((ev) => unawaited(handleGroupCall(ev))),
     backend.onGroupCallSignal.listen((ev) => unawaited(handleGroupCallSignal(ev))),
+    backend.onGroupCallKey.listen((ev) => unawaited(handleGroupCallKey(ev))),
     backend.onConferenceReminder.listen(handleConferenceReminder),
     backend.onNotice.listen(_onNotice),
     backend.onNoticesChanged.listen(applyNoticesUnread),
+    backend.onNoticeMediaProgress.listen((p) => applyNoticeProgress(p.id, p.part)),
     backend.onLoggedOut.listen((p) {
       unawaited(hangUp());
       unawaited(Notifications.instance.cancelAll());
@@ -152,6 +180,32 @@ void handleTyping(TypingEvent p) {
     // Safety net in case the "stopped typing" event never arrives.
     _typingTimers[key] = Timer(const Duration(seconds: 8), () => store.setTyping(p.conversationId, p.accountId, '', false));
   }
+}
+
+/// A call nobody answered on any of our devices: "Missed call from Ana", silenced like a message by
+/// do not disturb and a muted chat, without the name when "Show who is calling" is off. Nothing
+/// while the Calls tab is on screen (it lists the call). Tapping it opens the chat.
+void _onMissedCall(MissedCallEvent ev) {
+  // The call was silenced by the core (do not disturb, a profile, a muted chat): no generic
+  // incoming-call notification must follow for it.
+  cancelExpectedCall(ev.callId);
+  if (callsTabOpen && appInForeground) return;
+  final s = appData;
+  final p = prefs;
+  final conv = s.conversations[ev.conversationId];
+  final n = missedCallNotification(
+    ev,
+    name: conv?.title ?? s.contacts[ev.accountId]?.displayName,
+    // A muted chat whose calls do not ring, or a notification profile that does not allow it.
+    muted: !callNotifies(conv, dnd: false, profile: activeProfile()),
+    dnd: dndActive(),
+    notify: p.notifications,
+    preview: showCallerOn(p),
+    brand: kBrandName,
+    t: (key, {args}) => tr(key, args: args),
+  );
+  if (n == null) return;
+  unawaited(Notifications.instance.showMessage(conversationId: ev.conversationId, title: n.$1, body: n.$2, sound: p.sound && !appInForeground));
 }
 
 /// A notice from the server operator: listed at once; read at once when its page is on screen,

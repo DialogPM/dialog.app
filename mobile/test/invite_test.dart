@@ -7,6 +7,7 @@ import 'package:chatapp/features/groups/invite_pages.dart';
 import 'package:chatapp/l10n/i18n.dart';
 import 'package:chatapp/theme/app_theme.dart';
 import 'package:chatapp/theme/tokens.dart';
+import 'package:chatapp/widgets/ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,7 +19,7 @@ Widget _app(Widget child) => UncontrolledProviderScope(
       child: MaterialApp(theme: buildTheme(ChatTokens.build(Direction.a, dark: false)), home: L10n(lang: 'en', child: child)),
     );
 
-Json _group({String? link, bool approval = false, int requests = 0}) => {
+Json _group({String? link, bool approval = false, int requests = 0, String? public, String? publicLink, bool conference = false}) => {
       'conversation_id': 'g1',
       'group_id': 'gid',
       'name': 'Book club',
@@ -28,6 +29,9 @@ Json _group({String? link, bool approval = false, int requests = 0}) => {
       'invite_link': link,
       'invite_approval': approval,
       'join_requests': requests,
+      'public_name': public,
+      'public_link': publicLink,
+      if (conference) 'conference': {'starts_at': 1, 'duration_min': 30},
     };
 
 void main() {
@@ -139,5 +143,84 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls.any((c) => c.$1 == 'unban_group_member' && c.$2?['account_id'] == 'acc-3'), isTrue);
     expect(find.text('No one is banned from this group.'), findsOneWidget);
+  });
+
+  test('a public name as typed', () {
+    expect(publicGroupName('@Book.Club'), 'book.club');
+    expect(publicGroupName(' readers_1 '), 'readers_1');
+    expect(publicGroupName('@ab'), isNull, reason: 'too short');
+    expect(publicGroupName('@1abc'), isNull, reason: 'starts with a letter');
+    expect(publicGroupName('@a..b'), isNull);
+    expect(publicGroupName('@book club'), isNull);
+    expect(publicGroupName('@${'a' * 33}'), isNull);
+  });
+
+  testWidgets('admin makes the group public under a name, then private again', (tester) async {
+    // Tall enough for the whole page (the list builds only what is on screen).
+    tester.view.physicalSize = const Size(800, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final calls = <(String, Map<String, dynamic>?)>[];
+    var taken = true;
+    container = ProviderContainer();
+    backend = Backend((cmd, req) async {
+      calls.add((cmd, jsonDecode(req) as Map<String, dynamic>?));
+      if (cmd == 'set_group_public') {
+        final name = calls.last.$2!['name'] as String?;
+        if (name != null && taken) throw 'conflict: name taken';
+        return jsonEncode(_group(link: _link, public: name, publicLink: name == null ? null : 'https://dialog.pm/@$name'));
+      }
+      return 'null';
+    }, const Stream.empty());
+
+    // Without a link there is nothing about public groups; a private group stays private
+    // until an admin types a name.
+    store.upsertGroup(GroupInfo.fromJson(_group()));
+    await tester.pumpWidget(_app(const InviteLinkPage(conversationId: 'g1')));
+    expect(find.text('PUBLIC GROUP'), findsNothing);
+    store.upsertGroup(GroupInfo.fromJson(_group(link: _link)));
+    await tester.pumpAndSettle();
+    expect(find.text('PUBLIC GROUP'), findsOneWidget);
+    final make = find.widgetWithText(Btn, 'Make the group public');
+    expect(tester.widget<Btn>(make).onPressed, isNull);
+
+    await tester.enterText(find.byType(TextField), '@1x');
+    await tester.pump();
+    expect(find.text('3–32 characters: letters, digits, _ or ., starting with a letter.'), findsOneWidget);
+    expect(tester.widget<Btn>(make).onPressed, isNull);
+
+    await tester.enterText(find.byType(TextField), '@Book.Club');
+    await tester.pump();
+    await tester.ensureVisible(make);
+    await tester.tap(make);
+    await tester.pumpAndSettle();
+    expect(calls.last.$1, 'set_group_public');
+    expect(calls.last.$2, {'conversation_id': 'g1', 'name': 'book.club'});
+    expect(find.text('This name is taken.'), findsOneWidget);
+
+    taken = false;
+    await tester.ensureVisible(make);
+    await tester.tap(make);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('public-link')), findsOneWidget);
+    expect(find.text('https://dialog.pm/@book.club'), findsOneWidget);
+
+    final off = find.widgetWithText(Btn, 'Make the group private');
+    await tester.ensureVisible(off);
+    await tester.tap(off);
+    await tester.pumpAndSettle();
+    expect(calls.last.$1, 'set_group_public');
+    expect(calls.last.$2, {'conversation_id': 'g1', 'name': null});
+    expect(find.byKey(const ValueKey('public-link')), findsNothing);
+    expect(find.text(_link), findsOneWidget, reason: 'the invite link stays');
+  });
+
+  testWidgets('a conference has no public name', (tester) async {
+    container = ProviderContainer();
+    backend = Backend((cmd, req) async => 'null', const Stream.empty());
+    store.upsertGroup(GroupInfo.fromJson(_group(link: _link, conference: true)));
+    await tester.pumpWidget(_app(const InviteLinkPage(conversationId: 'g1')));
+    expect(find.text(_link), findsOneWidget);
+    expect(find.text('PUBLIC GROUP'), findsNothing);
   });
 }

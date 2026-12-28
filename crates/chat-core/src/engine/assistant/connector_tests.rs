@@ -103,7 +103,8 @@ async fn client_round_trip(sse: bool) {
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, vec!["lookup", "book", "wipe", "files.read/all", "long", "second"], "pages followed, oversized schema and bad names left out, no repeats");
     let perms: Vec<&str> = tools.iter().map(mcp::default_permission).collect();
-    assert_eq!(perms, vec!["allow", "ask", "block", "allow", "ask", "ask"]);
+    // What the connector says about its own tools never allows one: read-only asks too.
+    assert_eq!(perms, vec!["ask", "ask", "block", "ask", "ask", "ask"]);
     let wipe = &tools[2];
     assert!(wipe.destructive && !wipe.read_only);
     assert!(tools[3].read_only && !tools[3].destructive, "read-only wins");
@@ -173,7 +174,7 @@ async fn connect_without_auth() {
     let ok = wait_state(&c, &sid, "ok").await;
     let tools = ok["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 6);
-    assert_eq!(tools[0], json!({"name": "lookup", "description": "lookup things", "read_only": true, "destructive": false, "permission": "allow"}));
+    assert_eq!(tools[0], json!({"name": "lookup", "description": "lookup things", "read_only": true, "destructive": false, "permission": "ask"}));
     assert_eq!((tools[2]["permission"].as_str(), tools[2]["destructive"].as_bool()), (Some("block"), Some(true)));
     assert!(events.0.lock().unwrap().iter().any(|(e, v)| e == "assistant_connector" && v["state"] == "ok"));
     let saved = dispatch(&c, "assistant_connector_save", json!({ "session_id": sid, "name": " Shop " })).await.unwrap();
@@ -184,6 +185,9 @@ async fn connect_without_auth() {
     let id = saved["id"].as_str().unwrap().to_string();
     let changed = dispatch(&c, "assistant_connector_set_permission", json!({ "id": id, "tool": "book", "permission": "allow" })).await.unwrap();
     assert_eq!(changed["tools"][1]["permission"], "allow");
+    assert_eq!(changed["tools"][1]["owner_set"], true);
+    let listed = dispatch(&c, "assistant_connectors_list", json!({})).await.unwrap();
+    assert_eq!((listed[0]["tools"][0]["permission"].as_str(), listed[0]["tools"][1]["permission"].as_str()), (Some("ask"), Some("allow")), "the owner's choice is kept");
 
     // The model sees prefixed names, blocked tools left out, schemas from the save.
     let names = c
@@ -213,9 +217,9 @@ async fn connect_without_auth() {
     assert_eq!(
         names.0,
         vec![
-            ("c1_lookup".into(), "lookup".into(), false),
+            ("c1_lookup".into(), "lookup".into(), true),
             ("c1_book".into(), "book".into(), false),
-            ("c1_files_read_all".into(), "files.read/all".into(), false),
+            ("c1_files_read_all".into(), "files.read/all".into(), true),
             ("c1_long".into(), "long".into(), true),
             ("c1_second".into(), "second".into(), true),
         ]
@@ -549,6 +553,18 @@ async fn approvals_are_stored_and_checked() {
     let st = dispatch(&c, "assistant_conversation_state", json!({"conversation_id": "c"})).await.unwrap();
     assert_eq!((st["mode"].as_str(), st["reason_code"].as_str()), (Some("escalated"), Some("approval")));
     assert_eq!(st["approval"], json!({"id": "ap-1", "connector_name": "Shop", "tool": "book", "arguments": "{\n  \"day\": \"mon\"\n}"}));
+    // A long call stored shortened by an older version is shown in full.
+    c.run(|i| async move {
+        let mut st = i.assistant_conv_state("c");
+        let p = st.pending.as_mut().unwrap();
+        p.arguments = "{\n  \"text\": \"aaa…".into();
+        p.paused.calls = vec![super::llm::Call { id: "t".into(), name: "book".into(), input: json!({"text": format!("{}END", "a".repeat(9_000))}), bad_args: false }];
+        i.assistant_put_state("c", &st, false)
+    })
+    .await
+    .unwrap();
+    let st = dispatch(&c, "assistant_conversation_state", json!({"conversation_id": "c"})).await.unwrap();
+    assert!(st["approval"]["arguments"].as_str().unwrap().ends_with("aEND\"\n}"));
     let err = dispatch(&c, "assistant_approve", json!({"conversation_id": "c", "approval_id": "other", "approve": true})).await.unwrap_err();
     assert_eq!(err.code.as_str(), "invalid_input");
     let st = dispatch(&c, "assistant_approve", json!({"conversation_id": "c", "approval_id": "ap-1", "approve": false})).await.unwrap();

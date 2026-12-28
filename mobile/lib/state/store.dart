@@ -4,8 +4,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/models.dart';
+import 'unread.dart';
+import 'video_note_drafts.dart';
+import 'voice_drafts.dart';
 
-/// "all" | "unread" | "groups" | "archived"
+/// "all" | "archived" | "requests" | `folder:<id>` (state/chat_folders.dart)
 typedef ChatFilter = String;
 
 class ConvMessages {
@@ -171,7 +174,7 @@ class AppData {
       );
 
   /// Number of (not archived) conversations with unread messages.
-  int get unreadChats => conversations.values.where((c) => !c.archived && c.unreadCount > 0).length;
+  int get unreadChats => conversations.values.where((c) => !c.archived && !c.callLink && c.isUnread).length;
 }
 
 class AppStore extends Notifier<AppData> {
@@ -298,7 +301,11 @@ class AppStore extends Notifier<AppData> {
   }
 
   /// Clears everything of the signed-in session (keeps the app state).
-  void resetSession() => state = AppData(appState: state.appState, loggedOutReason: state.loggedOutReason);
+  void resetSession() {
+    state = AppData(appState: state.appState, loggedOutReason: state.loggedOutReason);
+    voiceDrafts.value = const {};
+    videoNoteDrafts.value = const {};
+  }
 }
 
 final storeProvider = NotifierProvider<AppStore, AppData>(AppStore.new);

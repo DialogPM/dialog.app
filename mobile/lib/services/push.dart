@@ -31,14 +31,20 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../l10n/i18n.dart';
+import 'call_action_tag.dart';
 import 'callkit.dart';
+import 'keep_alive.dart';
 import 'app_icon.dart' show applyNotificationDisguise;
 import 'notifications.dart';
 
-/// Name of the main isolate's port for pushes and notification actions handled elsewhere.
+/// Name of the main isolate's port for pushes received by the background isolate.
 const kPushPortName = 'dialog/push';
-/// Decisions taken while the app was not running (call id -> "decline"), applied once the
-/// account is open (state/push_handling.dart).
+/// Name of the main isolate's port for the buttons of an incoming-call notification pressed
+/// while the app is in the background. Kept apart from [kPushPortName]: what a push carries is
+/// chosen by whoever sends it, and must never be taken for a button the user pressed.
+const kCallActionPortName = 'dialog/call-action';
+/// Decisions taken while the app was not running (call id -> "decline", with the notification's
+/// tag), applied once the account is open (state/push_handling.dart).
 const kCallActionsFile = 'call_actions.json';
 
 /// App-wide preferences the background code needs (mirrored in prefs.json by state/prefs.dart).
@@ -88,6 +94,7 @@ Future<void> showGenericPush(Map<String, dynamic> data, PushPrefs p, {bool other
   await Notifications.instance.init(
     channelName: translate(lang, 'settings.notifications.title'),
     callChannelName: translate(lang, 'call.incomingTitle'),
+    quietChannelName: translate(lang, 'mobile.silent.sent'),
   );
   applyNotificationDisguise(lang, p.appIcon, p.neutral);
   if (data['type'] == 'call') {
@@ -111,6 +118,8 @@ Future<void> showGenericPush(Map<String, dynamic> data, PushPrefs p, {bool other
     kBrandName,
     translate(lang, otherAccount ? 'mobile.pushOtherAccount' : 'notifications.hidden'),
     payload: otherAccount ? kProfilesPayload : null,
+    // The sender asked for no sound (the server passes on only that).
+    quiet: data['type'] == 'new_message' && data['quiet'] == '1',
   );
 }
 
@@ -121,6 +130,8 @@ Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
   // Messages with a `notification` block are displayed by the system itself.
   if (message.notification != null) return;
   final data = Map<String, dynamic>.from(message.data);
+  // Nothing a push says is an answer or a decline (see [Push.onCallAction]).
+  if (data['type'] == 'call_action') return;
   // The app runs: its main isolate knows which account is open and can fetch right away.
   final port = IsolateNameServer.lookupPortByName(kPushPortName);
   if (port != null) {
@@ -138,25 +149,40 @@ Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
 Future<void> notificationActionBackground(NotificationResponse r) async {
   final p = r.payload ?? '';
   if (!p.startsWith(kCallPayload)) return;
-  final callId = p.substring(kCallPayload.length);
+  try {
+    WidgetsFlutterBinding.ensureInitialized();
+    DartPluginRegistrant.ensureInitialized();
+  } catch (_) {}
+  await CallActionTags.prepare();
+  // Only a button of our own notification (services/call_action_tag.dart).
+  final call = CallActionTags.verify(p);
+  if (call == null) return;
+  final (callId, callTag) = call;
   final action = r.actionId ?? '';
-  final port = IsolateNameServer.lookupPortByName(kPushPortName);
+  final port = IsolateNameServer.lookupPortByName(kCallActionPortName);
   if (port != null) {
-    port.send({'type': 'call_action', 'action': action, 'call_id': callId});
+    port.send([action, callId]);
     return;
   }
   if (action != 'decline') return;
   // No account is open: the offer is declined once it is (state/push_handling.dart).
   try {
-    WidgetsFlutterBinding.ensureInitialized();
-    DartPluginRegistrant.ensureInitialized();
     final dir = await getApplicationSupportDirectory();
     final f = File('${dir.path}/$kCallActionsFile');
     final m = f.existsSync() ? Map<String, dynamic>.from(jsonDecode(f.readAsStringSync()) as Map) : <String, dynamic>{};
-    m[callId] = {'action': 'decline', 'at': DateTime.now().millisecondsSinceEpoch};
+    m[callId] = {'action': 'decline', 'at': DateTime.now().millisecondsSinceEpoch, 'tag': callTag};
     f.writeAsStringSync(jsonEncode(m));
   } catch (_) {}
 }
+
+/// Call ids to decline from the content of [kCallActionsFile]: entries with a valid tag and not
+/// older than the ring time at [now] (ms). [CallActionTags.prepare] must have completed.
+List<String> storedDeclines(Object? m, {required int now}) => [
+      if (m is Map)
+        for (final MapEntry(key: id, value: v) in m.entries)
+          if (id is String && v is Map && v['action'] == 'decline' && v['at'] is int && now - (v['at'] as int) < 120000)
+            if (v['tag'] is String && CallActionTags.valid(id, v['tag'] as String)) id,
+    ];
 
 /// Waits between the tries of [registerPushToken].
 const kPushTokenRetries = [
@@ -207,32 +233,43 @@ class Push {
   bool _available = false;
   StreamSubscription<String>? _refreshSub;
   int _registration = 0;
+  final _registered = <String>{};
   final _subs = <StreamSubscription<dynamic>>[];
   ReceivePort? _port;
+  ReceivePort? _actionPort;
   Map<String, dynamic>? _launchData;
 
-  /// A push (or a notification action from the background) reached the running app:
-  /// [background] is true when it came through the background isolate.
+  /// A push reached the running app: [background] is true when it came through the
+  /// background isolate.
   void Function(Map<String, dynamic> data, {required bool background})? onData;
+
+  /// A button of an incoming-call notification ("answer", "decline") was pressed while the app
+  /// was in the background. Never called for anything a push carried.
+  void Function(String action, String callId)? onCallAction;
 
   /// The user tapped a push notification shown by the system (iOS alerts).
   void Function(Map<String, dynamic> data)? onOpened;
 
-  /// True when Firebase is configured and initialized.
+  /// True when Firebase is configured and initialized, and (Android) the phone has the Google
+  /// services that deliver its pushes.
   bool get available => _available;
+
+  /// Whether the server took this device's push tokens since the account was opened: the one for
+  /// messages and, on iOS, the one for calls.
+  bool get registered => _registered.contains('fcm') && (!CallKit.supported || _registered.contains('apns_voip'));
+
+  /// The open account is closed: its registration no longer counts, and is not tried again.
+  void sessionEnded() {
+    _registration++;
+    _registered.clear();
+  }
 
   /// Initializes Firebase if the platform supports it and a configuration is bundled, the
   /// port for the background isolate, and the iOS VoIP bridge. Never throws.
   Future<void> init() async {
     if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
     try {
-      final port = ReceivePort();
-      IsolateNameServer.removePortNameMapping(kPushPortName);
-      IsolateNameServer.registerPortWithName(port.sendPort, kPushPortName);
-      port.listen((m) {
-        if (m is Map) onData?.call(Map<String, dynamic>.from(m), background: true);
-      });
-      _port = port;
+      openPorts();
     } catch (e) {
       debugPrint('push port: $e');
     }
@@ -241,18 +278,48 @@ class Push {
     } catch (e) {
       debugPrint('voip bridge: $e');
     }
+    await StayConnected.init();
     try {
       await Firebase.initializeApp();
       FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
-      _subs.add(FirebaseMessaging.onMessage.listen((m) => onData?.call(Map<String, dynamic>.from(m.data), background: false)));
+      _subs.add(FirebaseMessaging.onMessage.listen((m) => _remote(Map<String, dynamic>.from(m.data), background: false)));
       _subs.add(FirebaseMessaging.onMessageOpenedApp.listen((m) => onOpened?.call(Map<String, dynamic>.from(m.data))));
       final initial = await FirebaseMessaging.instance.getInitialMessage();
       if (initial != null) _launchData = Map<String, dynamic>.from(initial.data);
-      _available = true;
+      // Firebase starts on a phone without Google services too, but no push ever reaches it.
+      _available = StayConnected.googleServices;
     } catch (e) {
       debugPrint('push disabled (Firebase not configured): $e');
       _available = false;
     }
+  }
+
+  /// The two ports of the main isolate: pushes handed over by the background isolate, and the
+  /// buttons of an incoming-call notification. Each takes only its own message shape.
+  @visibleForTesting
+  void openPorts() {
+    final port = ReceivePort();
+    IsolateNameServer.removePortNameMapping(kPushPortName);
+    IsolateNameServer.registerPortWithName(port.sendPort, kPushPortName);
+    port.listen((m) {
+      if (m is Map) _remote(Map<String, dynamic>.from(m), background: true);
+    });
+    _port = port;
+    final actions = ReceivePort();
+    IsolateNameServer.removePortNameMapping(kCallActionPortName);
+    IsolateNameServer.registerPortWithName(actions.sendPort, kCallActionPortName);
+    actions.listen((m) {
+      if (m is List && m.length == 2 && m[0] is String && m[1] is String) onCallAction?.call(m[0] as String, m[1] as String);
+    });
+    _actionPort = actions;
+  }
+
+  /// Data of a push, from the server through Firebase. The server only sends "new_message"
+  /// and "call"; a push that claims to be a pressed notification button is dropped, so that
+  /// no push can answer or decline a call.
+  void _remote(Map<String, dynamic> data, {required bool background}) {
+    if (data['type'] == 'call_action') return;
+    onData?.call(data, background: background);
   }
 
   /// Data of the push notification that launched the app (taken once).
@@ -264,14 +331,20 @@ class Push {
 
   /// Registers this device's push tokens with the server (after an account is opened) and
   /// keeps them updated: the FCM token, and on iOS the PushKit token for calls.
-  Future<void> register(Future<void> Function(String provider, String token) send) async {
+  Future<void> register(Future<void> Function(String provider, String token) sendToken) async {
+    final attempt = ++_registration;
+    _registered.clear();
+    Future<void> send(String provider, String token) async {
+      await sendToken(provider, token);
+      if (attempt == _registration) _registered.add(provider);
+    }
+
     if (CallKit.supported) {
       CallKit.onToken = (t) => unawaited(send('apns_voip', t).catchError((_) {}));
       final voip = await CallKit.voipToken();
       if (voip != null && voip.isNotEmpty) unawaited(send('apns_voip', voip).catchError((_) {}));
     }
     if (!_available) return;
-    final attempt = ++_registration;
     final m = FirebaseMessaging.instance;
     try {
       await m.requestPermission(alert: true, badge: true, sound: true);
@@ -297,6 +370,8 @@ class Push {
     }
     _subs.clear();
     _port?.close();
+    _actionPort?.close();
     IsolateNameServer.removePortNameMapping(kPushPortName);
+    IsolateNameServer.removePortNameMapping(kCallActionPortName);
   }
 }

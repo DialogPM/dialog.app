@@ -27,6 +27,10 @@ import android.util.Log
  *
  * Also holds the proximity wake lock of voice calls: the screen turns off at the ear (without
  * the app being paused) and back on when the phone is taken away.
+ *
+ * Screen sharing (Android 10+): while the user shares the phone's screen in the call, the
+ * service also has the "mediaProjection" type, which Android 14 requires before the capture
+ * starts (after the user agreed to it in the system's dialog). See setScreenCapture.
  */
 class CallService : Service() {
     companion object {
@@ -44,6 +48,20 @@ class CallService : Service() {
         var onHangUp: (() -> Unit)? = null
 
         private var proximity: PowerManager.WakeLock? = null
+
+        /** The running service (null when no call is in progress). */
+        @Volatile
+        private var instance: CallService? = null
+
+        /**
+         * Adds (or removes) the screen capture type of the service: call with true after the user
+         * agreed to share the screen and before the capture starts. False when there is no call
+         * service or Android refuses it (the screen cannot be shared then).
+         */
+        fun setScreenCapture(on: Boolean): Boolean {
+            val service = instance ?: return false
+            return service.updateScreenCapture(on)
+        }
 
         fun start(context: Context, title: String, text: String, hangUp: String, channelName: String, video: Boolean) {
             val intent = Intent(context, CallService::class.java).apply {
@@ -125,6 +143,9 @@ class CallService : Service() {
     }
 
     private var inForeground = false
+    private var video = false
+    private var screen = false
+    private var notification: Notification? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -139,8 +160,10 @@ class CallService : Service() {
             ACTION_START -> {
                 current = Intent(intent)
                 val notification = buildNotification(this, intent, alert = false)
-                inForeground = goForeground(notification, intent.getBooleanExtra("video", false))
-                if (!inForeground) stopSelf()
+                this.notification = notification
+                video = intent.getBooleanExtra("video", false)
+                inForeground = goForeground(notification, video)
+                if (inForeground) instance = this else stopSelf()
             }
             // Restarted by the system without a call (should not happen with START_NOT_STICKY).
             else -> stopSelf()
@@ -156,7 +179,31 @@ class CallService : Service() {
             if (granted(Manifest.permission.RECORD_AUDIO)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (video && granted(Manifest.permission.CAMERA)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         }
+        if (screen) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         return types
+    }
+
+    private fun updateScreenCapture(on: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return on
+        val n = notification ?: return false
+        if (screen == on) return true
+        screen = on
+        return try {
+            startForeground(NOTIFICATION_ID, n, serviceTypes(video))
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "screen capture type refused: $e")
+            screen = false
+            if (on) {
+                // Back to the call's own types.
+                try {
+                    startForeground(NOTIFICATION_ID, n, serviceTypes(video))
+                } catch (e2: Exception) {
+                    Log.w(TAG, "startForeground: $e2")
+                }
+            }
+            false
+        }
     }
 
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -188,7 +235,9 @@ class CallService : Service() {
 
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         inForeground = false
+        screen = false
         setProximity(this, false)
         super.onDestroy()
     }

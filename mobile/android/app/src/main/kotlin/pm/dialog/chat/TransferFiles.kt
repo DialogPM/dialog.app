@@ -26,9 +26,9 @@ import java.util.concurrent.Executors
  * Files can be far larger than the app's storage, so nothing is copied: a file to send is read
  * in place through the system picker's grant, and a received file is written straight into the
  * folder the user chose (Storage Access Framework). A file being received is `<name>.part` and
- * gets its name when it is whole; a `.part` left by an interrupted transfer is continued when
- * the same file is received into the same folder again. The desktop app does the same
- * (app/src-tauri/src/transfers.rs).
+ * gets its name when it is whole. Dart keeps which `.part` a transfer made (its document id), and
+ * only that one is continued, cut or removed; one that is merely there is never opened, not even
+ * for its length, which the sender would be told: the transfer takes another name.
  *
  * Dart never holds a file's bytes in the clear: what it gets to send and what it hands over to
  * be written are sealed records ([TransferCipher]), made and opened here with the transfer's
@@ -134,7 +134,7 @@ class TransferFiles(private val activity: Activity) {
             "begin" -> background(result) {
                 begin(
                     call.argument<String>("folder") ?: "", call.argument<String>("name") ?: "", (call.argument<Number>("size") ?: 0).toLong(),
-                    key(call), call.argument<String>("transfer") ?: "", (call.argument<Number>("index") ?: 0).toInt(),
+                    call.argument<String>("made"), key(call), call.argument<String>("transfer") ?: "", (call.argument<Number>("index") ?: 0).toInt(),
                 )
             }
             "write" -> background(result) { write(call.argument<String>("file") ?: "", call.argument<ByteArray>("bytes") ?: ByteArray(0)) }
@@ -386,14 +386,26 @@ class TransferFiles(private val activity: Activity) {
         return mapOf("hash" to cipher.fingerprint(), "size" to cipher.position)
     }
 
-    private fun begin(folder: String, rawName: String, size: Long, key: ByteArray, transfer: String, index: Int): Map<String, Any> {
+    /** Makes a new `.part` under the first free name. */
+    private fun newPart(tree: Uri, name: String, there: Set<String>): Uri {
+        val taken = there.filter { it.endsWith(PART) }.map { it.removeSuffix(PART) }.toSet()
+        // A name taken meanwhile is no danger: the provider then picks another by itself.
+        return DocumentsContract.createDocument(
+            activity.contentResolver, folderDocument(tree), "application/octet-stream", freeName(name, taken) + PART,
+        ) ?: throw IllegalStateException("cannot create the file")
+    }
+
+    /**
+     * Opens the `.part` to receive a file into: `made`, the one this transfer made for it earlier
+     * (its document id), if it is still in the folder, else a new one.
+     */
+    private fun begin(folder: String, rawName: String, size: Long, made: String?, key: ByteArray, transfer: String, index: Int): Map<String, Any> {
         val tree = folders[folder] ?: throw IllegalArgumentException("the folder must come from the folder picker")
         val name = cleanName(rawName)
         val resolver = activity.contentResolver
-        val existing = children(tree)["$name$PART"]
-        val uri = existing?.first
-            ?: DocumentsContract.createDocument(resolver, folderDocument(tree), "application/octet-stream", "$name$PART")
-            ?: throw IllegalStateException("cannot create the file")
+        val there = children(tree)
+        val existing = if (made == null) null else there.values.firstOrNull { DocumentsContract.getDocumentId(it.first) == made }
+        val uri = existing?.first ?: newPart(tree, name, there.keys)
         val pfd = resolver.openFileDescriptor(uri, "rw") ?: throw IllegalStateException("cannot open the file")
         val channel = FileOutputStream(pfd.fileDescriptor).channel
         var have = try {
@@ -401,7 +413,7 @@ class TransferFiles(private val activity: Activity) {
         } catch (_: Exception) {
             existing?.second ?: 0L
         }
-        // More than the whole file: not the same file, start over.
+        // More than the whole file: start over.
         if (have > size) {
             channel.truncate(0)
             have = 0
@@ -420,7 +432,7 @@ class TransferFiles(private val activity: Activity) {
         channel.position(have)
         val fileId = id()
         incoming[fileId] = Incoming(tree, uri, name, size, pfd, channel, cipher, have)
-        return mapOf("file" to fileId, "offset" to have, "hash" to cipher.fingerprint())
+        return mapOf("file" to fileId, "offset" to have, "hash" to cipher.fingerprint(), "part" to DocumentsContract.getDocumentId(uri))
     }
 
     /** Opens sealed records and appends them; returns the bytes of the file written so far. */

@@ -60,6 +60,8 @@ android {
             // Never signed with the debug key: without android/key.properties the release
             // build stops (see the check below).
             if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
+            // Names asked for at run time (proguard-rules.pro says which and why).
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 }
@@ -80,6 +82,19 @@ dependencies {
     // SDK: the same version as flutter_webrtc's (pub cache, android/build.gradle), compile only
     // (the plugin ships it).
     compileOnly("io.github.webrtc-sdk:android:150.7871.01")
+    // VideoShrink.kt: videos re-encoded with the phone's own encoder. Java only, no native
+    // code; the same version as the media3 player video_player_android already brings (pub
+    // cache, android/build.gradle.kts), so the shared modules are not doubled.
+    val media3 = "1.9.2"
+    implementation("androidx.media3:media3-transformer:$media3")
+    implementation("androidx.media3:media3-effect:$media3")
+    implementation("androidx.media3:media3-muxer:$media3")
+    implementation("androidx.media3:media3-common:$media3")
+    // Passkeys.kt: the system's passkey dialogs; the second one brings Google Password Manager
+    // to phones before Android 14.
+    val credentials = "1.6.0"
+    implementation("androidx.credentials:credentials:$credentials")
+    implementation("androidx.credentials:credentials-play-services-auth:$credentials")
 }
 
 // Push notifications are optional: the Google services plugin is applied only when a Firebase

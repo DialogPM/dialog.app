@@ -13,7 +13,51 @@ use crate::media_crypto;
 /// Files younger than this are never swept (a download or a send may be writing them).
 pub(super) const SWEEP_MIN_AGE: Duration = Duration::from_secs(120);
 
+/// Reads a media file decrypted, from its beginning, in pieces.
+pub(super) struct MediaReader {
+    file: crate::platform::fs::File,
+    master: [u8; 32],
+    encrypted: bool,
+    len: u64,
+    at: u64,
+}
+
+impl MediaReader {
+    /// Size of the content.
+    pub(super) fn len(&self) -> u64 {
+        self.len
+    }
+}
+
+impl std::io::Read for MediaReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = if self.encrypted {
+            let end = self.at + out.len() as u64;
+            let piece = media_crypto::decrypt_range(&self.master, &mut self.file, self.at, end).map_err(|e| std::io::Error::other(e.to_string()))?;
+            out[..piece.len()].copy_from_slice(&piece);
+            piece.len()
+        } else {
+            self.file.read(out)?
+        };
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
 impl Inner {
+    /// Opens a media file to be read from the beginning to the end (as `read_media_file`: one
+    /// that is not encrypted is read as it is).
+    pub(super) fn open_media(&self, path: &Path) -> Result<MediaReader> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = crate::platform::fs::File::open(path)?;
+        let mut head = Vec::new();
+        (&mut file).take(media_crypto::HEADER_LEN as u64).read_to_end(&mut head)?;
+        let encrypted = media_crypto::is_encrypted(&head);
+        let len = if encrypted { media_crypto::plain_len(&head)? } else { file.seek(SeekFrom::End(0))? };
+        file.seek(SeekFrom::Start(0))?;
+        Ok(MediaReader { file, master: self.media_key()?, encrypted, len, at: 0 })
+    }
+
     /// The media master key (random, created on first use, stored in the database).
     pub fn media_key(&self) -> Result<[u8; 32]> {
         let db = self.db.borrow();
@@ -98,9 +142,34 @@ impl Inner {
         if !self.is_own_media(path) {
             return Err(CoreError::invalid("not a media file of this app"));
         }
-        let plain = self.read_media_file(path).await?;
-        crate::platform::afs::write(dest, plain).await?;
-        Ok(())
+        // The browser's files are in memory whole anyway (platform/web/fs.rs).
+        #[cfg(target_arch = "wasm32")]
+        {
+            let plain = self.read_media_file(path).await?;
+            crate::platform::afs::write(dest, plain).await?;
+            Ok(())
+        }
+        // In pieces: a video may be hundreds of megabytes, more than a phone's memory allows.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Write;
+            const PIECE: u64 = 4 << 20;
+            let mut out = crate::platform::fs::File::create(dest)?;
+            let mut at = 0;
+            loop {
+                let (piece, len) = self.read_media_range(path, at, Some(at + PIECE)).await?;
+                out.write_all(&piece)?;
+                at += piece.len() as u64;
+                if at >= len {
+                    break;
+                }
+                if piece.is_empty() {
+                    return Err(CoreError::internal("media file is shorter than it says"));
+                }
+            }
+            out.flush()?;
+            Ok(())
+        }
     }
 
     /// Encrypts media files left unencrypted by older versions (once per start).
@@ -116,10 +185,14 @@ impl Inner {
                     if !crate::platform::fs::is_file(&p) || p.extension().is_some_and(|x| x == "part") {
                         continue;
                     }
-                    let data = crate::platform::fs::read(&p)?;
-                    if media_crypto::is_encrypted(&data) {
+                    // Its beginning tells: a video may be hundreds of megabytes, and this runs at
+                    // every start.
+                    let mut head = Vec::new();
+                    std::io::Read::read_to_end(&mut std::io::Read::take(crate::platform::fs::File::open(&p)?, media_crypto::HEADER_LEN as u64), &mut head)?;
+                    if media_crypto::is_encrypted(&head) {
                         continue;
                     }
+                    let data = crate::platform::fs::read(&p)?;
                     let part = p.with_extension("part");
                     crate::platform::fs::write(&part, media_crypto::encrypt(&key, &data))?;
                     crate::platform::fs::rename(&part, &p)?;
@@ -132,10 +205,38 @@ impl Inner {
         .ctx("media migration task")?
     }
 
-    /// Every media path still referenced by a message, a contact, a group or our profile.
+    /// Every media path still referenced by a message, a scheduled message, a contact, a group
+    /// or our profile.
     fn referenced_media(&self) -> Result<HashSet<PathBuf>> {
         let mut out = self.referenced_message_media()?;
+        out.extend(self.referenced_scheduled_media()?);
         out.extend(self.referenced_avatars()?);
+        out.extend(self.referenced_notice_media()?);
+        out.extend(self.referenced_partials()?);
+        Ok(out)
+    }
+
+    /// Media paths of the attachments of scheduled messages (engine/scheduled.rs): stored when
+    /// the message is scheduled, up to a year before it becomes a message. They are in use, and
+    /// not message media yet: no retention period runs for them.
+    pub(super) fn referenced_scheduled_media(&self) -> Result<HashSet<PathBuf>> {
+        let db = self.db.borrow();
+        let mut out = HashSet::new();
+        let mut attachments: Vec<String> = Vec::new();
+        for table in ["main.scheduled_messages", "temp.scheduled_messages"] {
+            let sql = format!("SELECT attachments_json FROM {table} WHERE attachments_json IS NOT NULL AND attachments_json != '[]'");
+            // No temp table outside the temporary mode.
+            if let Ok(mut st) = db.conn.prepare(&sql) {
+                let rows: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                attachments.extend(rows);
+            }
+        }
+        for json in attachments {
+            // A row that does not parse must not cost the files of the others.
+            if let Ok(list) = serde_json::from_str::<Vec<crate::model::StoredAttachment>>(&json) {
+                out.extend(list.into_iter().filter_map(|a| a.local_path).map(PathBuf::from));
+            }
+        }
         Ok(out)
     }
 
@@ -233,6 +334,9 @@ impl Inner {
             Ok(0) => {}
             Ok(n) => log::info!("encrypted {n} media files left unencrypted by an older version"),
             Err(e) => log::warn!("media migration: {e}"),
+        }
+        if let Err(e) = self.forget_old_uploads(false) {
+            log::warn!("old uploads: {e}");
         }
         // Recordings (engine/recordings.rs): finish interrupted ones, drop expired ones.
         loop {

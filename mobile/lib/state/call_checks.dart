@@ -2,7 +2,8 @@
 // crates/chat-core/src/engine/call_checks.rs (the core already drops what fails these; this is
 // the second line of defense): at most one audio and one video section over UDP/TLS/RTP/SAVPF,
 // no data channels, a single SHA-256 DTLS fingerprint, a=setup present, <=16 KB; ICE candidates
-// capped and reduced to the fields WebRTC needs.
+// capped and reduced to the fields WebRTC needs. Codec lines (VP8, VP9, H.264, AV1, H.265 and
+// their fmtp) pass as long as the size and line limits hold (call_video.dart orders them).
 
 import 'dart:convert';
 
@@ -155,4 +156,69 @@ CleanCandidate? cleanCandidate(Object? c) {
   final ufrag = c['usernameFragment'];
   if (ufrag != null && (ufrag is! String || ufrag.length > _maxUfrag)) return null;
   return CleanCandidate(candidate, mid as String?, index as int?);
+}
+
+// --- reactions in a call (crates/chat-core/src/engine/call_checks.rs `clean_reaction`) -------
+
+/// Longest reaction accepted (one emoji; as `MAX_REACTION_BYTES` in crates/chat-core/src/sanitize.rs).
+const maxReactionBytes = 32;
+
+bool _emojiBase(int c) =>
+    c == 0x00A9 ||
+    c == 0x00AE ||
+    c == 0x203C ||
+    c == 0x2049 ||
+    c == 0x2122 ||
+    c == 0x2139 ||
+    c == 0x3030 ||
+    c == 0x303D ||
+    c == 0x3297 ||
+    c == 0x3299 ||
+    (c >= 0x2194 && c <= 0x21AA) ||
+    (c >= 0x231A && c <= 0x23FF) ||
+    c == 0x24C2 ||
+    (c >= 0x25A0 && c <= 0x25FF) ||
+    (c >= 0x2600 && c <= 0x27BF) ||
+    c == 0x2934 ||
+    c == 0x2935 ||
+    (c >= 0x2B00 && c <= 0x2BFF) ||
+    (c >= 0x1F000 && c <= 0x1F1E5) ||
+    (c >= 0x1F200 && c <= 0x1FAFF);
+
+bool _regional(int c) => c >= 0x1F1E6 && c <= 0x1F1FF;
+
+/// Whether [s] is a single emoji (one ZWJ sequence, a flag, a keycap, with an optional skin
+/// tone / variation selector / tag sequence), at most [maxReactionBytes]. Same rule as the core.
+bool isSingleEmoji(String s) {
+  if (s.isEmpty || utf8.encode(s).length > maxReactionBytes) return false;
+  final chars = s.runes.toList();
+  if (chars.any(_regional)) return chars.length == 2 && chars.every(_regional);
+  final first = chars.first;
+  if ((first >= 0x30 && first <= 0x39) || first == 0x23 || first == 0x2A) {
+    return (chars.length == 2 && chars[1] == 0x20E3) || (chars.length == 3 && chars[1] == 0xFE0F && chars[2] == 0x20E3);
+  }
+  for (final part in s.split('‍')) {
+    final it = part.runes.toList();
+    if (it.isEmpty || !_emojiBase(it.first)) return false;
+    var tags = false;
+    for (final c in it.skip(1)) {
+      if (!tags && (c == 0xFE0E || c == 0xFE0F || c == 0x20E3 || (c >= 0x1F3FB && c <= 0x1F3FF))) continue;
+      if (c >= 0xE0020 && c <= 0xE007E) {
+        tags = true;
+      } else if (c == 0xE007F && tags) {
+        tags = false;
+      } else {
+        return false;
+      }
+    }
+    if (tags) return false;
+  }
+  return true;
+}
+
+/// The emoji of a reaction signal (`{"emoji": "👍"}`), or null when it is not exactly one emoji.
+String? cleanReaction(Object? data) {
+  if (data is! Map) return null;
+  final e = data['emoji'];
+  return e is String && isSingleEmoji(e) ? e : null;
 }

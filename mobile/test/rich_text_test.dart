@@ -24,6 +24,23 @@ void main() {
     }
   });
 
+  // No bound of the parser may show a text someone hid (the desktop has the same test,
+  // app/src/lib/richText.test.ts).
+  test('a spoiler stays hidden whatever its length, place and depth', () {
+    String shown(List<Seg> segs) => segs.map((g) => g.kind == SegKind.spoiler ? '' : g.isContainer ? shown(g.children) : g.text).join();
+    for (final text in [
+      '||${'secret ' * 300}x||',
+      '${'*a* ' * 600}||secret||',
+      '${'||a|| ' * 600}||secret||',
+      '*_~*_||secret||_*~_*',
+      '||secret||\n---',
+    ]) {
+      expect(shown(parseRich(text)), isNot(contains('secret')), reason: text.length > 60 ? text.substring(0, 60) : text);
+      expect(plainText(text), isNot(contains('secret')));
+    }
+    expect(plainText('||not closed'), '||not closed');
+  });
+
   // Adversarial texts of the longest size the core lets through (MAX_TEXT = 65536 characters;
   // a modified sender is cut to that on receipt). Parsing runs on the UI thread for every
   // bubble and chat list preview: it must neither exhaust the stack nor stall.
@@ -141,5 +158,15 @@ void main() {
     final link = parseRich('see https://аpple.com now').firstWhere((g) => g.kind == SegKind.link);
     expect(link.text, 'https://xn--pple-43d.com');
     expect(link.href, 'https://xn--pple-43d.com');
+  });
+
+  test('spoilers stay hidden in previews, and unclosed markers cost little', () {
+    expect(plainText('a ||secret|| b'), 'a $kSpoilerMask b');
+    expect(plainText('||a much longer secret||'), kSpoilerMask);
+    expect(plainText('`||code||`'), '||code||');
+    final text = ' ||a' * 16384;
+    final sw = Stopwatch()..start();
+    plainText(text);
+    expect(sw.elapsedMilliseconds, lessThan(2000));
   });
 }

@@ -14,14 +14,16 @@ pub fn is_id(s: &str) -> bool {
     s.len() == 36 && uuid::Uuid::parse_str(s).is_ok()
 }
 
-/// Formats a 16-digit account number as `1234 5678 9012 3456`.
+/// Formats a 16-digit account number as `1234 5678 9012 3456`. The groups are separated by
+/// no-break spaces: in a right-to-left language an ordinary space between two groups of digits
+/// takes the direction of the text around it, and the groups are then shown in reverse order.
 pub fn format_number(number: &str) -> String {
     number
         .as_bytes()
         .chunks(4)
         .map(|c| std::str::from_utf8(c).unwrap_or_default())
         .collect::<Vec<_>>()
-        .join(" ")
+        .join("\u{a0}")
 }
 
 /// Normalizes user input into a 16-digit account number.
@@ -154,7 +156,7 @@ mod tests {
     fn numbers() {
         assert_eq!(normalize_number("4821 0937-5512 8830").as_deref(), Some("4821093755128830"));
         assert_eq!(normalize_number("48210937551288"), None);
-        assert_eq!(format_number("4821093755128830"), "4821 0937 5512 8830");
+        assert_eq!(format_number("4821093755128830"), "4821\u{a0}0937\u{a0}5512\u{a0}8830");
     }
 
     #[test]

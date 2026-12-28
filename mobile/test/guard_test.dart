@@ -1,11 +1,21 @@
 // Protection under pressure on the phone: the parsing of the guard's answers, when a hidden
 // account closes by itself, the disguised icon's preferences and neutral notifications.
 
+import 'dart:convert';
+
+import 'package:chatapp/app/globals.dart';
+import 'package:chatapp/core/backend.dart';
 import 'package:chatapp/core/models.dart';
+import 'package:chatapp/features/settings/guard_card.dart';
 import 'package:chatapp/l10n/i18n.dart';
 import 'package:chatapp/services/app_icon.dart';
 import 'package:chatapp/state/hidden_close.dart';
 import 'package:chatapp/state/prefs.dart';
+import 'package:chatapp/theme/app_theme.dart';
+import 'package:chatapp/theme/tokens.dart';
+import 'package:chatapp/widgets/ui.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -16,6 +26,9 @@ void main() {
     // Anything unexpected falls back to the safe reading: off, hidden accounts only.
     final odd = GuardSettings.fromJson({'wipe': 'everything'});
     expect((odd.maxAttempts, odd.wipe), (0, 'hidden'));
+    // The emergency password deletes every conversation only when that was chosen.
+    expect((g.duressAll, odd.duressAll), (false, false));
+    expect(GuardSettings.fromJson({'duress_all': true}).duressAll, true);
     final r = AppUnlock.fromJson({'unlocked': true, 'closed': false});
     expect((r.unlocked, r.closed), (true, false));
     expect(AppUnlock.fromJson({}).unlocked, false);
@@ -63,7 +76,7 @@ void main() {
   });
 
   test('every language has the new strings', () {
-    for (final lang in ['en', 'ro', 'it', 'de', 'es', 'fr', 'pt', 'nl', 'pl', 'tr', 'ru', 'uk', 'ar', 'fa', 'hi', 'id', 'vi', 'zh', 'ja', 'ko', 'bn', 'bg', 'fi']) {
+    for (final lang in ['en', 'ro', 'it', 'de', 'es', 'fr', 'pt', 'nl', 'pl', 'tr', 'ru', 'uk', 'ar', 'fa', 'hi', 'id', 'vi', 'zh', 'zh-Hant', 'ja', 'ko', 'bn', 'bg', 'fi', 'ur', 'ms', 'cs', 'hr', 'sq', 'uz', 'el', 'hu', 'lv', 'am', 'th', 'he', 'sw', 'fil', 'ta', 'sv', 'da', 'nb', 'sk', 'sr-Latn', 'kk', 'te']) {
       for (final key in [
         'guard.title',
         'guard.duressLead',
@@ -78,6 +91,67 @@ void main() {
         expect(translate(lang, key), isNot(key), reason: '$lang $key');
       }
       expect(translate(lang, 'guard.attemptsN', count: 5), contains('5'), reason: lang);
+    }
+  });
+
+  testWidgets('what the emergency password deletes: off until chosen, saved with the account password', (tester) async {
+    final calls = <(String, Object?)>[];
+    Map<String, dynamic> guard(bool all) => {'max_attempts': 0, 'wipe': 'hidden', 'options': [0, 3, 5], 'duress_all': all};
+    container = ProviderContainer();
+    backend = Backend((cmd, req) async {
+      calls.add((cmd, jsonDecode(req)));
+      switch (cmd) {
+        case 'guard_get':
+          return jsonEncode(guard(false));
+        case 'guard_set_duress_all':
+          final r = jsonDecode(req) as Map<String, dynamic>;
+          if (r['password'] != 'right') throw 'invalid_password: wrong password';
+          return jsonEncode(guard(r['all'] == true));
+      }
+      return 'null';
+    }, const Stream.empty());
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: buildTheme(ChatTokens.build(Direction.a, dark: false)),
+        home: const L10n(lang: 'en', child: Scaffold(body: SingleChildScrollView(child: GuardCard()))),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('What the emergency password deletes'), findsOneWidget);
+    expect(find.text('Only disappearing and view-once messages'), findsOneWidget);
+    expect(calls.map((c) => c.$1), ['guard_get']);
+
+    await tester.tap(find.byKey(const ValueKey('guard-duress-what')));
+    await tester.pumpAndSettle();
+    final save = find.widgetWithText(Btn, 'Save');
+    expect(tester.widget<Btn>(save).onPressed, isNull, reason: 'needs the account password');
+    await tester.tap(find.text('All conversations'));
+    await tester.enterText(find.byType(TextField), 'wrong');
+    await tester.pump();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(calls.last.$1, 'guard_set_duress_all');
+    expect(calls.last.$2, {'password': 'wrong', 'all': true});
+    expect(find.text(translate('en', 'lock.wrongPassword')), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'right');
+    await tester.pump();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(calls.last.$1, 'guard_set_duress_all');
+    expect(calls.last.$2, {'password': 'right', 'all': true});
+    expect(find.byType(Dialog), findsNothing);
+    // The row now says so.
+    expect(find.text('All conversations'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+  });
+
+  test('every language has the strings of the emergency password\'s reach', () {
+    for (final lang in kLanguages.map((l) => l.code)) {
+      for (final key in ['guard.duressWhat', 'guard.duressWhatLead', 'guard.duressSome', 'guard.duressEverything', 'guard.duressEverythingHint']) {
+        expect(translate(lang, key), isNot(key), reason: '$lang $key');
+      }
     }
   });
 }

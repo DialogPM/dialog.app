@@ -56,13 +56,13 @@ LinearGradient _grad135(Color a, Color b) =>
     LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [a, b]);
 
 final _aLight = _Palette(
-  canvas: _c(0xFFEEEAE2), pane: _c(0xFFFBFAF7), sunk: _c(0xFFF2EFE8), hover: _c(0xFFEFEBE3), active: _c(0xFFE3EEE7),
-  line: _c(0xFFE2DDD2), ink: _c(0xFF1C1B18), muted: _c(0xFF6B665C), faint: _c(0xFF9A9488),
-  accent: _c(0xFF0F7A5E), accentHover: _c(0xFF0B684F), onAccent: _c(0xFFFFFFFF), accentSoft: _c(0xFFDCEDE3), accentText: _c(0xFF0B6B52),
-  chatBg: _c(0xFFF3EFE7), bubbleIn: _c(0xFFFFFFFF), bubbleInFg: _c(0xFF1C1B18), bubbleOut: _c(0xFFD8EBDF), bubbleOutFg: _c(0xFF14261D),
-  outMeta: _c(0xFF557062), inMeta: _c(0xFF8A8479), tick: _c(0xFF0F7A5E),
-  replyIn: _c(0xFFF2EFE8), replyOut: const Color.fromRGBO(15, 122, 94, .10), sysBg: _c(0xFFF6EBCB), sysFg: _c(0xFF6A5419),
-  brandPanel: _c(0xFF12382D), brandInk: _c(0xFFF3EEE3), brandMuted: _c(0xFFA9C1B5), danger: _c(0xFFB3261E),
+  canvas: _c(0xFFE4DFD3), pane: _c(0xFFFDFCFA), sunk: _c(0xFFEFEBE1), hover: _c(0xFFE9E4D8), active: _c(0xFFCFE8DA),
+  line: _c(0xFFD2CBBB), ink: _c(0xFF141310), muted: _c(0xFF4D483F), faint: _c(0xFF736D61),
+  accent: _c(0xFF0A6B51), accentHover: _c(0xFF085A44), onAccent: _c(0xFFFFFFFF), accentSoft: _c(0xFFCDE7D8), accentText: _c(0xFF075A44),
+  chatBg: _c(0xFFEBE5D8), bubbleIn: _c(0xFFFFFFFF), bubbleInFg: _c(0xFF141310), bubbleOut: _c(0xFFC3E5D0), bubbleOutFg: _c(0xFF0B1D15),
+  outMeta: _c(0xFF3C5C4C), inMeta: _c(0xFF6C665B), tick: _c(0xFF0A6B51),
+  replyIn: _c(0xFFEFEBE1), replyOut: const Color.fromRGBO(10, 107, 81, .15), sysBg: _c(0xFFF2E1B0), sysFg: _c(0xFF54400F),
+  brandPanel: _c(0xFF12382D), brandInk: _c(0xFFF3EEE3), brandMuted: _c(0xFFA9C1B5), danger: _c(0xFFA81F17),
 );
 
 final _aDark = _Palette(
@@ -76,14 +76,14 @@ final _aDark = _Palette(
 );
 
 final _bLight = _Palette(
-  canvas: _c(0xFFE5E9ED), pane: _c(0xFFFFFFFF), sunk: _c(0xFFF1F4F6), hover: _c(0xFFEEF2F5), active: _c(0xFFE3F4EE),
-  line: _c(0xFFE3E8EC), ink: _c(0xFF0E181D), muted: _c(0xFF5C6C75), faint: _c(0xFF93A1A9),
-  accent: _c(0xFF0A9676), accentHover: _c(0xFF088266), onAccent: _c(0xFFFFFFFF), accentSoft: _c(0xFFDBF2EA), accentText: _c(0xFF07785F),
-  chatBg: _c(0xFFFFFFFF), bubbleIn: _c(0xFFEEF2F5), bubbleInFg: _c(0xFF0E181D), bubbleOut: _c(0xFF0FA283), bubbleOutFg: _c(0xFFFFFFFF),
-  outMeta: const Color.fromRGBO(255, 255, 255, .8), inMeta: _c(0xFF7B8A92), tick: _c(0xFFFFFFFF),
-  replyIn: _c(0xFFE1E8EC), replyOut: const Color.fromRGBO(255, 255, 255, .17), sysBg: _c(0xFFF1F4F6), sysFg: _c(0xFF5C6C75),
-  brandPanel: _c(0xFF0B1417), brandInk: _c(0xFFEAF3F2), brandMuted: _c(0xFF8FA7A6), danger: _c(0xFFD93A30),
-  bubbleOutGradient: _grad135(_c(0xFF0FA283), _c(0xFF0B8597)),
+  canvas: _c(0xFFDBE1E7), pane: _c(0xFFFFFFFF), sunk: _c(0xFFECF0F3), hover: _c(0xFFE5EBEF), active: _c(0xFFCFEEE3),
+  line: _c(0xFFD2D9DF), ink: _c(0xFF0A1216), muted: _c(0xFF43525A), faint: _c(0xFF66757D),
+  accent: _c(0xFF08856A), accentHover: _c(0xFF06725A), onAccent: _c(0xFFFFFFFF), accentSoft: _c(0xFFCDEEE2), accentText: _c(0xFF056A54),
+  chatBg: _c(0xFFFFFFFF), bubbleIn: _c(0xFFE7ECF0), bubbleInFg: _c(0xFF0A1216), bubbleOut: _c(0xFF0A8C71), bubbleOutFg: _c(0xFFFFFFFF),
+  outMeta: const Color.fromRGBO(255, 255, 255, .88), inMeta: _c(0xFF5F6F77), tick: _c(0xFFFFFFFF),
+  replyIn: _c(0xFFD7E0E5), replyOut: const Color.fromRGBO(255, 255, 255, .2), sysBg: _c(0xFFECF0F3), sysFg: _c(0xFF43525A),
+  brandPanel: _c(0xFF0B1417), brandInk: _c(0xFFEAF3F2), brandMuted: _c(0xFF8FA7A6), danger: _c(0xFFC92D24),
+  bubbleOutGradient: _grad135(_c(0xFF0A8C71), _c(0xFF087288)),
 );
 
 final _bDark = _Palette(
@@ -254,7 +254,7 @@ class ChatTokens extends ThemeExtension<ChatTokens> {
       sectSep: b ? 0 : 8,
       rModal: b ? 28 : 18,
       bubbleShadow: b ? const [] : const [BoxShadow(color: Color.fromRGBO(40, 30, 10, .08), offset: Offset(0, 1), blurRadius: 1.5)],
-      wallDot: b ? null : (dark ? const Color.fromRGBO(255, 255, 255, .035) : const Color.fromRGBO(70, 55, 20, .075)),
+      wallDot: b ? null : (dark ? const Color.fromRGBO(255, 255, 255, .035) : const Color.fromRGBO(70, 55, 20, .11)),
       replyBarOut: b ? const Color.fromRGBO(255, 255, 255, .92) : p.accentText,
       linkOut: b ? Colors.white : p.accentText,
       playBgOut: b ? const Color.fromRGBO(255, 255, 255, .95) : p.accent,

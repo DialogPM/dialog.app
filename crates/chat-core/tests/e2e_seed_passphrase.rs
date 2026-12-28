@@ -105,7 +105,7 @@ async fn account_with_a_seed_passphrase() {
         dev.shutdown().await;
     }
 
-    // With the passphrase the account comes back, words included.
+    // With the passphrase the account comes back, with new words for the same passphrase.
     const RECOVERED: &str = "Recovered-password-3";
     let third = device(&base.path().join("third"));
     let (u, number, words) = (url.clone(), r.account.number.clone(), r.mnemonic.clone());
@@ -115,7 +115,9 @@ async fn account_with_a_seed_passphrase() {
         .unwrap();
     assert_eq!(acc.account_id, r.account.account_id);
     assert!(has_passphrase(&third).await);
-    assert_eq!(words_shown(&third, RECOVERED).await, r.mnemonic);
+    let new_words = third.run(|i| async move { Ok(i.app_state().pending_mnemonic) }).await.unwrap().unwrap();
+    assert_ne!(new_words, r.mnemonic);
+    assert_eq!(words_shown(&third, RECOVERED).await, new_words);
 
     first.shutdown().await;
     second.shutdown().await;
@@ -156,7 +158,10 @@ async fn account_without_a_seed_passphrase() {
     let acc = again.run(move |i| async move { i.recover(&u, &number, &words, RECOVERED, "again").await }).await.unwrap();
     assert_eq!(acc.account_id, r.account.account_id);
     assert!(!has_passphrase(&again).await);
-    assert_eq!(words_shown(&again, RECOVERED).await, r.mnemonic);
+    // New words replace them (see e2e_recovery_rotation.rs).
+    let new_words = again.run(|i| async move { Ok(i.app_state().pending_mnemonic) }).await.unwrap().unwrap();
+    assert_ne!(new_words, r.mnemonic);
+    assert_eq!(words_shown(&again, RECOVERED).await, new_words);
 
     first.shutdown().await;
     thief.shutdown().await;

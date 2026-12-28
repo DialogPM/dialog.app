@@ -7,6 +7,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show immutable, listEquals;
+
 import '../services/secret_store.dart';
 import 'models.dart';
 
@@ -62,6 +64,165 @@ class MediaCheck {
       );
 }
 
+int _bytes(Object? v) => v is num ? v.toInt() : 0;
+
+/// Room taken by one kind of data on this device (engine/storage.rs). Bytes.
+class StorageCategory {
+  /// "photos" | "videos" | "voice" | "files" (documents and any other attachment) |
+  /// "recordings" (calls recorded here) | "other" (avatars, notices, scheduled messages' files,
+  /// leftovers) | "database" (messages, contacts, keys).
+  final String category;
+  final int size;
+  final int files;
+
+  /// What [Backend.storageClear] frees and can be downloaded again.
+  final int clearable;
+
+  /// What it frees only with `includePermanent`: it cannot be downloaded again.
+  final int permanent;
+
+  const StorageCategory({required this.category, this.size = 0, this.files = 0, this.clearable = 0, this.permanent = 0});
+
+  factory StorageCategory.fromJson(Json j) => StorageCategory(
+        category: j['category'] is String ? j['category'] as String : 'other',
+        size: _bytes(j['size']),
+        files: _bytes(j['files']),
+        clearable: _bytes(j['clearable']),
+        permanent: _bytes(j['permanent']),
+      );
+
+  static List<StorageCategory> listFrom(Object? v) => [
+        for (final c in (v is List ? v : const []))
+          if (c is Map) StorageCategory.fromJson(c.cast<String, dynamic>()),
+      ];
+}
+
+/// Room taken by the media of one chat; [clearable] and [permanent]: for clearing it alone.
+class StorageConversation {
+  final String conversationId;
+  final int size;
+  final int files;
+  final int clearable;
+  final int permanent;
+
+  /// Only the kinds it has.
+  final List<StorageCategory> categories;
+
+  const StorageConversation({
+    required this.conversationId,
+    this.size = 0,
+    this.files = 0,
+    this.clearable = 0,
+    this.permanent = 0,
+    this.categories = const [],
+  });
+
+  factory StorageConversation.fromJson(Json j) => StorageConversation(
+        conversationId: j['conversation_id'] is String ? j['conversation_id'] as String : '',
+        size: _bytes(j['size']),
+        files: _bytes(j['files']),
+        clearable: _bytes(j['clearable']),
+        permanent: _bytes(j['permanent']),
+        categories: StorageCategory.listFrom(j['categories']),
+      );
+}
+
+class StorageUsage {
+  /// The sum of [categories].
+  final int total;
+  final int clearable;
+  final int permanent;
+
+  /// Every category, also the empty ones.
+  final List<StorageCategory> categories;
+
+  /// Chats with media here, the largest first. A file forwarded to several chats counts in each
+  /// of them, and once in the totals.
+  final List<StorageConversation> conversations;
+
+  const StorageUsage({this.total = 0, this.clearable = 0, this.permanent = 0, this.categories = const [], this.conversations = const []});
+
+  factory StorageUsage.fromJson(Json j) => StorageUsage(
+        total: _bytes(j['total']),
+        clearable: _bytes(j['clearable']),
+        permanent: _bytes(j['permanent']),
+        categories: StorageCategory.listFrom(j['categories']),
+        conversations: [
+          for (final c in (j['conversations'] is List ? j['conversations'] as List : const []))
+            if (c is Map) StorageConversation.fromJson(c.cast<String, dynamic>()),
+        ],
+      );
+}
+
+/// Result of [Backend.storageClear].
+class StorageCleared {
+  /// Bytes freed.
+  final int freed;
+  final int files;
+
+  /// Messages whose media is no longer on this device.
+  final int messages;
+
+  /// Bytes that matched but were kept: they cannot be downloaded again.
+  final int keptPermanent;
+
+  const StorageCleared({this.freed = 0, this.files = 0, this.messages = 0, this.keptPermanent = 0});
+
+  factory StorageCleared.fromJson(Json j) => StorageCleared(
+        freed: _bytes(j['freed']),
+        files: _bytes(j['files']),
+        messages: _bytes(j['messages']),
+        keptPermanent: _bytes(j['kept_permanent']),
+      );
+}
+
+/// When one kind of received media downloads by itself (engine/media_settings.rs): on Wi-Fi and
+/// on mobile data.
+class AutoRule {
+  final bool wifi;
+  final bool cellular;
+  const AutoRule({this.wifi = false, this.cellular = false});
+
+  factory AutoRule.fromJson(Object? j, AutoRule fallback) {
+    if (j is! Map) return fallback;
+    return AutoRule(
+      wifi: j['wifi'] is bool ? j['wifi'] as bool : fallback.wifi,
+      cellular: j['cellular'] is bool ? j['cellular'] as bool : fallback.cellular,
+    );
+  }
+}
+
+/// Photo quality when sending and auto-download rules (engine/media_settings.rs), the same on all
+/// our devices. The kinds: photos, videos, voice, files.
+class MediaSettings {
+  final bool highQuality;
+  final Map<String, AutoRule> autoDownload;
+  /// This phone is on mobile data (as last told to the core).
+  final bool metered;
+
+  const MediaSettings({this.highQuality = false, this.autoDownload = defaultRules, this.metered = false});
+
+  static const kinds = ['photos', 'videos', 'voice', 'files'];
+  static const defaultRules = {
+    'photos': AutoRule(wifi: true, cellular: true),
+    'videos': AutoRule(),
+    'voice': AutoRule(wifi: true, cellular: true),
+    'files': AutoRule(),
+  };
+  static const defaults = MediaSettings();
+
+  AutoRule rule(String kind) => autoDownload[kind] ?? defaultRules[kind] ?? const AutoRule();
+
+  factory MediaSettings.fromJson(Json j) {
+    final auto = j['auto_download'] is Map ? j['auto_download'] as Map : const {};
+    return MediaSettings(
+      highQuality: j['high_quality'] is bool ? j['high_quality'] as bool : false,
+      autoDownload: {for (final k in kinds) k: AutoRule.fromJson(auto[k], defaultRules[k]!)},
+      metered: j['metered'] is bool ? j['metered'] as bool : false,
+    );
+  }
+}
+
 /// Media retention period (engine/retention.rs): photos, videos, voice messages and files are
 /// deleted after 1, 7, 14 or 30 days (30 is the default and the longest allowed), the same on
 /// all our devices.
@@ -85,27 +246,173 @@ class MediaRetention {
   MediaRetention withCheck(MediaCheck c) => MediaRetention(days: days, options: options, maxDays: maxDays, lastCheck: c);
 }
 
+/// "Use less data for calls": always, only on mobile data (the default), never.
+enum LowData {
+  always,
+  mobile,
+  never;
+
+  /// The core's value; anything unknown (or missing, an older core) is the default.
+  static LowData parse(Object? v) => LowData.values.firstWhere((x) => x.name == v, orElse: () => LowData.mobile);
+}
+
+/// Who may ring us one-to-one (engine/call_settings.rs): everyone (someone whose chat we have
+/// not accepted rings at most 3 times), or only accepted chats and contacts.
+enum CallsFrom {
+  everyone,
+  accepted;
+
+  /// The core's value; anything unknown (or missing, an older core) is everyone.
+  static CallsFrom parse(Object? v) => v == 'accepted' ? CallsFrom.accepted : CallsFrom.everyone;
+}
+
+/// Whether the user's own relay-only choice counts for calls; the server's operator decides
+/// (engine/call_settings.rs).
+enum RelayPolicy {
+  /// The user's choice is respected.
+  user,
+  /// It is ignored: calls connect directly when they can.
+  direct,
+  /// Every call goes through the relay only.
+  relay;
+
+  /// The core's value; anything unknown (or missing, an older core) is user.
+  static RelayPolicy parse(Object? v) => RelayPolicy.values.firstWhere((x) => x.name == v, orElse: () => RelayPolicy.user);
+}
+
 /// Call privacy settings (engine/call_settings.rs), the same on all our devices.
 class CallSettings {
   /// Calls may ring here and be placed from here (voice, video and group calls).
   final bool allowCalls;
-  /// Every call goes through the TURN relay only, so no peer learns our IP address.
+  /// Every call goes through the TURN relay only, so no peer learns our IP address. The user's
+  /// own choice; for calls ask [callsRelayOnly].
   final bool relayOnly;
+  /// "Use less data for calls" (bitrate caps, state/call_audio.dart).
+  final LowData lowData;
+  /// Who may ring us one-to-one.
+  final CallsFrom callsFrom;
+  /// Not ours to set: the server's operator has calls with people who are not our contacts go
+  /// through the TURN relay only (off by default, and with an older core).
+  final bool relayStrangers;
+  /// Not ours to set: whether [relayOnly] counts for calls.
+  final RelayPolicy relayPolicy;
+  /// Not ours to set either: what the operator wants "Show who is calling" and "Calls in the
+  /// phone's call history" to be while the user has not chosen (`defaults` of the server's
+  /// /v1/info); null when the server does not say (then on, state/call_identity.dart).
+  final bool? defaultShowCaller;
+  final bool? defaultSystemHistory;
 
-  const CallSettings({this.allowCalls = true, this.relayOnly = false});
+  const CallSettings({
+    this.allowCalls = true,
+    this.relayOnly = false,
+    this.lowData = LowData.mobile,
+    this.callsFrom = CallsFrom.everyone,
+    this.relayStrangers = false,
+    this.relayPolicy = RelayPolicy.user,
+    this.defaultShowCaller,
+    this.defaultSystemHistory,
+  });
 
   static const defaults = CallSettings();
+
+  /// Whether calls are relay-only: the user's own choice, unless the server's policy decides
+  /// (the core's `calls_relay_only`).
+  bool get callsRelayOnly => relayPolicy == RelayPolicy.user ? relayOnly : relayPolicy == RelayPolicy.relay;
 
   factory CallSettings.fromJson(Json j) => CallSettings(
         allowCalls: j['allow_calls'] is bool ? j['allow_calls'] as bool : true,
         relayOnly: j['relay_only'] is bool ? j['relay_only'] as bool : false,
+        lowData: LowData.parse(j['low_data']),
+        callsFrom: CallsFrom.parse(j['calls_from']),
+        relayStrangers: j['relay_strangers'] == true,
+        relayPolicy: RelayPolicy.parse(j['relay_policy']),
+        defaultShowCaller: _optBool(j['defaults'], 'call_show_caller'),
+        defaultSystemHistory: _optBool(j['defaults'], 'call_system_history'),
+      );
+
+  static bool? _optBool(Object? m, String key) => m is Map && m[key] is bool ? m[key] as bool : null;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CallSettings &&
+      other.allowCalls == allowCalls &&
+      other.relayOnly == relayOnly &&
+      other.lowData == lowData &&
+      other.callsFrom == callsFrom &&
+      other.relayStrangers == relayStrangers &&
+      other.relayPolicy == relayPolicy &&
+      other.defaultShowCaller == defaultShowCaller &&
+      other.defaultSystemHistory == defaultSystemHistory;
+
+  @override
+  int get hashCode => Object.hash(allowCalls, relayOnly, lowData, callsFrom, relayStrangers, relayPolicy, defaultShowCaller, defaultSystemHistory);
+}
+
+/// Whose calls auto-answer takes (engine/auto_answer.rs).
+enum AutoAnswerWho {
+  anyone,
+  contacts,
+  listed;
+
+  /// The core's value; anything unknown reads as the most restrictive choice, as in the core.
+  static AutoAnswerWho parse(Object? v) => AutoAnswerWho.values.firstWhere((x) => x.name == v, orElse: () => AutoAnswerWho.listed);
+}
+
+/// An account whose calls are answered by themselves. [suspended]: its identity key changed
+/// since it was listed, so its calls ring as usual until the user lists it again.
+@immutable
+class AutoAnswerAccount {
+  final String accountId;
+  final bool suspended;
+
+  const AutoAnswerAccount(this.accountId, {this.suspended = false});
+
+  factory AutoAnswerAccount.fromJson(Json j) => AutoAnswerAccount('${j['account_id']}', suspended: j['suspended'] == true);
+
+  @override
+  bool operator ==(Object other) => other is AutoAnswerAccount && other.accountId == accountId && other.suspended == suspended;
+
+  @override
+  int get hashCode => Object.hash(accountId, suspended);
+}
+
+/// Auto-answer of this device (engine/auto_answer.rs): never synced, changed only with the
+/// account password.
+@immutable
+class AutoAnswerSettings {
+  final bool enabled;
+  final AutoAnswerWho who;
+  /// Answer with the camera (off: the microphone only, even a video call).
+  final bool video;
+  final List<AutoAnswerAccount> accounts;
+
+  const AutoAnswerSettings({this.enabled = false, this.who = AutoAnswerWho.listed, this.video = true, this.accounts = const []});
+
+  static const defaults = AutoAnswerSettings();
+
+  /// The core's limit on listed accounts.
+  static const maxAccounts = 20;
+
+  factory AutoAnswerSettings.fromJson(Json j) => AutoAnswerSettings(
+        enabled: j['enabled'] == true,
+        who: AutoAnswerWho.parse(j['who']),
+        video: j['video'] is bool ? j['video'] as bool : true,
+        accounts: [
+          for (final a in (j['accounts'] is List ? j['accounts'] as List : const []))
+            if (a is Map) AutoAnswerAccount.fromJson(Json.from(a)),
+        ],
       );
 
   @override
-  bool operator ==(Object other) => other is CallSettings && other.allowCalls == allowCalls && other.relayOnly == relayOnly;
+  bool operator ==(Object other) =>
+      other is AutoAnswerSettings &&
+      other.enabled == enabled &&
+      other.who == who &&
+      other.video == video &&
+      listEquals(other.accounts, accounts);
 
   @override
-  int get hashCode => Object.hash(allowCalls, relayOnly);
+  int get hashCode => Object.hash(enabled, who, video, Object.hashAll(accounts));
 }
 
 /// One event emitted by the core: `{"event": name, "payload": ...}`.
@@ -150,18 +457,30 @@ abstract final class Events {
   static const groupCall = 'group_call';
   static const conferenceReminder = 'conference_reminder';
   static const groupCallSignal = 'group_call_signal';
+  static const groupCallKey = 'group_call_key';
   static const deviceAlerts = 'device_alerts';
   static const loginRequests = 'login_requests';
   static const ktAlerts = 'kt_alerts';
   static const liveLocations = 'live_locations';
   static const dndChanged = 'dnd_changed';
   static const callSettingsChanged = 'call_settings_changed';
+  static const autoAnswerChanged = 'auto_answer_changed';
   static const mediaRetentionChanged = 'media_retention_changed';
+  static const mediaSettingsChanged = 'media_settings_changed';
   static const mediaCheck = 'media_check';
   static const defaultDisappearingChanged = 'default_disappearing_changed';
+  static const chatFoldersChanged = 'chat_folders_changed';
+  static const notificationProfilesChanged = 'notification_profiles_changed';
   static const notice = 'notice';
   static const noticesChanged = 'notices_changed';
+  static const noticeMediaProgress = 'notice_media_progress';
+  static const callLog = 'call_log';
+  static const localBackupSettings = 'local_backup_settings';
+  static const localBackupProgress = 'local_backup_progress';
+  static const localBackupDone = 'local_backup_done';
+  static const missedCall = 'missed_call';
   static const sessionsChanged = 'sessions_changed';
+  static const scheduledChanged = 'scheduled_changed';
 }
 
 /// Signaling message of a call (see crates/chat-core/src/engine/calls.rs).
@@ -177,6 +496,12 @@ class CallSignalEvent {
   final bool fromMe;
   /// Media must go through the TURN relay only (caller not accepted: hide our IP address).
   final bool relay;
+  /// Auto-answer (state/auto_answer.dart): this device answers this offer by itself. Only ever
+  /// true on a one-to-one "offer" from someone else.
+  final bool autoAnswer;
+  /// With [autoAnswer]: answer with the camera; false means the microphone only, even when the
+  /// offer is a video call.
+  final bool autoAnswerVideo;
 
   const CallSignalEvent({
     required this.accountId,
@@ -187,6 +512,8 @@ class CallSignalEvent {
     this.data,
     required this.fromMe,
     this.relay = false,
+    this.autoAnswer = false,
+    this.autoAnswerVideo = false,
   });
 
   factory CallSignalEvent.fromJson(Json j) => CallSignalEvent(
@@ -198,6 +525,8 @@ class CallSignalEvent {
         data: j['data'] is Map ? Json.from(j['data'] as Map) : null,
         fromMe: j['from_me'] == true,
         relay: j['relay'] == true,
+        autoAnswer: j['auto_answer'] == true,
+        autoAnswerVideo: j['auto_answer'] == true && j['auto_answer_video'] == true,
       );
 }
 
@@ -211,8 +540,23 @@ class GroupCallParticipant {
   final bool relay;
   /// This device is recording the call (a conference whose rule allows it).
   final bool recording;
+  /// Its hand is raised: since when (ms, the core's clock; orders the queue).
+  final int? hand;
+  /// Its stream tag on the media server (large calls): the stream id of what it sends there.
+  final String? tag;
+  /// In a large call with an app that cannot take part in it ("needs an update").
+  final bool outdated;
 
-  const GroupCallParticipant({required this.accountId, required this.deviceId, this.me = false, this.relay = false, this.recording = false});
+  const GroupCallParticipant({
+    required this.accountId,
+    required this.deviceId,
+    this.me = false,
+    this.relay = false,
+    this.recording = false,
+    this.hand,
+    this.tag,
+    this.outdated = false,
+  });
 
   String get key => '$accountId:$deviceId';
 
@@ -222,6 +566,9 @@ class GroupCallParticipant {
         me: j['me'] == true,
         relay: j['relay'] == true,
         recording: j['recording'] == true,
+        hand: (j['hand'] as num?)?.toInt(),
+        tag: j['tag'] is String && (j['tag'] as String).isNotEmpty ? j['tag'] as String : null,
+        outdated: j['outdated'] == true,
       );
 }
 
@@ -245,6 +592,14 @@ class GroupCallInfo {
   final String? recordingRule;
   /// This device may record (never on phones in this version).
   final bool canRecord;
+  /// We are a group admin: we may take someone out of the call.
+  final bool canRemove;
+  /// A group admin took us out of this call: no joining it again.
+  final bool removed;
+  /// Joining with this many others already in the call starts muted.
+  final int autoMuteFrom;
+  /// The call goes through the media server (large call, frames end-to-end encrypted).
+  final bool sfu;
 
   const GroupCallInfo({
     required this.groupId,
@@ -260,6 +615,10 @@ class GroupCallInfo {
     required this.maxParticipants,
     this.recordingRule,
     this.canRecord = false,
+    this.canRemove = false,
+    this.removed = false,
+    this.autoMuteFrom = 4,
+    this.sfu = false,
   });
 
   factory GroupCallInfo.fromJson(Json j) => GroupCallInfo(
@@ -278,7 +637,61 @@ class GroupCallInfo {
         maxParticipants: (j['max_participants'] as num?)?.toInt() ?? 8,
         recordingRule: j['recording_rule'] is String ? j['recording_rule'] as String : null,
         canRecord: j['can_record'] == true,
+        canRemove: j['can_remove'] == true,
+        removed: j['removed'] == true,
+        autoMuteFrom: (j['auto_mute_from'] as num?)?.toInt() ?? 4,
+        sfu: j['sfu'] == true,
       );
+}
+
+/// A sender's media key in a large call (event `group_call_key`, and `group_call_keys`).
+/// [me]: our own sending key, used from [switchInMs] on; the others decrypt the frames of the
+/// stream tagged [tag].
+class GroupCallKey {
+  final String conversationId;
+  final String callId;
+  final String accountId;
+  final int deviceId;
+  final String tag;
+  /// Base64 of the 32-byte key material.
+  final String key;
+  final int index;
+  final bool me;
+  final int switchInMs;
+
+  const GroupCallKey({
+    required this.conversationId,
+    required this.callId,
+    required this.accountId,
+    required this.deviceId,
+    required this.tag,
+    required this.key,
+    required this.index,
+    this.me = false,
+    this.switchInMs = 0,
+  });
+
+  factory GroupCallKey.fromJson(Json j) => GroupCallKey(
+        conversationId: '${j['conversation_id']}',
+        callId: '${j['call_id']}',
+        accountId: '${j['account_id']}',
+        deviceId: (j['device_id'] as num?)?.toInt() ?? 0,
+        tag: '${j['tag'] ?? ''}',
+        key: '${j['key'] ?? ''}',
+        index: (j['index'] as num?)?.toInt() ?? -1,
+        me: j['me'] == true,
+        switchInMs: (j['switch_in_ms'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// Where and how to connect to the media server for the large call we are in.
+class GroupCallSfuAccess {
+  final String url;
+  final String token;
+  /// Our stream tag in the media server's room.
+  final String tag;
+  const GroupCallSfuAccess({required this.url, required this.token, required this.tag});
+  factory GroupCallSfuAccess.fromJson(Json j) => GroupCallSfuAccess(url: '${j['url'] ?? ''}', token: '${j['token'] ?? ''}', tag: '${j['tag'] ?? ''}');
 }
 
 /// WebRTC signaling of one pair in a group call.
@@ -288,7 +701,9 @@ class GroupCallSignalEvent {
   final String callId;
   final String accountId;
   final int deviceId;
-  /// "offer" | "answer" | "ice" | "hangup" | "media"
+  /// "offer" | "answer" | "ice" | "hangup" | "media" | "mute" (the sender asks us to mute),
+  /// or for the whole call "react" (`{"emoji"}`) | "remove" (`{"account_id"}` was taken out of
+  /// the call by the sender, a group admin)
   final String kind;
   final Json? data;
   final bool relay;
@@ -390,23 +805,56 @@ class Backend {
   /// A conference starts in 10 minutes ("soon") or now ("start").
   Stream<ConferenceReminder> get onConferenceReminder => _on(Events.conferenceReminder, (e) => ConferenceReminder.fromJson(e.json));
   Stream<GroupCallSignalEvent> get onGroupCallSignal => _on(Events.groupCallSignal, (e) => GroupCallSignalEvent.fromJson(e.json));
+  /// A media key of a large group call (ours or another participant's).
+  Stream<GroupCallKey> get onGroupCallKey => _on(Events.groupCallKey, (e) => GroupCallKey.fromJson(e.json));
   /// Do not disturb changed (here or synced from another device): its end, 0 = off.
   Stream<int> get onDndChanged => _on(Events.dndChanged, (e) => _dndUntil(e.json));
   /// Call privacy settings changed (here or synced from another device).
   Stream<CallSettings> get onCallSettingsChanged => _on(Events.callSettingsChanged, (e) => CallSettings.fromJson(e.json));
+  /// Auto-answer of this device changed (only ever here: the setting is not synced).
+  Stream<AutoAnswerSettings> get onAutoAnswerChanged => _on(Events.autoAnswerChanged, (e) => AutoAnswerSettings.fromJson(e.json));
+  /// Photo quality or auto-download rules changed (here or synced from another device).
+  Stream<MediaSettings> get onMediaSettingsChanged => _on(Events.mediaSettingsChanged, (e) => MediaSettings.fromJson(e.json));
   /// Media retention period changed (here or synced from another device).
   Stream<MediaRetention> get onMediaRetentionChanged => _on(Events.mediaRetentionChanged, (e) => MediaRetention.fromJson(e.json));
   /// The default disappearing timer changed (here or synced from another device): seconds, 0 = off.
   Stream<int> get onDefaultDisappearingChanged => _on(Events.defaultDisappearingChanged, (e) => _defaultTimer(e.json));
+  /// The chat folders changed (here or synced from another device).
+  Stream<NotificationProfiles> get onNotificationProfilesChanged =>
+      _on(Events.notificationProfilesChanged, (e) => NotificationProfiles.fromJson(e.json));
+  Stream<ChatFolders> get onChatFoldersChanged => _on(Events.chatFoldersChanged, (e) => ChatFolders.fromJson(e.json));
   /// A media check ran in the core (start, after each retention pass, on demand).
   Stream<MediaCheck> get onMediaCheck => _on(Events.mediaCheck, (e) => MediaCheck.fromJson(e.json));
   /// A notice from the server operator arrived (signature already checked by the core).
   Stream<Notice> get onNotice => _on(Events.notice, (e) => Notice.fromJson(e.json));
   /// The number of unread notices changed (read here or on another device, deleted).
+  /// The call log changed (recorded, deleted, cleared, seen; here or on another device): the
+  /// missed calls not seen yet.
+  Stream<int> get onCallLog => _on(Events.callLog, (e) => (e.json['unseen'] as num?)?.toInt() ?? 0);
+  /// Local backups (engine/backup.rs): settings changed, progress (0..1) of a backup or
+  /// restore, a backup written (Android copies it to the folder the user picked).
+  Stream<LocalBackupSettings> get onLocalBackupSettings => _on(Events.localBackupSettings, (e) => LocalBackupSettings.fromJson(e.json));
+  /// A restore checks the whole file first (the first half of its progress), then applies it.
+  Stream<double> get onLocalBackupProgress => _on(Events.localBackupProgress, (e) {
+        final total = (e.json['total'] as num?)?.toDouble() ?? 0;
+        final part = total <= 0 ? 0.0 : (((e.json['done'] as num?)?.toDouble() ?? 0) / total).clamp(0.0, 1.0);
+        return switch (e.json['phase']) { 'verify' => part / 2, 'restore' => 0.5 + part / 2, _ => part };
+      });
+  Stream<LocalBackupResult> get onLocalBackupDone => _on(Events.localBackupDone, (e) => LocalBackupResult.fromJson(e.json));
+  /// A call nobody answered on any of our devices was recorded (notification).
+  Stream<MissedCallEvent> get onMissedCall => _on(Events.missedCall, (e) => MissedCallEvent.fromJson(e.json));
+  /// How much of a notice's video is here (0 to 1), while it is being downloaded.
+  Stream<({int id, double part})> get onNoticeMediaProgress => _on(Events.noticeMediaProgress, (e) {
+        double n(String k) => (e.json[k] as num?)?.toDouble() ?? 0;
+        return (id: n('id').toInt(), part: n('total') <= 0 ? 0.0 : (n('done') / n('total')).clamp(0.0, 1.0));
+      });
   Stream<int> get onNoticesChanged => _on(Events.noticesChanged, (e) => e.json['unread'] is num ? (e.json['unread'] as num).toInt() : 0);
   /// The sessions of a conversation changed (list, a title, a pin, the current one; payload:
   /// its id): the sessions list reloads.
   Stream<String> get onSessionsChanged => _on(Events.sessionsChanged, (e) => '${e.json['conversation_id']}');
+  /// The scheduled messages of a conversation changed (payload: its id): scheduled, edited,
+  /// sent, or one the core could not send at its time (it stays, with its error).
+  Stream<String> get onScheduledChanged => _on(Events.scheduledChanged, (e) => '${e.json['conversation_id']}');
   Stream<LoggedOutEvent> get onLoggedOut => _on(Events.loggedOut, (e) => LoggedOutEvent.fromJson(e.json));
 
   Future<void> dispose() async {
@@ -474,6 +922,52 @@ class Backend {
         'seed_passphrase': ?seedPassphrase,
       }));
 
+  // --- passkeys (chat-core engine/passkey.rs) -----------------------------------
+  // The system's dialogs are in services/passkeys.dart; [Json] values go between them and the
+  // core as they are.
+  Future<Passkeys> passkeyList() async => Passkeys.fromJson(await _obj('passkey_list'));
+  /// What the "create a passkey" dialog needs.
+  Future<Json> passkeyCreateOptions() => _obj('passkey_create_options');
+  Future<Passkey> passkeyAdd({required String password, required Json created, required String platform}) async =>
+      Passkey.fromJson(await _obj('passkey_add', {
+        'password': password,
+        'attestation_object': created['attestation_object'],
+        'credential_id': created['credential_id'],
+        'prf_output': created['prf_output'],
+        'platform': platform,
+      }));
+  Future<void> passkeyRemove(String id) => call('passkey_remove', {'id': id});
+  /// Logged out: what the "use a passkey" dialog needs, before [passkeyRecover] or [passkeyAddDevice].
+  Future<Json> passkeyRecoverBegin(String serverUrl) => _obj('passkey_recover_begin', {'url': serverUrl});
+  /// New password, every other device signed out, new 24 words.
+  Future<AccountInfo> passkeyRecover({
+    required String serverUrl,
+    required String challenge,
+    required Json assertion,
+    required String newPassword,
+    required String deviceName,
+  }) async =>
+      AccountInfo.fromJson(await _obj('passkey_recover', {
+        'server_url': serverUrl,
+        'challenge': challenge,
+        'assertion': assertion,
+        'new_password': newPassword,
+        'device_name': deviceName,
+      }));
+  /// Adds this phone; the other devices, the password and the 24 words stay as they are.
+  Future<AccountInfo> passkeyAddDevice({
+    required String serverUrl,
+    required String challenge,
+    required Json assertion,
+    required String deviceName,
+  }) async =>
+      AccountInfo.fromJson(await _obj('passkey_add_device', {
+        'server_url': serverUrl,
+        'challenge': challenge,
+        'assertion': assertion,
+        'device_name': deviceName,
+      }));
+
   // --- calls ------------------------------------------------------------------
   /// Sends a call signal end-to-end encrypted to [accountId] (or to our own other devices).
   Future<void> callSignal({
@@ -514,13 +1008,27 @@ class Backend {
   /// The open transfers that can be picked up again: `{conversation_id, account_id, entry, local}`.
   Future<List<Json>> fileTransfersResumable() => _list('file_transfers_resumable');
 
-  // --- group calls (full mesh; see crates/chat-core/src/engine/group_calls.rs) ---------
+  // --- group calls (full mesh, or the media server for large ones; see
+  // crates/chat-core/src/engine/group_calls.rs) ---------
   /// Starts a call in a group conversation and rings the members (joins the running one).
-  Future<GroupCallInfo> groupCallStart(String conversationId, {bool video = false}) async =>
-      GroupCallInfo.fromJson(Json.from(await call('group_call_start', {'conversation_id': conversationId, 'video': video}) as Map));
+  /// [sfu]: ask for a large call through the media server (used when the server has one).
+  Future<GroupCallInfo> groupCallStart(String conversationId, {bool video = false, bool sfu = false}) async => GroupCallInfo.fromJson(
+      Json.from(await call('group_call_start', {'conversation_id': conversationId, 'video': video, 'sfu': sfu}) as Map));
 
-  Future<GroupCallInfo> groupCallJoin(String conversationId, String callId, {bool video = false}) async => GroupCallInfo.fromJson(
-      Json.from(await call('group_call_join', {'conversation_id': conversationId, 'call_id': callId, 'video': video}) as Map));
+  /// [sfuCapable]: this app can encrypt frames (the core refuses a large call without it).
+  Future<GroupCallInfo> groupCallJoin(String conversationId, String callId, {bool video = false, bool sfuCapable = false}) async =>
+      GroupCallInfo.fromJson(Json.from(await call('group_call_join',
+          {'conversation_id': conversationId, 'call_id': callId, 'video': video, 'sfu_capable': sfuCapable}) as Map));
+
+  /// The media server, admission token and our stream tag for the large call we are in.
+  Future<GroupCallSfuAccess> groupCallSfu(String conversationId) async =>
+      GroupCallSfuAccess.fromJson(Json.from(await call('group_call_sfu', {'conversation_id': conversationId}) as Map));
+
+  /// Every media key of the large call we are in (ours and the others').
+  Future<List<GroupCallKey>> groupCallKeys(String conversationId) async {
+    final r = await call('group_call_keys', {'conversation_id': conversationId});
+    return r is List ? [for (final k in r.whereType<Map>()) GroupCallKey.fromJson(Json.from(k))] : const [];
+  }
 
   Future<void> groupCallLeave(String conversationId) => call('group_call_leave', {'conversation_id': conversationId});
 
@@ -536,7 +1044,8 @@ class Backend {
     return r is Map ? GroupCallInfo.fromJson(Json.from(r)) : null;
   }
 
-  /// WebRTC signaling to one participant ("offer" only to larger (account, device) pairs).
+  /// WebRTC signaling to one participant ("offer" only to larger (account, device) pairs), or
+  /// (kinds "hand", "react", "remove") a signal of ours to the whole call.
   Future<void> groupCallSignal({
     required String conversationId,
     required String callId,
@@ -562,6 +1071,7 @@ class Backend {
     required String status,
     required int durationMs,
     required int startedAt,
+    bool dropped = false,
   }) =>
       call('record_call', {
         'conversation_id': conversationId,
@@ -570,14 +1080,40 @@ class Backend {
         'status': status,
         'duration_ms': durationMs,
         'started_at': startedAt,
+        // An answered call whose connection was lost ("Call dropped").
+        if (dropped) 'dropped': true,
       });
+
+  // --- call log (Calls tab; crates/chat-core/src/engine/call_log.rs) -----------------------
+
+  /// Newest first; [filter] "missed" keeps the missed calls only.
+  Future<List<CallLogEntry>> callLog({String filter = 'all'}) async =>
+      (await _list('call_log', {'filter': filter})).map(CallLogEntry.fromJson).toList();
+
+  Future<int> callLogUnseen() async => _unseen(await call('call_log_unseen'));
+
+  /// The Calls tab was opened: the missed calls so far are seen (on our other devices too).
+  Future<int> callLogMarkSeen() async => _unseen(await call('call_log_mark_seen'));
+
+  /// Deletes calls from the log and from their chats, on all our devices.
+  Future<void> callLogDelete(List<String> messageIds) => call('call_log_delete', {'message_ids': messageIds});
+
+  /// Deletes every call from the log and from the chats, on all our devices.
+  Future<void> callLogClear() => call('call_log_clear');
+
+  /// Every group call in progress.
+  Future<List<GroupCallInfo>> groupCallsActive() async => (await _list('group_calls_active')).map(GroupCallInfo.fromJson).toList();
+
+  static int _unseen(Object? v) => v is Map && v['unseen'] is num ? (v['unseen'] as num).toInt() : 0;
 
   /// Anonymous rating of a one-to-one call that just ended: 1..5 [stars], whether it was a
   /// [video] call, what went wrong ([issues], the codes of kCallRatingIssues in
   /// state/call_rating.dart; empty for a good call) and the app's [version]. Nothing about the
   /// peer or the call itself is sent.
-  Future<void> callFeedback({required int stars, required bool video, required List<String> issues, required String version}) =>
-      call('call_feedback', {'stars': stars, 'video': video, 'issues': issues, 'version': version});
+  /// [stats]: the call's technical statistics (state/call_stats.dart), only when the person
+  /// ticked "Include technical call statistics".
+  Future<void> callFeedback({required int stars, required bool video, required List<String> issues, required String version, Map<String, Object?>? stats}) =>
+      call('call_feedback', {'stars': stars, 'video': video, 'issues': issues, 'version': version, 'stats': ?stats});
 
   /// STUN / TURN servers for WebRTC (`{urls, username?, credential?}` maps).
   Future<List<Json>> getIceServers() async {
@@ -618,6 +1154,15 @@ class Backend {
   Future<CurrentProfile> currentProfile() async => CurrentProfile.fromJson(await _obj('profile_current'));
   Future<void> setProfileVisible(bool visible) => call('profile_set_visible', {'visible': visible});
 
+  // --- connection (chat-core proxy.rs) ----------------------------------------
+  // The user's own SOCKS5 proxy: one setting for this phone, usable before logging in.
+  Future<ProxySettings> proxyGet() async => ProxySettings.fromJson(await _obj('proxy_get'));
+  /// Saves and applies at once (everything reconnects). [req]: proxyRequest (state/proxy.dart).
+  Future<ProxySettings> proxySet(Json req) async => ProxySettings.fromJson(await _obj('proxy_set', req));
+  /// Whether the server answers through the proxy as entered, saved or not. Without
+  /// [serverUrl]: the server of the open account. Errors: the proxy_* codes.
+  Future<void> proxyTest(Json req, {String? serverUrl}) => call('proxy_test', {...req, 'server_url': ?serverUrl});
+
   // --- protection under pressure (chat-core guard.rs) -------------------------
   /// The app lock: checks the account password and, at the same time, the emergency password
   /// (which unlocks too, after deleting the hidden accounts on this phone). Wrong passwords
@@ -630,6 +1175,10 @@ class Backend {
   Future<void> guardSetDuress({required String password, required String duress}) =>
       call('guard_set_duress', {'password': password, 'duress': duress});
   Future<void> guardClearDuress(String password) => call('guard_clear_duress', {'password': password});
+  /// What the emergency password deletes from the account that stays open: every conversation
+  /// ([all]) or only its disappearing and view-once messages.
+  Future<GuardSettings> guardSetDuressAll({required String password, required bool all}) async =>
+      GuardSettings.fromJson(await _obj('guard_set_duress_all', {'password': password, 'all': all}));
   Future<GuardSettings> guardSetAttempts({required String password, required int maxAttempts, required String wipe}) async =>
       GuardSettings.fromJson(await _obj('guard_set_attempts', {'password': password, 'max_attempts': maxAttempts, 'wipe': wipe}));
   /// When this account, if hidden, closes by itself (kept in its own encrypted data).
@@ -674,11 +1223,12 @@ class Backend {
   Future<void> deleteAccount(String password) => call('delete_account', {'password': password});
   Future<List<String>> revealMnemonic(String password) async =>
       ((await call('reveal_mnemonic', {'password': password})) as List).map((e) => '$e').toList();
-  Future<PrivacySettings> setPrivacy({String? lastSeen, bool? readReceipts, bool? typingIndicators}) async =>
+  Future<PrivacySettings> setPrivacy({String? lastSeen, bool? readReceipts, bool? typingIndicators, MessagesFrom? messagesFrom}) async =>
       PrivacySettings.fromJson(await _obj('set_privacy', {
         'last_seen': ?lastSeen,
         'read_receipts': ?readReceipts,
         'typing_indicators': ?typingIndicators,
+        'messages_from': ?messagesFrom?.name,
       }));
   /// Do not disturb (synced to our other devices): its end in ms, 0 = off.
   Future<int> getDnd() async => _dndUntil(await _obj('get_dnd'));
@@ -687,9 +1237,43 @@ class Backend {
   /// Call privacy settings (synced to our other devices).
   Future<CallSettings> getCallSettings() async => CallSettings.fromJson(await _obj('get_call_settings'));
   /// Absent fields stay as they are. Returns the stored settings.
-  Future<CallSettings> setCallSettings({bool? allowCalls, bool? relayOnly}) async =>
-      CallSettings.fromJson(await _obj('set_call_settings', {'allow_calls': ?allowCalls, 'relay_only': ?relayOnly}));
+  Future<CallSettings> setCallSettings({bool? allowCalls, bool? relayOnly, LowData? lowData, CallsFrom? callsFrom}) async =>
+      CallSettings.fromJson(await _obj('set_call_settings', {
+        'allow_calls': ?allowCalls,
+        'relay_only': ?relayOnly,
+        'low_data': ?lowData?.name,
+        'calls_from': ?callsFrom?.name,
+      }));
+  /// Auto-answer of this device (not synced).
+  Future<AutoAnswerSettings> getAutoAnswer() async => AutoAnswerSettings.fromJson(await _obj('get_auto_answer'));
+  /// Needs the account password every time, also to turn it off. Absent fields stay as they
+  /// are; [accounts] replaces the whole list. Errors: invalid_password, invalid_input (more than
+  /// [AutoAnswerSettings.maxAccounts], our own account, a blocked one), not_found (no identity
+  /// key known yet for an account).
+  Future<AutoAnswerSettings> setAutoAnswer({
+    required String password,
+    bool? enabled,
+    AutoAnswerWho? who,
+    bool? video,
+    List<String>? accounts,
+  }) async =>
+      AutoAnswerSettings.fromJson(await _obj('set_auto_answer', {
+        'password': password,
+        'enabled': ?enabled,
+        'who': ?who?.name,
+        'video': ?video,
+        'accounts': ?accounts,
+      }));
   /// Media retention period (synced to our other devices).
+  Future<MediaSettings> getMediaSettings() async => MediaSettings.fromJson(await _obj('get_media_settings'));
+  /// Absent fields stay as they are; [rule]: one kind's Wi-Fi and/or mobile data rule.
+  Future<MediaSettings> setMediaSettings({bool? highQuality, String? kind, bool? wifi, bool? cellular}) async =>
+      MediaSettings.fromJson(await _obj('set_media_settings', {
+        'high_quality': ?highQuality,
+        if (kind != null) 'auto_download': {kind: {'wifi': ?wifi, 'cellular': ?cellular}},
+      }));
+  /// Tells the core whether this phone is on mobile data now (for the auto-download rules).
+  Future<MediaSettings> setNetworkMetered(bool metered) async => MediaSettings.fromJson(await _obj('set_network_metered', {'metered': metered}));
   Future<MediaRetention> getMediaRetention() async => MediaRetention.fromJson(await _obj('get_media_retention'));
   /// 1, 7, 14 or 30 days (anything else is refused); older media is erased at once.
   Future<MediaRetention> setMediaRetention(int days) async => MediaRetention.fromJson(await _obj('set_media_retention', {'days': days}));
@@ -697,8 +1281,48 @@ class Backend {
   Future<int> getDefaultDisappearing() async => _defaultTimer(await _obj('get_default_disappearing'));
   /// One of the offered timers (anything else is refused); existing chats keep their own.
   Future<int> setDefaultDisappearing(int seconds) async => _defaultTimer(await _obj('set_default_disappearing', {'seconds': seconds}));
+  /// Chat folders (tabs of the chat list; synced to our other devices).
+  Future<ChatFolders> getChatFolders() async => ChatFolders.fromJson(await _obj('get_chat_folders'));
+  /// Replaces the whole list, in its order. Too many folders or a bad one are refused.
+  Future<ChatFolders> setChatFolders(List<ChatFolder> folders) async =>
+      ChatFolders.fromJson(await _obj('set_chat_folders', {'folders': [for (final f in folders) f.toJson()]}));
+  /// Notification profiles (synced to our other devices).
+  Future<NotificationProfiles> getNotificationProfiles() async => NotificationProfiles.fromJson(await _obj('get_notification_profiles'));
+  /// Replaces the whole list, in its order. Too many profiles or a bad one are refused.
+  Future<NotificationProfiles> setNotificationProfiles(List<NotificationProfile> profiles) async =>
+      NotificationProfiles.fromJson(await _obj('set_notification_profiles', {'profiles': [for (final p in profiles) p.toJson()]}));
+  /// Turns a profile on until [until] (ms; kProfileForever = until turned off; -1 = until the end
+  /// of its schedule), or every profile off ([profileId] null).
+  Future<NotificationProfiles> setNotificationProfileActive(String? profileId, int until) async =>
+      NotificationProfiles.fromJson(await _obj('set_notification_profile_active', {'profile_id': profileId, 'until': until}));
+  /// Reading a chat without read receipts (this device only).
+  Future<void> setReadIncognito(String conversationId, bool on) => call('set_read_incognito', {'conversation_id': conversationId, 'on': on});
   /// Removes stray and too old media files of the core now.
   Future<MediaCheck> runMediaCheck() async => MediaCheck.fromJson(await _obj('run_media_check'));
+
+  /// Room taken on this device, by kind and by chat.
+  Future<StorageUsage> storageUsage() async => StorageUsage.fromJson(await _obj('storage_usage'));
+
+  /// Deletes downloaded media from this device; the messages stay and show it as not downloaded.
+  /// All the given filters must match; none: everything that can be downloaded again ("clear
+  /// cache"). [conversationIds]: an empty list means none. [categories]: photos, videos, voice,
+  /// files, other (leftovers). [before]: messages from before this moment (ms), for "older than".
+  /// [includePermanent]: also files that cannot be downloaded again (warn the user first).
+  /// [dryRun]: only tells what would be freed.
+  Future<StorageCleared> storageClear({
+    List<String>? conversationIds,
+    List<String>? categories,
+    int? before,
+    bool includePermanent = false,
+    bool dryRun = false,
+  }) async =>
+      StorageCleared.fromJson(await _obj('storage_clear', {
+        'conversation_ids': ?conversationIds,
+        'categories': ?categories,
+        'before': ?before,
+        if (includePermanent) 'include_permanent': true,
+        if (dryRun) 'dry_run': true,
+      }));
   Future<void> setBackupEnabled(bool enabled) => call('set_backup_enabled', {'enabled': enabled});
   Future<void> requestPhoneCode(String phone) => call('request_phone_code', {'phone': phone});
   Future<void> verifyPhone({required String phone, required String code}) => call('verify_phone', {'phone': phone, 'code': code});
@@ -722,9 +1346,21 @@ class Backend {
   Future<List<LoginRequestInfo>> listLoginRequests() async => (await _list('list_login_requests')).map(LoginRequestInfo.fromJson).toList();
   Future<void> answerLoginRequest(String id, bool approve) => call('answer_login_request', {'id': id, 'approve': approve});
   Future<void> setLoginApproval(bool enabled) => call('set_login_approval', {'enabled': enabled});
-  /// Reports an account for spam to the server and (by default) blocks it.
-  Future<Contact> reportSpam(String accountId, {bool block = true}) async =>
-      Contact.fromJson(await _obj('report_spam', {'account_id': accountId, 'block': block}));
+  // Two-step verification (authenticator app): totpSetup gives a new key, which becomes active
+  // only once totpEnable confirms it with a code; totpDisable asks for a current code.
+  Future<TotpSetup> totpSetup() async => TotpSetup.fromJson(await _obj('totp_setup'));
+  Future<void> totpEnable(String code) => call('totp_enable', {'code': code});
+  Future<void> totpDisable(String code) => call('totp_disable', {'code': code});
+  /// Reports an account to the server and (by default) blocks it. [includeMessages] also sends
+  /// the last 20 messages of the conversation with it, for the operator to read.
+  Future<Contact> reportSpam(String accountId, {bool block = true, String? reason, String? comment, bool includeMessages = false}) async =>
+      Contact.fromJson(await _obj('report_spam', {
+        'account_id': accountId,
+        'block': block,
+        'reason': reason,
+        'comment': comment,
+        'include_messages': includeMessages,
+      }));
 
   // --- key transparency (crates/chat-core/src/engine/keytrans.rs) -------------------
   Future<KtOverview> ktStatus() async => KtOverview.fromJson(await _obj('kt_status'));
@@ -741,6 +1377,9 @@ class Backend {
     final v = await call('mark_notices_read');
     return v is Map && v['unread'] is num ? (v['unread'] as num).toInt() : 0;
   }
+
+  /// Downloads the notice's video and returns the notice with its local path.
+  Future<Notice> downloadNoticeMedia(int id) async => Notice.fromJson(await _obj('download_notice_media', {'id': id}));
 
   Future<void> deleteNotice(int id) => call('delete_notice', {'id': id});
 
@@ -873,6 +1512,9 @@ class Backend {
   Future<Conversation> openDirectConversation(String accountId) async =>
       Conversation.fromJson(await _obj('open_direct_conversation', {'account_id': accountId}));
 
+  /// Opens (or creates) "Note to Self": messages to our own linked devices only.
+  Future<Conversation> openNoteToSelf() async => Conversation.fromJson(await _obj('open_note_to_self'));
+
   /// Accepts a message request, or joins a group we were added to by a stranger.
   Future<Conversation> acceptConversation(String conversationId) async =>
       Conversation.fromJson(await _obj('accept_conversation', {'conversation_id': conversationId}));
@@ -917,8 +1559,8 @@ class Backend {
   Future<void> botPress(String messageId, String data) => call('bot_press', {'message_id': messageId, 'data': data});
 
   /// Sends a poll (features/polls): a question with 2-12 options, in a direct chat or a group.
-  Future<Message> pollSend(String conversationId, String question, List<String> options, {bool multi = false, String? replyTo}) async =>
-      Message.fromJson(await _obj('poll_send', {'conversation_id': conversationId, 'question': question, 'options': options, 'multi': multi, 'reply_to': replyTo}));
+  Future<Message> pollSend(String conversationId, String question, List<String> options, {bool multi = false, String? replyTo, bool silent = false}) async =>
+      Message.fromJson(await _obj('poll_send', {'conversation_id': conversationId, 'question': question, 'options': options, 'multi': multi, 'reply_to': replyTo, if (silent) 'silent': true}));
 
   /// Our vote on a poll (replaces the earlier one, on every device); [] withdraws it.
   Future<Message> pollVote(String messageId, List<String> options) async =>
@@ -929,9 +1571,9 @@ class Backend {
 
   /// Starts sharing this device's position live with a chat for [durationSecs] (900, 3600 or
   /// 28800); see features/conversation/live_location.dart.
-  Future<Message> liveLocationStart(String conversationId, double lat, double lng, {double? accuracy, required int durationSecs}) async =>
+  Future<Message> liveLocationStart(String conversationId, double lat, double lng, {double? accuracy, required int durationSecs, bool silent = false}) async =>
       Message.fromJson(await _obj('live_location_start',
-          {'conversation_id': conversationId, 'lat': lat, 'lng': lng, 'accuracy': accuracy, 'duration_secs': durationSecs}));
+          {'conversation_id': conversationId, 'lat': lat, 'lng': lng, 'accuracy': accuracy, 'duration_secs': durationSecs, if (silent) 'silent': true}));
 
   /// This device's position for a live location it started; false: throttled by the core.
   Future<bool> liveLocationUpdate(String messageId, double lat, double lng, {double? accuracy}) async =>
@@ -992,6 +1634,8 @@ class Backend {
     int? visibleFor,
     // "I want to talk to a human" (a peer's virtual assistant answers this chat).
     bool wantsHuman = false,
+    // Without sound: the recipients are notified, but their devices make no sound.
+    bool silent = false,
   }) async =>
       Message.fromJson(await _obj('send_message', {
         'conversation_id': conversationId,
@@ -1004,7 +1648,39 @@ class Backend {
         if (viewOnce) 'view_once': true,
         if (visibleFor != null && visibleFor > 0) 'visible_for': visibleFor,
         if (wantsHuman) 'wants_human': true,
+        if (silent) 'silent': true,
       }));
+
+  /// Schedules a message to be sent from this device at [sendAt] (ms); kept encrypted here
+  /// until then (crates/chat-core/src/engine/scheduled.rs).
+  Future<ScheduledMessage> scheduleMessage(
+    String conversationId, {
+    required int sendAt,
+    String? text,
+    String? replyTo,
+    List<OutgoingAttachment>? attachments,
+    List<Mention>? mentions,
+    // Without sound for the recipients when it goes.
+    bool silent = false,
+  }) async =>
+      ScheduledMessage.fromJson(await _obj('schedule_message', {
+        'conversation_id': conversationId,
+        'send_at': sendAt,
+        'text': ?text,
+        'reply_to': ?replyTo,
+        if (attachments != null && attachments.isNotEmpty) 'attachments': attachments.map((a) => a.toJson()).toList(),
+        if (mentions != null && mentions.isNotEmpty) 'mentions': mentions.map((m) => m.toJson()).toList(),
+        if (silent) 'silent': true,
+      }));
+  Future<List<ScheduledMessage>> listScheduledMessages(String conversationId) async =>
+      (await _list('list_scheduled_messages', {'conversation_id': conversationId})).map(ScheduledMessage.fromJson).toList();
+
+  /// Changes the time and/or the text; what is null stays.
+  Future<ScheduledMessage> updateScheduledMessage(String id, {int? sendAt, String? text}) async =>
+      ScheduledMessage.fromJson(await _obj('update_scheduled_message', {'id': id, 'send_at': ?sendAt, 'text': ?text}));
+  Future<Message> sendScheduledNow(String id) async => Message.fromJson(await _obj('send_scheduled_now', {'id': id}));
+  Future<void> deleteScheduledMessage(String id) => call('delete_scheduled_message', {'id': id});
+
   /// Opens incoming view-once media (once): marks it opened everywhere and returns the
   /// attachment with its local path. Call [viewOnceDone] when the viewer closes.
   Future<Attachment> openViewOnce(String messageId) async =>
@@ -1038,9 +1714,15 @@ class Backend {
       call('delete_message', {'message_id': messageId, 'for_everyone': forEveryone});
   Future<Message> react(String messageId, String? emoji) async =>
       Message.fromJson(await _obj('react', {'message_id': messageId, 'emoji': emoji}));
-  Future<void> forwardMessages(List<String> messageIds, List<String> conversationIds) =>
-      call('forward_messages', {'message_ids': messageIds, 'conversation_ids': conversationIds});
+  Future<void> forwardMessages(List<String> messageIds, List<String> conversationIds, {bool silent = false}) =>
+      call('forward_messages', {'message_ids': messageIds, 'conversation_ids': conversationIds, if (silent) 'silent': true});
+  /// Marks the messages read (with the usual receipts) and takes back "marked as unread". Works
+  /// from the list too: the chat need not be open.
   Future<void> markRead(String conversationId) => call('mark_read', {'conversation_id': conversationId});
+
+  /// Shows the chat as unread ([Conversation.markedUnread]) on all our devices until it is opened
+  /// or marked read. Private: messages, counts and receipts stay as they are.
+  Future<void> markUnread(String conversationId) => call('mark_unread', {'conversation_id': conversationId});
   Future<void> sendTyping(String conversationId, bool typing) =>
       call('send_typing', {'conversation_id': conversationId, 'typing': typing});
   Future<Message> retryMessage(String messageId) async => Message.fromJson(await _obj('retry_message', {'message_id': messageId}));
@@ -1048,6 +1730,46 @@ class Backend {
       MessageInfo.fromJson(await _obj('get_message_info', {'message_id': messageId}));
   Future<void> downloadAttachment(String messageId, String attachmentId) =>
       call('download_attachment', {'message_id': messageId, 'attachment_id': attachmentId});
+
+  /// Asks our other devices for an attachment this device cannot download (gone from the
+  /// server, or older than this device); progress shows on the attachment (`backfill`).
+  Future<void> requestAttachmentFromDevices(String messageId, String attachmentId) =>
+      call('request_attachment_from_devices', {'message_id': messageId, 'attachment_id': attachmentId});
+
+  /// Keeps a frame taken on this device ([thumbnail], a data: URL) for a video that has none
+  /// (services/video_frame.dart); the updated message follows as an event.
+  Future<void> setAttachmentThumbnail(String messageId, String attachmentId, String thumbnail) =>
+      call('set_attachment_thumbnail', {'message_id': messageId, 'attachment_id': attachmentId, 'thumbnail': thumbnail});
+
+  // --- local backups (engine/backup.rs) -----------------------------------------
+  Future<LocalBackupSettings> localBackupSettings() async => LocalBackupSettings.fromJson(await _obj('local_backup_settings'));
+  /// [folder] / [platformFolder]: "" forgets it.
+  Future<LocalBackupSettings> localBackupSetSettings({
+    String? folder,
+    String? schedule,
+    int? keep,
+    bool? includeMedia,
+    bool? purgeOnEmergency,
+    String? platformFolder,
+  }) async =>
+      LocalBackupSettings.fromJson(await _obj('local_backup_set_settings', {
+        'folder': ?folder,
+        'schedule': ?schedule,
+        'keep': ?keep,
+        'include_media': ?includeMedia,
+        'purge_on_emergency': ?purgeOnEmergency,
+        'platform_folder': ?platformFolder,
+      }));
+  Future<LocalBackupResult> localBackupRun() async => LocalBackupResult.fromJson(await _obj('local_backup_run'));
+  /// When a backup file was made (ms); throws "backup_wrong_account" / "not_a_backup".
+  Future<int> localBackupInspect(String path) async => _intOf((await _obj('local_backup_inspect', {'path': path}))['created_at']);
+  /// Checks the whole file, then restores it; returns (messages, media) restored.
+  Future<(int, int)> localBackupRestore(String path) async {
+    final r = await _obj('local_backup_restore', {'path': path});
+    return (_intOf(r['messages']), _intOf(r['media']));
+  }
+
+  static int _intOf(Object? v) => v is num ? v.toInt() : 0;
 
   /// Copies a decrypted attachment to a user chosen path.
   Future<void> saveAttachment(String messageId, String attachmentId, String destPath) =>
@@ -1170,6 +1892,33 @@ class Backend {
   Future<Conference> cancelConference(String conversationId) async =>
       Conference.fromJson(await _obj('cancel_conference', {'conversation_id': conversationId}));
 
+  // Call links (crates/chat-core/src/engine/call_links.rs).
+  /// Creates the call link's group (only us in it) and its link. [expiresAt]: UTC ms, null: none.
+  Future<CallLink> createCallLink({required String name, bool approval = true, int? expiresAt}) async =>
+      CallLink.fromJson(await _obj('create_call_link', {'name': name, 'approval': approval, 'expires_at': expiresAt}));
+  /// The call links we are in, newest first.
+  Future<List<CallLink>> listCallLinks() async => (await _list('list_call_links')).map(CallLink.fromJson).toList();
+  Future<CallLink?> getCallLink(String conversationId) async {
+    final r = await call('get_call_link', {'conversation_id': conversationId});
+    return r is Map ? CallLink.fromJson(Json.from(r)) : null;
+  }
+  /// Admins: rename, approval, expiry ([clearExpiry]: it stops expiring).
+  Future<CallLink> updateCallLink(String conversationId, {String? name, bool? approval, int? expiresAt, bool clearExpiry = false}) async =>
+      CallLink.fromJson(await _obj('update_call_link', {
+        'conversation_id': conversationId,
+        'name': ?name,
+        'approval': ?approval,
+        'expires_at': ?expiresAt,
+        'clear_expiry': clearExpiry,
+      }));
+  /// Admins: a new link (the old one stops working; whoever we turned away may ask again).
+  Future<CallLink> resetCallLink(String conversationId) async => CallLink.fromJson(await _obj('reset_call_link', {'conversation_id': conversationId}));
+  /// Admins: false revokes the link, true makes a new one.
+  Future<CallLink> setCallLinkOn(String conversationId, bool on) async =>
+      CallLink.fromJson(await _obj('set_call_link_on', {'conversation_id': conversationId, 'on': on}));
+  /// Leaves it (an admin also ends the link for everyone).
+  Future<void> deleteCallLink(String conversationId) => call('delete_call_link', {'conversation_id': conversationId});
+
   // Group invite links.
   Future<GroupInfo> setGroupInvite(String conversationId, {required bool enabled, bool? approval, bool reset = false}) async =>
       GroupInfo.fromJson(await _obj('set_group_invite', {
@@ -1178,6 +1927,10 @@ class Backend {
         'approval': ?approval,
         'reset': reset,
       }));
+  /// Makes the group public under [name] (anyone finds it by that name and joins with its
+  /// invite link), or private again with null: the name is released, the link stays. Admins.
+  Future<GroupInfo> setGroupPublic(String conversationId, String? name) async =>
+      GroupInfo.fromJson(await _obj('set_group_public', {'conversation_id': conversationId, 'name': name}));
   Future<InvitePreview> previewGroupInvite(String link) async => InvitePreview.fromJson(await _obj('preview_group_invite', {'link': link}));
   Future<JoinResult> joinGroupByLink(String link) async => JoinResult.fromJson(await _obj('join_group_by_link', {'link': link}));
   Future<void> cancelJoinRequest(String groupId) => call('cancel_join_request', {'group_id': groupId});
@@ -1214,8 +1967,23 @@ class Backend {
       }));
   Future<GroupInfo> addGroupMembers(String conversationId, List<String> accountIds) async =>
       GroupInfo.fromJson(await _obj('add_group_members', {'conversation_id': conversationId, 'account_ids': accountIds}));
-  Future<GroupInfo> removeGroupMember(String conversationId, String accountId) async =>
-      GroupInfo.fromJson(await _obj('remove_group_member', {'conversation_id': conversationId, 'account_id': accountId}));
+  /// [deleteMessages]: also delete everything the member sent to the group, for everyone.
+  Future<GroupInfo> removeGroupMember(String conversationId, String accountId, {bool deleteMessages = false}) async =>
+      GroupInfo.fromJson(await _obj('remove_group_member',
+          {'conversation_id': conversationId, 'account_id': accountId, 'delete_messages': deleteMessages}));
+
+  /// A member's label ("🎤 Host"); null or empty removes it. Our own, or anyone's as an admin.
+  Future<GroupInfo> setMemberLabel(String conversationId, String accountId, String? label) async =>
+      GroupInfo.fromJson(await _obj('set_member_label', {'conversation_id': conversationId, 'account_id': accountId, 'label': label}));
+  Future<GroupInfo> setLabelsAdminsOnly(String conversationId, bool adminsOnly) async =>
+      GroupInfo.fromJson(await _obj('set_labels_admins_only', {'conversation_id': conversationId, 'admins_only': adminsOnly}));
+
+  /// Ends the group for good (admins).
+  Future<GroupInfo> endGroup(String conversationId) async =>
+      GroupInfo.fromJson(await _obj('end_group', {'conversation_id': conversationId}));
+
+  /// Leaves an ended group and deletes its chat.
+  Future<void> deleteEndedGroup(String conversationId) => call('delete_ended_group', {'conversation_id': conversationId});
   Future<GroupInfo> setGroupAdmin(String conversationId, String accountId, bool admin) async =>
       GroupInfo.fromJson(await _obj('set_group_admin', {'conversation_id': conversationId, 'account_id': accountId, 'admin': admin}));
   Future<void> leaveGroup(String conversationId) => call('leave_group', {'conversation_id': conversationId});

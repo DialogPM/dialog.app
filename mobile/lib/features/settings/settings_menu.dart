@@ -10,6 +10,8 @@ import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../state/notices.dart';
 import '../../state/profiles.dart';
+import '../../state/actions.dart' show lockNow;
+import '../../state/prefs.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_icon.dart';
@@ -18,6 +20,8 @@ import '../../widgets/dialogs.dart';
 import '../../widgets/official_badge.dart';
 import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
+import '../../services/user_links.dart';
+import 'invite_friends.dart';
 import 'logout.dart';
 
 const kSettingsSections = <(String key, String icon)>[
@@ -26,6 +30,7 @@ const kSettingsSections = <(String key, String icon)>[
   ('notifications', 'bell'),
   ('devices', 'devices'),
   ('chats', 'chat'),
+  ('proxy', 'server'),
   ('bots', 'bot'),
   ('appearance', 'palette'),
   ('language', 'lang'),
@@ -115,6 +120,21 @@ class SettingsMenu extends ConsumerWidget {
                 Text(hint(key), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: t.muted)),
               ]),
             ),
+          // Our link names an account of the official server only (services/user_links.dart).
+          if (userLinksAvailable)
+            row(
+              onTap: () => showInviteFriends(context),
+              leading: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: t.sunk, borderRadius: BorderRadius.circular(11)),
+                child: Center(child: AppIcon('share', size: 19, color: t.accentText)),
+              ),
+              body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(context.t('mobile.inviteFriends.title'), style: ts(15, weight: 600, color: t.ink)),
+                Text(context.t('mobile.inviteFriends.rowHint'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: t.muted)),
+              ]),
+            ),
           // Notices from the server operator (also on the chat list bell); none on an older core.
           ValueListenableBuilder<NoticesState>(
             valueListenable: noticesState,
@@ -137,6 +157,18 @@ class SettingsMenu extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           const _QuickAccounts(),
+          // Only with the app lock on for this account.
+          if (ref.watch(prefsProvider.select((p) => p.lockedAccounts)).contains(ref.watch(storeProvider.select((s) => s.appState?.account?.accountId))))
+            row(
+              onTap: lockNow,
+              leading: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: t.sunk, borderRadius: BorderRadius.circular(11)),
+                child: Center(child: AppIcon('lock', size: 19, color: t.accentText)),
+              ),
+              body: Text(context.t('mobile.lockNow'), style: ts(15, weight: 600, color: t.ink)),
+            ),
           // Keeps this account on the phone (locked, still logged in) and opens the start screen.
           row(
             onTap: () => switchAccount(),
