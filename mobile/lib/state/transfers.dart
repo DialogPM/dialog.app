@@ -22,6 +22,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../app/globals.dart';
 import '../core/models.dart';
+import '../features/conversation/attachments.dart' show confirmDangerousSave;
 import '../l10n/i18n.dart';
 import '../services/transfer_files.dart';
 import '../widgets/dialogs.dart';
@@ -102,6 +103,13 @@ class _Run {
   // Receiver.
   int index = 0;
   String? fileId;
+
+  /// The `.part` this transfer made for the file it is at; only that one is ever continued,
+  /// cut or removed. Kept by the core, to be known after a restart.
+  TransferPart? part;
+
+  /// The run ended and what it received is to be removed.
+  bool discarded = false;
   int received = 0, written = 0, lastAck = 0;
   final pending = BytesBuilder(copy: false);
   Future<void> writes = Future.value();
@@ -113,6 +121,12 @@ class _Run {
 }
 
 final _runs = <String, _Run>{};
+
+/// Partial files left by transfers that ended early, by sender, folder, name and size: the same
+/// file offered again goes on from there. For as long as the app runs.
+final _leftParts = <(String, String, String, int), String>{};
+
+(String, String, String, int) _partKey(_Run r) => (r.peer, r.folderUri, r.files[r.index].name, r.files[r.index].size);
 int _lastPublish = 0;
 final _publishClock = Stopwatch()..start();
 
@@ -222,10 +236,11 @@ Future<void> _closeIncoming(_Run r, bool discard) async {
   }
   // Nothing open (the connection was down when the user cancelled): what the file in turn left
   // on disk is removed all the same.
-  if (!discard || r.index >= r.files.length || r.folder.isEmpty) return;
+  final made = r.part?.of(r.index);
+  if (!discard || r.index >= r.files.length || r.folder.isEmpty || made == null) return;
   try {
     final next = r.files[r.index];
-    final begun = await TransferFiles.begin(r.folder, next.name, next.size, key: await _key(r), transfer: r.id, index: r.index);
+    final begun = await TransferFiles.begin(r.folder, next.name, next.size, made: made, key: await _key(r), transfer: r.id, index: r.index);
     await TransferFiles.close(begun.file, discard: true);
   } catch (_) {
     // The folder is gone; there is nothing to remove.
@@ -235,6 +250,7 @@ Future<void> _closeIncoming(_Run r, bool discard) async {
 /// Ends a run for good and forgets it.
 Future<void> _finish(_Run r, {bool discard = false}) async {
   if (_runs.remove(r.id) == null) return;
+  r.discarded = discard;
   for (final t in [r.iceTimer, r.connectTimer, r.retryTimer, r.graceTimer]) {
     t?.cancel();
   }
@@ -243,6 +259,8 @@ Future<void> _finish(_Run r, {bool discard = false}) async {
     if (r.sources.isNotEmpty) unawaited(TransferFiles.forget([for (final s in r.sources) s.id]).catchError((Object _) {}));
   } else {
     await _closeIncoming(r, discard);
+    final left = r.part?.of(r.index);
+    if (!discard && left != null && r.index < r.files.length) _leftParts[_partKey(r)] = left;
     if (r.folder.isNotEmpty) unawaited(TransferFiles.forgetFolder(r.folder).catchError((Object _) {}));
   }
   transferRuns.value = {...transferRuns.value}..remove(r.id);
@@ -544,8 +562,17 @@ Future<void> _requestFile(_Run r) async {
   final file = r.files[r.index];
   try {
     // Reads what is already there for its fingerprint: long for a large part already received.
-    final begun = await TransferFiles.begin(r.folder, file.name, file.size, key: await _key(r), transfer: r.id, index: r.index);
-    if (r.epoch != epoch) return unawaited(TransferFiles.close(begun.file, discard: false).catchError((Object _) {}));
+    final index = r.index;
+    final made = r.part?.of(index) ?? _leftParts.remove(_partKey(r));
+    final begun = await TransferFiles.begin(r.folder, file.name, file.size, made: made, key: await _key(r), transfer: r.id, index: index);
+    final fresh = begun.part != made;
+    // The connection went meanwhile: one just made holds nothing and goes, an older one stays.
+    final stale = r.epoch != epoch;
+    if (_runs[r.id] == r && !(stale && fresh) && r.part?.of(index) != begun.part) {
+      r.part = TransferPart(index, begun.part);
+      _remember(r);
+    }
+    if (stale) return unawaited(TransferFiles.close(begun.file, discard: fresh || r.discarded).catchError((Object _) {}));
     r.fileId = begun.file;
     r.received = r.written = r.lastAck = begun.offset;
     _progress(r, overallDone(r.files, r.index, begun.offset));
@@ -609,10 +636,10 @@ Future<void> _receiverFrame(_Run r, TransferFrame f) async {
         debugPrint('transfer: cannot finish the file: $e');
         // Another fingerprint than the sender's: the file was removed.
         final changed = '$e'.contains('fingerprint');
-        if (changed) r.fileId = null;
+        if (changed) r.fileId = r.part = null;
         return _fail(r, tr(changed ? 'transfer.corrupt' : 'transfer.diskError'));
       }
-      r.fileId = null;
+      r.fileId = r.part = null;
       r.index++;
       if (r.index < r.files.length) return _requestFile(r);
       _send(r, const TransferFrame('done'));
@@ -741,7 +768,7 @@ Future<bool> _notice() async {
 /// calls on, the user hides their IP address, so every transfer asks for their yes right here
 /// (the core wants it as `direct_ok`) and the setting stays as it is. `null`: the user said no.
 Future<bool?> _agreed() async {
-  if (!relayOnlyCalls()) return await _notice() ? false : null;
+  if (!ownRelayOnly()) return await _notice() ? false : null;
   final context = navigatorKey.currentContext;
   if (context == null) return null;
   final ok = await showConfirm(context, title: tr('transfer.noticeTitle'), body: tr('transfer.relayAsk'), confirmLabel: tr('transfer.noticeOk'), danger: false);
@@ -785,6 +812,8 @@ Future<void> acceptTransfer(String conversationId, TransferEntry entry) async {
   final peer = _peerOf(conversationId);
   final device = entry.device;
   if (!TransferFiles.supported || peer == null || device == null || _runs.containsKey(entry.id)) return;
+  // Programs and the like are asked about here, before any byte is written, as for attachments.
+  if (!await confirmDangerousSave([for (final f in entry.files) (f.name, '')])) return;
   final directOk = await _agreed();
   if (directOk == null) return;
   ({String token, String uri})? folder;
@@ -852,7 +881,7 @@ void _remember(_Run r) {
             for (final s in r.sources) {'uri': s.uri, 'name': s.name, 'size': s.size},
           ],
         }
-      : {'folder': r.folderUri};
+      : {'folder': r.folderUri, 'part': ?r.part?.toJson()};
   unawaited(backend.fileTransferLocalSet(r.id, jsonEncode(local)).catchError((Object e) => debugPrint('transfer: cannot be kept for a restart: $e')));
 }
 
@@ -914,6 +943,7 @@ Future<void> _restore(Json item) async {
     final r = _Run(id: entry.id, conversationId: conv, peer: peer, device: entry.device, outgoing: false, files: entry.files)
       ..folder = folder
       ..folderUri = uri
+      ..part = TransferPart.parse(local['part'])
       ..everConnected = true;
     _runs[r.id] = r;
     _publish(r, 'reconnecting');

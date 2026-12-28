@@ -36,8 +36,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::engine::local_lock;
+use crate::engine::{backup, local_lock};
 use crate::guard::{Guard, Outcome, WipeScope};
+use crate::proxy::{ProxyReq, ProxySettings, ProxyTestReq};
 use crate::secrets::Secrets;
 use crate::{Core, CoreConfig, CoreError, ErrorCode, EventSink};
 
@@ -49,7 +50,8 @@ pub const LEGACY_ID: &str = "default";
 /// while one of them exists.
 const LOCK_FILES: &[&str] = &["chat.db.lock", "chat.db.lock.tmp"];
 /// Files a profile's data is made of (also the legacy profile inside the base directory).
-const DATA_FILES: &[&str] = &["chat.db", "chat.db-wal", "chat.db-shm", "chat.db.lock", "chat.db.lock.tmp", "chat.db.lock.part", "chat.db.auto", "chat.db.auto.part", "db.key"];
+const DATA_FILES: &[&str] =
+    &["chat.db", "chat.db-wal", "chat.db-shm", "chat.db.lock", "chat.db.lock.tmp", "chat.db.lock.part", "chat.db.auto", "chat.db.auto.part", "db.key", backup::PURGE_FILE];
 const DATA_DIRS: &[&str] = &["media", "media-temp"];
 /// Files that hold or wrap a profile's keys: overwritten before they are deleted when a
 /// profile is destroyed (the database and media cannot be decrypted once they are gone).
@@ -60,6 +62,8 @@ const REFRESH_AFTER: &[&str] = &[
     "register",
     "login",
     "recover",
+    "passkey_recover",
+    "passkey_add_device",
     "login_wait_approval",
     "link_wait",
     "protect_local_data",
@@ -194,6 +198,7 @@ impl Registry {
         let data = serde_json::to_vec_pretty(&Registry { version: 1, profiles: self.profiles.clone(), guard: self.guard.clone() })?;
         {
             let mut f = crate::platform::fs::File::create(&tmp)?;
+            crate::platform::restrict_to_owner(&tmp);
             f.write_all(&data)?;
             f.sync_all()?;
         }
@@ -351,6 +356,8 @@ fn shred_profile(base: &Path, rel: &str, secrets: &Secrets) -> Option<std::threa
     // Names the account's server: it goes too (the legacy profile's copy sits in the base
     // directory, outside the files deleted below).
     shred_file(&dir.join(crate::revocation::FILE));
+    // Names the folder of its backups (engine/backup.rs).
+    shred_file(&dir.join(backup::PURGE_FILE));
     let (base, rel, secrets) = (base.to_path_buf(), rel.to_string(), secrets.clone());
     std::thread::Builder::new().name("profiles-wipe".into()).spawn(move || delete_profile_data(&base, &rel, &secrets)).ok()
 }
@@ -461,6 +468,8 @@ impl Profiles {
     /// "remember the password on this device" keeps a profile's key (engine/local_lock.rs).
     pub fn start_with_secrets(base: PathBuf, default_server_url: String, platform: String, sink: Arc<dyn EventSink>, secrets: Secrets) -> crate::Result<Self> {
         crate::platform::fs::create_dir_all(&base)?;
+        // Before any core can connect.
+        crate::proxy::start(&base);
         let mut reg = Registry::load(&base);
         let guard_filled = reg.guard.ensure();
         if reg.reconcile(&base) | guard_filled {
@@ -624,6 +633,15 @@ impl Profiles {
                 let r: SetAttemptsReq = parse(req)?;
                 serde_json::to_value(self.set_attempts(&r.password, r.max_attempts, r.wipe).await?).map_err(|e| err("internal", &e.to_string()))
             }
+            "proxy_get" => serde_json::to_value(self.proxy_settings()).map_err(|e| err("internal", &e.to_string())),
+            "proxy_set" => {
+                let r: ProxyReq = parse(req)?;
+                serde_json::to_value(self.set_proxy(r)?).map_err(|e| err("internal", &e.to_string()))
+            }
+            "proxy_test" => {
+                let r: ProxyTestReq = parse(req)?;
+                self.test_proxy(r).await.and_then(|_| done())
+            }
             // Stateless: runs off the core thread (it takes ~1 s per minute of audio).
             "voice_mask" => {
                 let r: VoiceMaskReq = parse(req)?;
@@ -632,6 +650,29 @@ impl Profiles {
             }
             _ => self.dispatch(name, req).await,
         }
+    }
+
+    /// The proxy of this device (crate::proxy): the same for every profile, and for the start
+    /// screen.
+    pub fn proxy_settings(&self) -> ProxySettings {
+        crate::proxy::settings(&self.base)
+    }
+
+    /// Saves the proxy setting; every connection is made again the new way.
+    pub fn set_proxy(&self, req: ProxyReq) -> Result<ProxySettings, String> {
+        crate::proxy::set(&self.base, req).map_err(|e| e.to_string())
+    }
+
+    /// Whether the server answers through the proxy in `req`, which need not be saved.
+    pub async fn test_proxy(&self, req: ProxyTestReq) -> Result<(), String> {
+        let server = match req.server_url.filter(|u| !u.trim().is_empty()) {
+            Some(u) => u,
+            None => {
+                let account = self.core().run(|i| async move { Ok(i.app_state().account.map(|a| a.server_url)) }).await.ok().flatten();
+                account.unwrap_or_else(|| self.default_server_url.clone())
+            }
+        };
+        crate::proxy::test(&self.base, req.proxy, &server).await.map_err(|e| e.to_string())
     }
 
     /// Creates or updates the registry entry of `active` once its account is set up and its
@@ -788,7 +829,7 @@ impl Profiles {
             Err(e) if e.starts_with("invalid_password") => match self.finish_attempt(false, duress) {
                 Outcome::Duress => {
                     let all = self.store.read(|r| r.guard.duress_all);
-                    self.destroy_sensitive(WipeScope::Hidden, all).await;
+                    self.destroy_sensitive(WipeScope::Hidden, all, true).await;
                     if let Some(entry) = entry.filter(|e| !e.hidden) {
                         if self.open_saved(entry).await {
                             let _ = self.core().run(move |i| async move { i.purge_for_guard(all).map(|_| ()) }).await;
@@ -798,7 +839,7 @@ impl Profiles {
                     Err(e)
                 }
                 Outcome::Wrong { wipe: Some(scope) } => {
-                    self.destroy_sensitive(scope, false).await;
+                    self.destroy_sensitive(scope, false, false).await;
                     Err(e)
                 }
                 _ => Err(e),
@@ -874,9 +915,21 @@ impl Profiles {
     /// closed first (back to a blank profile, the start screen); otherwise its disappearing
     /// and view-once messages are deleted (`all_history`: all of its conversations). The switch
     /// lock is held. Returns whether the active profile was closed.
-    async fn destroy_sensitive(&self, scope: WipeScope, all_history: bool) -> bool {
+    ///
+    /// Local backups (engine/backup.rs) go too, for the accounts whose user chose so: those
+    /// of every destroyed profile, and with the emergency password (`duress`) those of every
+    /// profile on the device, open or not. They are found without any account's key, through
+    /// the record each such account keeps in its directory; what the core cannot reach
+    /// (Android: the folder picked through the system) is left to the app, told by an event.
+    async fn destroy_sensitive(&self, scope: WipeScope, all_history: bool, duress: bool) -> bool {
         let active = self.current();
         let targets = self.store.read(|r| r.wipe_targets(scope));
+        let mut with_backups: Vec<String> = targets.iter().map(|(_, dir)| dir.clone()).collect();
+        if duress {
+            with_backups.extend(self.store.read(|r| r.profiles.iter().map(|p| p.dir.clone()).collect::<Vec<_>>()));
+        }
+        with_backups.sort();
+        with_backups.dedup();
         let closed = targets.iter().any(|(_, dir)| *dir == active.rel);
         if closed {
             let (base, store, sink, secrets) = (self.base.clone(), self.store.clone(), self.sink.clone(), self.secrets.clone());
@@ -885,11 +938,26 @@ impl Profiles {
                 Ok(Ok(next)) => self.swap(next).await,
                 _ => {
                     // No blank profile could start: the active one is wiped in place instead.
-                    let _ = active.core.run(|i| async move { i.wipe_local("local_reset") }).await;
+                    // (Its backups first: the wipe takes the record that names them.)
+                    let _ = active
+                        .core
+                        .run(|i| async move {
+                            let _ = i.purge_for_guard(false);
+                            i.wipe_local("local_reset")
+                        })
+                        .await;
                 }
             }
         } else {
             let _ = active.core.run(move |i| async move { i.purge_for_guard(all_history).map(|_| ()) }).await;
+        }
+        // After the active profile was closed or told: a backup it was writing has stopped.
+        // Before the profiles are shredded: the record goes with them.
+        // (The active profile that stays open did its own, above.)
+        for rel in with_backups.iter().filter(|rel| is_safe_rel_dir(rel) && (closed || **rel != active.rel)) {
+            if let Some(left) = backup::purge_recorded(&self.base.join(rel)) {
+                self.sink.emit(backup::PURGE_EVENT, serde_json::json!(left));
+            }
         }
         for (id, rel) in &targets {
             // Keys first: if the app dies after this, the profile is already unreadable and
@@ -934,9 +1002,9 @@ impl Profiles {
             Outcome::Right => AppUnlock { unlocked: true, closed: false },
             Outcome::Duress => {
                 let all = self.store.read(|r| r.guard.duress_all);
-                AppUnlock { unlocked: true, closed: self.destroy_sensitive(WipeScope::Hidden, all).await }
+                AppUnlock { unlocked: true, closed: self.destroy_sensitive(WipeScope::Hidden, all, true).await }
             }
-            Outcome::Wrong { wipe: Some(scope) } => AppUnlock { unlocked: false, closed: self.destroy_sensitive(scope, false).await },
+            Outcome::Wrong { wipe: Some(scope) } => AppUnlock { unlocked: false, closed: self.destroy_sensitive(scope, false, false).await },
             Outcome::Wrong { wipe: None } => AppUnlock { unlocked: false, closed: false },
         })
     }
@@ -1924,6 +1992,69 @@ mod tests {
             profiles.core().shutdown().await;
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Local backups (engine/backup.rs) of the accounts whose user chose "the emergency
+    /// password deletes them": the wipe after wrong passwords takes those of the profiles it
+    /// destroys; the emergency password takes those of every profile, also of one that stays
+    /// locked. Finished or cut short, never another account's, never with the option off.
+    /// What only the app can reach (Android) is named in an event.
+    #[test]
+    fn destroyed_profiles_and_the_emergency_password_take_the_backups() {
+        use crate::engine::backup::test_support::{names, write_purge_record, Events};
+        let base = temp_base("backups");
+        let folder = temp_base("backups-out");
+        let events = Arc::new(Events::default());
+        let profiles = Profiles::start(base.clone(), String::new(), "test".into(), events.clone()).unwrap();
+        let files = |tag: &str| vec![format!("dialog-backup-{tag}-20260101-000000.dlgbackup"), format!("dialog-backup-{tag}-20260102-000000.dlgbackup.part")];
+        let put = |tag: &str| {
+            for name in files(tag) {
+                std::fs::write(folder.join(name), b"x").unwrap();
+            }
+        };
+        block_on(async {
+            // A listed account and a hidden one with the option on, a listed one with it off.
+            let (v_id, v_rel, _) = add_locked(&profiles, "visible pass 1", false, 1).await;
+            let (h_id, h_rel, _) = add_locked(&profiles, "hidden pass 2", true, 2).await;
+            let (_, w_rel, _) = add_locked(&profiles, "visible pass 3", false, 3).await;
+            write_purge_record(&base.join(&v_rel), Some(&folder), "aaaaaaaa", None);
+            write_purge_record(&base.join(&h_rel), Some(&folder), "bbbbbbbb", Some("content://tree/1"));
+            for tag in ["aaaaaaaa", "bbbbbbbb", "cccccccc"] {
+                put(tag);
+            }
+
+            // The wipe after wrong passwords destroys the hidden profile: its backups go too.
+            profiles.store.update(|r| r.guard.set_attempts(3, WipeScope::Hidden));
+            for _ in 0..3 {
+                assert!(profiles.open(&v_id, "nope", false).await.is_err());
+            }
+            profiles.wait_cleanup();
+            assert!(!base.join(&h_rel).exists() && Registry::load(&base).get(&h_id).is_none());
+            assert_eq!(names(&folder), [files("aaaaaaaa"), files("cccccccc")].concat(), "the destroyed profile's backups, and only those");
+            let asked = events.named(backup::PURGE_EVENT);
+            assert_eq!(asked, [serde_json::json!({ "platform_folder": "content://tree/1", "prefix": "dialog-backup-bbbbbbbb-" })]);
+
+            // The emergency password, typed for the listed account, which this device cannot
+            // open without its password: the answer of a wrong password, the hidden profile
+            // destroyed, and the backups of both gone.
+            let (_, h2_rel, _) = add_locked(&profiles, "hidden pass 4", true, 4).await;
+            write_purge_record(&base.join(&h2_rel), Some(&folder), "dddddddd", None);
+            put("dddddddd");
+            set_duress(&profiles, "help 1234");
+            assert!(profiles.open(&v_id, "help 1234", false).await.unwrap_err().starts_with("invalid_password"));
+            profiles.wait_cleanup();
+            assert!(!base.join(&h2_rel).exists());
+            assert_eq!(names(&folder), files("cccccccc"), "with the option off the backups stay");
+            assert!(base.join(&v_rel).join(backup::PURGE_FILE).exists(), "the account that stays keeps its record");
+            assert!(base.join(&w_rel).join("chat.db.lock").exists());
+            assert_eq!(events.named(backup::PURGE_EVENT).len(), 1, "nothing more for the app");
+            // The account itself is intact.
+            profiles.open(&v_id, "visible pass 1", false).await.unwrap();
+            assert_eq!(marker(&profiles).await, Some(1));
+            profiles.core().shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The emergency password typed for an account this device can open without its password

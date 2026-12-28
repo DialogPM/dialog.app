@@ -13,26 +13,32 @@ import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../services/notifications.dart';
 import '../../state/calls.dart' show startCall;
+import '../calls/pre_join.dart' show openPreJoin;
 import '../../state/group_calls.dart' show startGroupCall;
 import '../calls/group_call_screen.dart' show GroupCallBanner;
 import 'live_location.dart' show LiveLocationBanner;
 import '../conferences/conference_pages.dart' show ConferenceBanner;
 import '../../state/actions.dart';
+import '../../state/nearby.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/official_badge.dart';
+import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
 import '../chats/chat_actions.dart';
 import '../chats/chat_list.dart';
 import '../info/info_page.dart';
+import '../nearby/nearby_widgets.dart';
 import '../sessions/sessions.dart';
+import 'chat_backdrop.dart';
 import 'composer.dart';
 import 'message_dialogs.dart';
 import 'message_list.dart';
 import 'pinned_bar.dart';
+import 'scheduled.dart';
 import 'request_bar.dart';
 import '../groups/invite_pages.dart';
 import 'subtitle.dart';
@@ -61,11 +67,18 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
       unawaited(Notifications.instance.cancelFor(id));
     });
     chatSearchRequest.addListener(_onSearchRequest);
+    nearbyState.addListener(_nearbyChanged);
+  }
+
+  void _nearbyChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     chatSearchRequest.removeListener(_onSearchRequest);
+    nearbyState.removeListener(_nearbyChanged);
+    endPeek(id);
     final s = appData;
     if (s.activeId == id) {
       // Deferred: the store must not change while the tree is being finalized.
@@ -94,6 +107,7 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
       return Scaffold(backgroundColor: t.pane);
     }
     final block = _writeBlock(conv);
+    final near = nearbyState.value.isNear(conv);
     return PopScope(
       canPop: !selecting && !_searching,
       onPopInvokedWithResult: (didPop, _) {
@@ -112,8 +126,11 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
             else if (_searching)
               _ChatSearchBar(onClose: () => setState(() => _searching = false))
             else
-              _ChatHeader(conv: conv, onSearch: () => setState(() => _searching = true)),
+              _ChatHeader(conv: conv, near: near, onSearch: () => setState(() => _searching = true)),
+            if (!selecting && !_searching && near) const NearbyStrip(),
+            if (!selecting && !_searching && conv.readIncognito) IncognitoBar(conversationId: conv.id),
             if (!selecting && !_searching) PinnedBar(conv: conv),
+            if (!selecting && !_searching && conv.scheduledCount > 0) ScheduledBar(conv: conv),
             if (!selecting && !_searching) LiveLocationBanner(conversationId: conv.id),
             if (!selecting && !_searching && conv.isGroup && !conv.left) ConferenceBanner(conversationId: conv.id),
             if (!selecting && !_searching && conv.isGroup && !conv.left) GroupCallBanner(conversationId: conv.id),
@@ -129,13 +146,15 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
             ),
             if (conv.bot != null && block == null)
               BotFooter(key: ValueKey('bot-${conv.id}'), conv: conv, bot: conv.bot!)
+            else if (block == 'ended')
+              _EndedNotice(conv: conv)
             else if (block != null)
               _BlockedNotice(conv: conv, reason: block)
             // Message request / group invite from a stranger: accept (or not) before writing.
             else if (conv.isRequest)
               RequestBar(key: ValueKey('request-${conv.id}'), conv: conv)
             else
-              Composer(key: ValueKey(conv.id), conv: conv),
+              Composer(key: ValueKey(conv.id), conv: conv, near: near),
           ]),
         ),
       ),
@@ -146,10 +165,46 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
   String? _writeBlock(Conversation conv) {
     final blocked = ref.watch(storeProvider.select((s) => conv.peerAccountId != null ? (s.contacts[conv.peerAccountId]?.blocked ?? conv.blocked) : conv.blocked));
     final onlyAdmins = ref.watch(storeProvider.select((s) => s.groups[conv.id]?.settings.onlyAdminsSend ?? false));
+    final ended = ref.watch(storeProvider.select((s) => s.groups[conv.id]?.ended != null));
     if (!conv.isGroup && blocked) return 'blocked';
+    if (conv.isGroup && ended) return 'ended';
     if (conv.isGroup && conv.left) return 'left';
     if (conv.isGroup && onlyAdmins && !conv.isAdmin) return 'admins';
     return null;
+  }
+}
+
+/// An ended group: who ended it, and deleting it from this device.
+class _EndedNotice extends ConsumerWidget {
+  const _EndedNotice({required this.conv});
+  final Conversation conv;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = context.tk;
+    final end = ref.watch(storeProvider.select((s) => s.groups[conv.id]?.ended));
+    if (end == null) return const SizedBox.shrink();
+    return Container(
+      key: const ValueKey('group-ended'),
+      padding: EdgeInsets.fromLTRB(16, 14, 16, 14 + MediaQuery.of(context).padding.bottom),
+      decoration: BoxDecoration(color: t.pane, border: Border(top: BorderSide(color: t.line))),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(
+          end.byName == 'You' ? context.t('group.endedByYou') : context.t('group.endedBy', args: {'name': end.byName}),
+          textAlign: TextAlign.center,
+          style: ts(13.5, color: t.muted, height: 1.45),
+        ),
+        const SizedBox(height: 6),
+        LinkBtn(
+          label: context.t('chat.delete.action'),
+          onPressed: () async {
+            final nav = Navigator.of(context);
+            final done = conv.left ? await confirmDeleteChat(context, conv) : await confirmDeleteEndedGroup(context, conv);
+            if (done && nav.canPop()) nav.pop();
+          },
+        ),
+      ]),
+    );
   }
 }
 
@@ -176,20 +231,28 @@ class _BlockedNotice extends StatelessWidget {
 }
 
 class _ChatHeader extends ConsumerWidget {
-  const _ChatHeader({required this.conv, required this.onSearch});
+  const _ChatHeader({required this.conv, required this.near, required this.onSearch});
   final Conversation conv;
+
+  /// The messages go straight to the peer's phone over Bluetooth: no calls.
+  final bool near;
   final VoidCallback onSearch;
 
   List<SheetAction> _actions(BuildContext context, bool blocked) {
     final muted = conv.isMuted();
     // With sessions on, the header follows the design (title + new session): the call buttons
     // move into this menu.
-    final calls = conv.sessionsEnabled && !conv.isGroup && conv.peerAccountId != null && !blocked && conv.bot == null;
+    final calls = conv.sessionsEnabled && !conv.isGroup && conv.peerAccountId != null && !blocked && conv.bot == null && !conv.noteToSelf;
+    final noCalls = context.t('mobile.nearby.callsNeed');
+    void call({bool video = false}) => near ? showToast(noCalls) : unawaited(startCall(conv.id, video: video));
     return [
       if (calls) ...[
-        SheetAction(label: context.t('call.startVideo'), icon: 'video', onTap: () => unawaited(startCall(conv.id, video: true))),
-        SheetAction(label: context.t('call.start'), icon: 'phone', onTap: () => unawaited(startCall(conv.id))),
+        SheetAction(label: context.t('call.startVideo'), icon: 'video', onTap: () => call(video: true)),
+        SheetAction(label: context.t('call.start'), icon: 'phone', onTap: call),
       ],
+      // A large call through the media server (groups above a few members get one anyway).
+      if (conv.isGroup && !conv.left)
+        SheetAction(label: context.t('groupCall.large.start'), icon: 'users', onTap: () => unawaited(startGroupCall(conv.id, large: true))),
       SheetAction(label: context.t('chat.searchIn'), icon: 'search', onTap: onSearch),
       SheetAction(label: context.t(conv.isGroup ? 'group.info' : 'contact.info'), icon: 'info', onTap: () => openInfo(conv.id)),
       addContactAction(context, conv),
@@ -205,6 +268,8 @@ class _ChatHeader extends ConsumerWidget {
         onTap: () => store.set((d) => d.copyWith(selection: Selection(conv.id, const []))),
       ),
       SheetAction(label: context.t(muted ? 'chat.unmute' : 'chat.muteAction'), icon: muted ? 'bell' : 'mute', onTap: () => toggleMute(context, conv)),
+      exceptionsAction(context, conv),
+      incognitoAction(context, conv),
       sessionsToggleAction(context, conv),
       SheetAction(
         label: context.t('disappearing.title'),
@@ -212,6 +277,11 @@ class _ChatHeader extends ConsumerWidget {
         // Group timer: a group rule only admins change.
         hidden: conv.left || (conv.isGroup && appData.groups[conv.id]?.myRole != 'admin'),
         onTap: () => openDisappearingDialog(context, conv),
+      ),
+      SheetAction(
+        label: context.t('mobile.chatBg.title'),
+        icon: 'image',
+        onTap: () => unawaited(openChatBackground(context, conversationId: conv.id)),
       ),
       SheetAction(
         label: context.t(conv.pinned ? 'chat.unpin' : 'chat.pin'),
@@ -254,6 +324,8 @@ class _ChatHeader extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = context.tk;
     final sub = conversationSubtitle(context, ref, conv, alias: true);
+    // Typing is said over "nearby" as over any other status.
+    final typing = ref.watch(storeProvider.select((s) => s.typing[conv.id]?.isNotEmpty ?? false));
     final verified = ref.watch(storeProvider.select((s) => conv.peerAccountId == null ? false : (s.contacts[conv.peerAccountId]?.verified ?? false)));
     final official = ref.watch(storeProvider.select((s) => conversationOfficial(conv, s.contacts)));
     final blocked = ref.watch(storeProvider.select((s) => conv.peerAccountId != null ? (s.contacts[conv.peerAccountId]?.blocked ?? conv.blocked) : conv.blocked));
@@ -279,7 +351,7 @@ class _ChatHeader extends ConsumerWidget {
               behavior: HitTestBehavior.opaque,
               onTap: () => openInfo(conv.id),
               child: Row(children: [
-                Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 42, group: conv.isGroup, bot: conv.bot != null),
+                Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 42, group: conv.isGroup, bot: conv.bot != null, note: conv.noteToSelf),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -308,6 +380,12 @@ class _ChatHeader extends ConsumerWidget {
                     ]),
                     if (conv.bot != null)
                       Text('@${conv.bot!.username}', maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12, color: t.muted, mono: true))
+                    else if (near && !typing)
+                      Row(key: const ValueKey('header-nearby'), children: [
+                        AppIcon('bluetooth', size: 12, color: t.accentText),
+                        const SizedBox(width: 4),
+                        Flexible(child: Text(context.t('mobile.nearby.status'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: t.accentText))),
+                      ])
                     else
                       Text(sub.text, key: const ValueKey('header-sub'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: sub.accent ? t.accentText : t.muted)),
                   ]),
@@ -317,12 +395,22 @@ class _ChatHeader extends ConsumerWidget {
           ),
         ),
         if (conv.isGroup && !conv.left) ...[
-          IconBtn('video', color: t.muted, iconSize: 21, tooltip: context.t('groupCall.startVideo'), onPressed: () => unawaited(startGroupCall(conv.id, video: true))),
-          IconBtn('phone', color: t.muted, tooltip: context.t('groupCall.start'), onPressed: () => unawaited(startGroupCall(conv.id))),
+          IconBtn('video', color: t.muted, iconSize: 21, tooltip: context.t('groupCall.startVideo'), onPressed: () => openPreJoin(conv.id, video: true)),
+          IconBtn('phone', color: t.muted, tooltip: context.t('groupCall.start'), onPressed: () => openPreJoin(conv.id)),
         ],
-        if (!conv.isGroup && conv.peerAccountId != null && !blocked && conv.bot == null) ...[
-          IconBtn('video', color: t.muted, iconSize: 21, tooltip: context.t('call.startVideo'), onPressed: () => unawaited(startCall(conv.id, video: true))),
-          IconBtn('phone', color: t.muted, tooltip: context.t('call.start'), onPressed: () => unawaited(startCall(conv.id))),
+        if (!conv.isGroup && conv.peerAccountId != null && !blocked && conv.bot == null && !conv.noteToSelf) ...[
+          for (final video in const [true, false])
+            Semantics(
+              enabled: !near,
+              child: IconBtn(
+                video ? 'video' : 'phone',
+                key: ValueKey(video ? 'header-video' : 'header-call'),
+                color: near ? t.faint.withValues(alpha: .45) : t.muted,
+                iconSize: video ? 21 : 19,
+                tooltip: context.t(near ? 'mobile.nearby.callsNeed' : video ? 'call.startVideo' : 'call.start'),
+                onPressed: near ? null : () => unawaited(startCall(conv.id, video: video)),
+              ),
+            ),
         ],
         IconBtn('more', color: t.muted, tooltip: context.t('common.more'), onPressed: () => showActionSheet(context, actions: _actions(context, blocked))),
       ]),
@@ -493,7 +581,7 @@ class _ChatSearchResultsState extends State<_ChatSearchResults> {
               separatorBuilder: (_, _) => Divider(height: 1, color: t.line),
               itemBuilder: (_, i) {
                 final m = r[i];
-                final text = previewText(m.kind, m.text, lang);
+                final text = previewText(m.kind, m.text, lang, note: m.isVideoNote);
                 final idx = text.toLowerCase().indexOf(_q.toLowerCase());
                 return Tap(
                   onTap: () {
@@ -520,6 +608,42 @@ class _ChatSearchResultsState extends State<_ChatSearchResults> {
                 );
               },
             ),
+    );
+  }
+}
+
+/// Reading without receipts (crates/chat-core/src/engine/chat_alerts.rs): while it is on, the
+/// chat says so, with the button that turns it off (the chat is then read as usual).
+class IncognitoBar extends StatelessWidget {
+  const IncognitoBar({super.key, required this.conversationId});
+  final String conversationId;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tk;
+    return Container(
+      key: const ValueKey('incognito-bar'),
+      padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+      decoration: BoxDecoration(color: t.accentSoft, border: Border(bottom: BorderSide(color: t.line))),
+      child: Row(children: [
+        AppIcon('eyeoff', size: 18, color: t.accentText),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(context.t('chat.incognito.banner'), style: ts(13.5, weight: 650, color: t.ink)),
+            Text(context.t('chat.incognito.bannerHint'), style: ts(12, color: t.muted, height: 1.35)),
+          ]),
+        ),
+        const SizedBox(width: 8),
+        Btn(
+          label: context.t('chat.incognito.turnOff'),
+          kind: BtnKind.secondary,
+          height: 34,
+          fontSize: 13,
+          expand: false,
+          onPressed: () => unawaited(setChatIncognito(conversationId, false)),
+        ),
+      ]),
     );
   }
 }

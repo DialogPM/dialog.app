@@ -144,16 +144,63 @@ fn bot_error(e: ApiErrorOrNet) -> CoreError {
 }
 
 impl Inner {
-    /// Whether `account_id` is a bot this device knows.
+    /// Whether `account_id` is a bot this device knows. Never an account we hold keys for: a
+    /// `bots` row for one is the server's doing (it alone says who is a bot) and must not
+    /// move that conversation out of end-to-end encryption.
     pub fn is_bot(&self, account_id: &str) -> bool {
-        self.db
+        let known = self
+            .db
             .borrow()
             .conn
             .query_row("SELECT 1 FROM bots WHERE account_id = ?1", [account_id], |_| Ok(()))
             .optional()
             .ok()
             .flatten()
-            .is_some()
+            .is_some();
+        known && !self.is_encrypted_peer(account_id)
+    }
+
+    /// Whether `account_id` is an ordinary account as far as this device can tell: our own, or
+    /// one with a session, a pinned identity key, a sender key, an account number or a profile
+    /// key. A bot has none of these. On a database error the answer is yes (the safe side:
+    /// such a peer is never written to in clear).
+    pub(super) fn is_encrypted_peer(&self, account_id: &str) -> bool {
+        if self.me().is_ok_and(|me| me.eq_ignore_ascii_case(account_id)) {
+            return true;
+        }
+        self.db
+            .borrow()
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM identities WHERE account_id = ?1)
+                     OR EXISTS (SELECT 1 FROM sessions WHERE account_id = ?1)
+                     OR EXISTS (SELECT 1 FROM sender_keys WHERE account_id = ?1)
+                     OR EXISTS (SELECT 1 FROM contacts WHERE account_id = ?1 AND (number <> '' OR profile_key IS NOT NULL))",
+                [account_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(true)
+    }
+
+    /// Whether the server may introduce `account_id` as a bot: not an ordinary account, and
+    /// not the peer of a conversation that already holds messages from them unless it was a
+    /// bot's all along. (A bot's conversation restored from the vault, where its description
+    /// is not kept, has received nothing until the bot is known here.)
+    fn may_be_bot(&self, account_id: &str) -> bool {
+        if self.is_encrypted_peer(account_id) {
+            return false;
+        }
+        self.db
+            .borrow()
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM bots WHERE account_id = ?1)
+                     OR NOT EXISTS (SELECT 1 FROM conversations c JOIN messages m ON m.conversation_id = c.id
+                                    WHERE c.peer_account_id = ?1 AND m.outgoing = 0 AND m.system_json IS NULL)",
+                [account_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
     }
 
     /// The bot behind a conversation peer, as stored here.
@@ -168,6 +215,8 @@ impl Inner {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?;
+        // Not a bot, whatever the row says (see `is_bot`).
+        let row = row.filter(|_| !self.is_encrypted_peer(account_id));
         Ok(row.map(|(username, name, about, commands, state, mine, deleted)| BotInfo {
             id: account_id.to_string(),
             username,
@@ -180,10 +229,17 @@ impl Inner {
         }))
     }
 
-    /// Stores a bot's description; `state` None keeps the stored chat state.
-    fn store_bot(&self, b: &BotDto, state: Option<&str>) -> Result<()> {
+    /// Stores a bot's description; `state` None keeps the stored chat state. Ok(false): the
+    /// id belongs to an ordinary account (ours, or one we hold keys or a conversation for), so
+    /// nothing is stored. The server names the bots; it must not be able to name a contact one
+    /// and have what we write to them sent to it as text.
+    fn store_bot(&self, b: &BotDto, state: Option<&str>) -> Result<bool> {
         if !is_id(&b.id) {
             return Err(CoreError::internal("malformed bot id"));
+        }
+        if !self.may_be_bot(&b.id) {
+            log::warn!("refusing a bot whose id is an ordinary account's");
+            return Ok(false);
         }
         let commands = serde_json::to_string(&b.commands)?;
         let db = self.db.borrow();
@@ -201,7 +257,7 @@ impl Inner {
              ON CONFLICT(account_id) DO UPDATE SET profile_name = excluded.profile_name, about = excluded.about",
             params![b.id, b.name, b.about],
         )?;
-        Ok(())
+        Ok(true)
     }
 
     /// Asks the server about a bot and stores what it says. Ok(false): no such bot.
@@ -211,10 +267,7 @@ impl Inner {
         }
         let api = self.session()?.api.clone();
         match api.send_json::<(), BotDto>(reqwest::Method::GET, &format!("/v1/bots/{bot_id}"), None).await {
-            Ok(b) if b.id == bot_id => {
-                self.store_bot(&b, b.state.as_deref())?;
-                Ok(true)
-            }
+            Ok(b) if b.id == bot_id => self.store_bot(&b, b.state.as_deref()),
             Ok(_) => Ok(false),
             Err(ApiErrorOrNet::Api(a)) if a.status == 404 => {
                 self.db.borrow().conn.execute("UPDATE bots SET deleted = 1, state = 'none' WHERE account_id = ?1", [bot_id])?;
@@ -431,6 +484,7 @@ impl Inner {
                 duration_ms: None,
                 waveform: None,
                 thumbnail: None,
+                note: false,
             })
             .into_iter()
             .collect();
@@ -476,7 +530,10 @@ impl Inner {
         let dto: BotChatsDto = api.get("/v1/bot-chats").await?;
         for c in &dto.chats {
             let before = self.bot_info(&c.bot.id)?;
-            self.store_bot(&c.bot, Some(&c.state))?;
+            // One entry the server should not have sent does not hide the others.
+            if !self.store_bot(&c.bot, Some(&c.state)).unwrap_or(false) {
+                continue;
+            }
             let changed = before.is_none_or(|b| b.state != state_of(Some(&c.state)) || b.name != c.bot.name || b.commands != c.bot.commands);
             if changed {
                 self.emit_bot_conversation(&c.bot.id);
@@ -621,5 +678,89 @@ impl Inner {
         self.db.borrow().kv_delete(&format!("bot_token:{id}"))?;
         self.on_bot_deleted_event(id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::engine::{Core, CoreConfig, EventSink};
+
+    struct NoEvents;
+    impl EventSink for NoEvents {
+        fn emit(&self, _: &str, _: Value) {}
+    }
+
+    fn dto(id: &str) -> BotDto {
+        BotDto { id: id.into(), username: "somebot".into(), name: "Bot".into(), about: String::new(), commands: vec![], state: None, mine: false }
+    }
+
+    /// The server cannot name an ordinary account a bot: nothing is stored for one, and a row
+    /// that is already there (stored by an earlier version) no longer makes it a bot.
+    #[tokio::test]
+    async fn an_ordinary_account_is_never_a_bot() {
+        const BOT: &str = "bbbbbbbb-2222-4333-8444-555555555555";
+        const SESSION: &str = "11111111-2222-4333-8444-555555555555";
+        const IDENTITY: &str = "22222222-2222-4333-8444-555555555555";
+        const NUMBER: &str = "33333333-2222-4333-8444-555555555555";
+        const TALKED: &str = "44444444-2222-4333-8444-555555555555";
+        const MARKED: &str = "55555555-2222-4333-8444-555555555555";
+        let dir = tempfile::tempdir().unwrap();
+        let c = Core::start(CoreConfig {
+            data_dir: dir.path().to_path_buf(),
+            db_key: [6u8; 32],
+            default_server_url: String::new(),
+            platform: "test".into(),
+            events: Arc::new(NoEvents),
+        })
+        .unwrap();
+        c.run(|i| async move {
+            i.db.borrow().conn.execute_batch(&format!(
+                "INSERT INTO sessions (account_id, device_id, record) VALUES ('{SESSION}', 1, x'00');
+                 INSERT INTO identities (account_id, identity_key, first_seen) VALUES ('{IDENTITY}', x'00', 0);
+                 INSERT INTO identities (account_id, identity_key, first_seen) VALUES ('{MARKED}', x'00', 0);
+                 INSERT INTO contacts (account_id, number, profile_name, updated_at) VALUES ('{NUMBER}', '1234567812345678', 'Ana', 0);
+                 INSERT INTO conversations (id, kind, peer_account_id, created_at, updated_at) VALUES ('t', 'direct', '{TALKED}', 0, 0);
+                 INSERT INTO messages (id, conversation_id, sender_account_id, outgoing, kind, body, status, sent_at, received_at)
+                    VALUES ('m1', 't', '{TALKED}', 0, 'text', 'hello', 'received', 1, 1);
+                 INSERT INTO bots (account_id, username, name, state) VALUES ('{MARKED}', 'fake', 'Fake', 'active');"
+            ))?;
+            for id in [SESSION, IDENTITY, NUMBER, TALKED] {
+                assert!(!i.store_bot(&dto(id), Some("active"))?, "{id}");
+                assert!(!i.is_bot(id), "{id}");
+                assert!(i.bot_info(id)?.is_none(), "{id}");
+            }
+            // The contact keeps its name.
+            let name: Option<String> =
+                i.db.borrow().conn.query_row("SELECT profile_name FROM contacts WHERE account_id = ?1", [NUMBER], |r| r.get(0))?;
+            assert_eq!(name.as_deref(), Some("Ana"));
+            // A row from before this check: the account is still not a bot, so `send_to_account`
+            // encrypts for it and the conversation does not show as a bot's.
+            assert!(!i.is_bot(MARKED));
+            assert!(i.bot_info(MARKED)?.is_none());
+            assert!(i.check_can_send_to_bot(MARKED, false).is_ok());
+
+            // A real bot: unknown here, or the peer of an empty conversation from the vault.
+            i.db.borrow().conn.execute(
+                "INSERT INTO conversations (id, kind, peer_account_id, created_at, updated_at) VALUES ('b', 'direct', ?1, 0, 0)",
+                [BOT],
+            )?;
+            assert!(i.store_bot(&dto(BOT), Some("active"))?);
+            assert!(i.is_bot(BOT));
+            assert_eq!(i.bot_info(BOT)?.unwrap().state, "active");
+            // Its own messages do not turn it into an account.
+            i.db.borrow().conn.execute(
+                "INSERT INTO messages (id, conversation_id, sender_account_id, outgoing, kind, body, status, sent_at, received_at)
+                 VALUES ('m2', 'b', ?1, 0, 'text', 'hi', 'received', 1, 1)",
+                [BOT],
+            )?;
+            assert!(i.store_bot(&dto(BOT), None)?);
+            assert!(i.is_bot(BOT));
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

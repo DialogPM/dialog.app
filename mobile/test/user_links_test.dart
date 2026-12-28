@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:chatapp/features/groups/invite_pages.dart';
 import 'package:chatapp/services/user_links.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -74,5 +75,46 @@ void main() {
       expect(manifest, contains('android:scheme="dialog" android:host="join"'));
       expect(manifest, contains('android:scheme="dialog" android:host="u"'));
     });
+  });
+
+  group('iOS', () {
+    test('the dialog:// scheme is registered and Flutter does not route links itself', () {
+      final info = File('ios/Runner/Info.plist').readAsStringSync();
+      expect(info, matches(RegExp(r'<key>CFBundleURLSchemes</key>\s*<array>\s*<string>dialog</string>')));
+      expect(info, matches(RegExp(r'<key>FlutterDeepLinkingEnabled</key>\s*<false/>')));
+    });
+
+    test('the web links are associated with the app, on the same host as here', () {
+      final entitlements = File('ios/Runner/Runner.entitlements').readAsStringSync();
+      expect(
+        entitlements,
+        matches(RegExp('<key>com.apple.developer.associated-domains</key>\\s*<array>\\s*<string>applinks:$kUserLinkHost</string>')),
+      );
+      // The site is not in the repository: checked only where it is present.
+      final site = File('../site/build.py');
+      if (site.existsSync()) {
+        expect(site.readAsStringSync(), contains('IOS_LINKS = [{"/": "/@*"}, {"/": "/join/*", "#": "?*"}]'));
+      }
+    });
+
+    test('the native side has the channel', () {
+      final swift = File('ios/Runner/AppDelegate.swift').readAsStringSync();
+      expect(swift, contains('FlutterMethodChannel(name: "dialog/links"'));
+      expect(swift, contains('registrar.addSceneDelegate(LinkChannel.shared)'));
+    });
+  });
+
+  test('the first link is asked for once, and a platform without links is fine', () async {
+    final messenger = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    const channel = MethodChannel('dialog/links');
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    await UserLinks().start();
+    expect(calls, ['initial']);
+    messenger.setMockMethodCallHandler(channel, null);
+    await UserLinks().start(); // MissingPluginException is swallowed.
   });
 }

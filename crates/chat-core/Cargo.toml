@@ -45,7 +45,16 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "fs", "net", "io-util"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+# The user's SOCKS5 proxy (src/proxy.rs); a browser has no use for it.
+reqwest = { version = "0.12", default-features = false, features = ["socks"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "watchos")))'.dependencies]
 rusqlite = { version = "0.39", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+# The Apple Watch (watch/core): OpenSSL has no build for watchOS, so SQLCipher takes its
+# ciphers from the system's CommonCrypto there. The file format is the same.
+[target.'cfg(target_os = "watchos")'.dependencies]
+rusqlite = { version = "0.39", features = ["bundled-sqlcipher"] }
 
 # The browser (web client, crates/chat-web): one thread, the browser's fetch and WebSocket,
 # SQLite with SQLite3MultipleCiphers on OPFS (src/platform/web.rs).
@@ -100,3 +109,24 @@ required-features = ["insecure-test-hooks"]
 name = "e2e_view_once_text"
 required-features = ["insecure-test-hooks"]
 
+
+# The messaging findings of the review of 17 December 2026: a member with a modified client.
+[[test]]
+name = "evil_server_messaging_2026_12_17"
+required-features = ["insecure-test-hooks"]
+
+# Write what a modified client or a hostile server would into a group's call link
+# (engine/call_links.rs `insecure_*`).
+[[test]]
+name = "e2e_call_regressions"
+required-features = ["insecure-test-hooks"]
+
+[[test]]
+name = "evil_server_call_links"
+required-features = ["insecure-test-hooks"]
+
+# Large calls: forged presences and keys, failed key sends, the room after a removal
+# (engine/group_calls.rs `insecure_*`).
+[[test]]
+name = "e2e_large_calls_keys"
+required-features = ["insecure-test-hooks"]

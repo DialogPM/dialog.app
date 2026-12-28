@@ -25,7 +25,9 @@ import '../../util/conference.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
+import '../../widgets/link_qr.dart';
 import '../../widgets/ui.dart';
+import '../calls/pre_join.dart' show openPreJoin;
 
 int _now() => DateTime.now().millisecondsSinceEpoch;
 
@@ -394,6 +396,8 @@ class ConferenceCreatedPage extends StatelessWidget {
             ),
           ]),
           const SizedBox(height: 10),
+          Btn(label: context.t('mobile.qrShow'), icon: 'qr', kind: BtnKind.secondary, onPressed: () => unawaited(showLinkQr(context, title: c.title, link: link))),
+          const SizedBox(height: 10),
           Text(context.t('mobile.conf.linkHint', args: {'max': c.maxPeople}), style: ts(13, color: t.muted, height: 1.4)),
           const SizedBox(height: 18),
         ],
@@ -482,6 +486,7 @@ class _ConferenceBannerState extends ConsumerState<ConferenceBanner> {
     showActionSheet(context, title: c.title, actions: [
       SheetAction(label: context.t('mobile.conf.copyLink'), icon: 'copy', hidden: link == null, onTap: () => unawaited(_copyLink(link!))),
       SheetAction(label: context.t('mobile.conf.shareLink'), icon: 'share', hidden: link == null, onTap: () => _shareLink(link!, c.title)),
+      SheetAction(label: context.t('mobile.qrShow'), icon: 'qr', hidden: link == null, onTap: () => unawaited(showLinkQr(context, title: c.title, link: link!))),
       SheetAction(label: context.t('mobile.conf.replaceLink'), icon: 'refresh', hidden: over, onTap: () => unawaited(_replaceLink())),
       SheetAction(label: context.t('mobile.conf.cancelAction'), icon: 'x', danger: true, hidden: over, onTap: () => unawaited(_cancel())),
     ]);
@@ -546,7 +551,7 @@ class _ConferenceBannerState extends ConsumerState<ConferenceBanner> {
                   icon: 'phone',
                   height: 38,
                   expand: false,
-                  onPressed: canStart ? () => unawaited(startGroupCall(id)) : null,
+                  onPressed: canStart ? () => openPreJoin(id) : null,
                 ),
               ],
               if (admin && (link != null || !over))

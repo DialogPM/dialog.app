@@ -8,6 +8,7 @@ import 'package:chatapp/features/conversation/pinned_bar.dart';
 import 'package:chatapp/l10n/i18n.dart';
 import 'package:chatapp/theme/app_theme.dart';
 import 'package:chatapp/theme/tokens.dart';
+import 'package:chatapp/util/format.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +74,32 @@ void main() {
     store.set((d) => d.copyWith(pinsVersion: d.pinsVersion + 1));
     await tester.pumpAndSettle();
     expect(find.text('Pinned message'), findsOneWidget);
+  });
+
+  testWidgets('where only admins pin, members see the bar without unpinning', (tester) async {
+    container = ProviderContainer();
+    backend = Backend((cmd, req) async {
+      if (cmd == 'pinned_messages') return jsonEncode([_msg('m3', 'third', pinnedUntil: 253402300799000)]);
+      return 'null';
+    }, const Stream.empty());
+    final group = Conversation.fromJson({
+      'id': 'c1', 'kind': 'group', 'title': 'Team', 'is_admin': false, 'can_pin': false, 'left': false, 'unread_count': 0,
+      'archived': false, 'pinned': false, 'disappearing_seconds': 0, 'blocked': false, 'updated_at': 1,
+    });
+    expect(group.canPin, isFalse);
+    expect(_conv.canPin, isTrue, reason: 'an older core does not say: pinning is allowed');
+    store.upsertConversation(group);
+    await tester.pumpWidget(_app(Scaffold(body: Column(children: [PinnedBar(conv: group)]))));
+    await tester.pumpAndSettle();
+    expect(find.text('Pinned message'), findsOneWidget);
+    expect(find.byTooltip('Unpin'), findsNothing);
+  });
+
+  test('a pin leaves a notice in the chat', () {
+    SystemEvent ev(String actor) => SystemEvent.fromJson({'type': 'message_pinned', 'actor_name': actor, 'target_names': [], 'value': 'm3'});
+    expect(systemText(ev('Ana'), 'en'), '\u2068Ana\u2069 pinned a message');
+    expect(systemText(ev('You'), 'en'), 'You pinned a message');
+    expect(systemText(ev('Ana'), 'ro'), '\u2068Ana\u2069 a fixat un mesaj');
   });
 
   testWidgets('starred page lists stars and unstars', (tester) async {

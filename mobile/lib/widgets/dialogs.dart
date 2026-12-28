@@ -139,13 +139,16 @@ Future<bool> showConfirm(
   return ok == true;
 }
 
-/// Radio list + OK/Cancel; returns the chosen value.
+/// Radio list + OK/Cancel; returns the chosen value. [preview] draws a small picture in front of
+/// each label; [sections] puts a heading (and a line under it) above the option of that value.
 Future<String?> showOptions(
   BuildContext context, {
   required String title,
   String? description,
   required List<(String value, String label)> options,
   required String initial,
+  Widget Function(String value)? preview,
+  Map<String, (String label, String? hint)> sections = const {},
 }) {
   return showAppDialog<String>(context, title: title, builder: (ctx) {
     var value = initial;
@@ -153,17 +156,23 @@ Future<String?> showOptions(
       final t = ctx.tk;
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (description != null) ...[Text(description, style: ts(13.5, color: t.muted, height: 1.45)), const SizedBox(height: 8)],
-        for (final o in options)
+        for (final o in options) ...[
+          if (sections[o.$1] case (final label, final hint)) ...[
+            Padding(padding: const EdgeInsets.only(left: 4, top: 10, bottom: 4), child: Eyebrow(label)),
+            if (hint != null) Padding(padding: const EdgeInsets.only(left: 4, bottom: 4), child: Text(hint, style: ts(12.5, color: t.muted, height: 1.4))),
+          ],
           Tap(
             onTap: () => setState(() => value = o.$1),
             radius: BorderRadius.circular(10),
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 11),
+            padding: EdgeInsets.symmetric(horizontal: 4, vertical: preview == null ? 11 : 6),
             child: Row(children: [
               RadioDot(on: value == o.$1),
               const SizedBox(width: 12),
-              Text(o.$2, style: ts(14.5, weight: 550, color: t.ink)),
+              if (preview != null) ...[preview(o.$1), const SizedBox(width: 12)],
+              Expanded(child: Text(o.$2, style: ts(14.5, weight: 550, color: t.ink))),
             ]),
           ),
+        ],
         const SizedBox(height: 12),
         DialogActions(children: [
           Btn(label: ctx.t('common.cancel'), kind: BtnKind.secondary, height: 42, expand: false, onPressed: () => Navigator.of(ctx).pop()),

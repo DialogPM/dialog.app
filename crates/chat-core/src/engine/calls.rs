@@ -6,22 +6,37 @@
 //! conversation.
 //!
 //! Calls from accounts whose conversation is not accepted (message requests, see
-//! engine/requests.rs) never ring: the offer becomes a missed call and the caller is told
-//! `hangup` with reason `need_permission`. Offers from such strangers are also limited per
+//! engine/requests.rs): the first `STRANGER_CALLS` of each caller ring, so that someone new can
+//! reach us; after them the offer becomes a missed call and the caller is told `hangup` with
+//! reason `need_permission`. With "calls from: accepted" (engine/call_settings.rs) none of
+//! them rings: every offer is handled like one over that limit. With this device's open line
+//! on (engine/open_line.rs, for programs that take calls) all of them ring, past the limit
+//! too, unless "calls from: accepted" is set. Offers from such strangers are also limited per
 //! caller, so nobody can flood the call history; accepted conversations are never limited.
 //!
-//! Do not disturb (engine/dnd.rs): offers do not ring and become missed calls, and nothing goes
+//! Do not disturb (engine/dnd.rs), a notification profile that does not allow the caller
+//! (engine/notification_profiles.rs) and a muted chat whose calls do not ring
+//! (engine/chat_alerts.rs): offers do not ring and become missed calls, and nothing goes
 //! back to the caller, whose ring timeout ends the call.
 //!
 //! Calls turned off (engine/call_settings.rs): offers do not ring and leave no history; the
-//! caller's device is told `hangup` with reason `calls_disabled`. Relay-only calls: every call
-//! event says `relay`, and what we send carries relay candidates only.
+//! caller's device is told `hangup` with reason `calls_disabled`. Relay-only calls (the user's
+//! setting, unless the server's policy decides: `calls_relay_only`): every call event says
+//! `relay`, and what we send carries relay candidates only. The same goes for the calls with
+//! people who are not our contacts while the server's `calls_relay_strangers` setting is on
+//! (`relays_stranger`, engine/call_settings.rs); it is off by default.
+//!
+//! Auto-answer (engine/auto_answer.rs, this device only): an offer from a caller the user chose
+//! says `auto_answer` on its `call_signal` event and the UI answers it without a tap. Such an
+//! offer is not silenced by do not disturb, a notification profile or a muted chat; every
+//! other check above still applies to it.
 
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::group_calls::{REACTIONS_PER_WINDOW, REACTION_WINDOW_MS};
 use super::send::Job;
 use super::{call_checks, Inner};
 use crate::content::{CallSignal, Content};
@@ -49,7 +64,12 @@ const SIGNAL_MAX_AGE_MS: i64 = 120_000;
 /// joins that group call and ends this one once the two are connected there; a device from
 /// before this drops the signal and the call simply goes on. What a device can do travels in
 /// the call's offer / answer (`caps`: "camera", "group"), which the core passes through.
-const KINDS: &[&str] = &["offer", "answer", "ice", "ringing", "hangup", "busy", "media", "reoffer", "renegotiate", "screen", "move"];
+/// "react": an emoji reaction during the call (`{"emoji"}`, exactly one emoji), to the device
+/// of the call; at most `REACTIONS_PER_WINDOW` per sender device in `REACTION_WINDOW_MS`
+/// (engine/group_calls.rs), the rest is dropped. A device from before this drops it.
+const KINDS: &[&str] = &["offer", "answer", "ice", "ringing", "hangup", "busy", "media", "reoffer", "renegotiate", "screen", "move", "react"];
+/// A reaction older than this (server time) is not shown anymore.
+const REACTION_MAX_AGE_MS: i64 = 10_000;
 /// "unavailable": the callee does not accept calls (hangup reason `calls_disabled`).
 const STATUSES: &[&str] = &["answered", "missed", "declined", "busy", "failed", "cancelled", "unavailable"];
 /// New calls (distinct call ids) accepted per stranger (conversation not accepted) in
@@ -85,6 +105,14 @@ pub struct RecordCallRequest {
     #[serde(default)]
     pub duration_ms: i64,
     pub started_at: i64,
+    /// An answered call whose connection was lost and did not come back ("Call dropped").
+    /// Kept in the entry's value only when true, so older versions show it as answered.
+    #[serde(default)]
+    pub dropped: bool,
+    /// A video call. Optional: without it the core uses what the call's offer said
+    /// (`call_video`), and an audio call when it never saw the offer.
+    #[serde(default)]
+    pub video: Option<bool>,
 }
 
 /// How a call was, as the person answered when the app asked (`POST /v1/calls/feedback`).
@@ -102,6 +130,37 @@ pub struct CallFeedbackRequest {
     /// The app's version ("0.2.18").
     #[serde(default)]
     pub version: Option<String>,
+    /// Technical statistics of the call (only when the person ticked "Include technical call
+    /// statistics"): medians and percentiles of round trip, jitter and loss, freezes, relayed,
+    /// codecs, duration and how it ended; from layout 2 also how long the call took to connect,
+    /// how it was routed (candidate types, never addresses), the type of network and the
+    /// device's model and system. No identifiers, no addresses; the server checks every field
+    /// and keeps only daily totals per range. A server that refuses layout 2 gets layout 1.
+    #[serde(default)]
+    pub stats: Option<Value>,
+}
+
+/// Largest statistics object passed on with a rating (serialized).
+const MAX_FEEDBACK_STATS: usize = 2048;
+
+/// The fields of the first layout of the statistics (`v` 1): what a server from before the
+/// second layout accepts. Layout 2 adds how the connection was set up and routed, the type of
+/// network and the device's model and system.
+const FEEDBACK_STATS_V1: &[&str] = &[
+    "v", "duration_s", "rtt_p50", "rtt_p90", "jitter_p50", "jitter_p90", "loss_p50", "loss_p90", "freezes", "freeze_s", "relayed",
+    "audio_codec", "video_codec", "video_down", "video_step_max", "video_reduced_s", "end", "samples",
+];
+
+/// The statistics in the first layout: only its fields, `v` 1. None when they already are.
+fn feedback_stats_v1(stats: &Value) -> Option<Value> {
+    let obj = stats.as_object()?;
+    if obj.get("v").and_then(Value::as_u64) == Some(1) {
+        return None;
+    }
+    let mut out: serde_json::Map<String, Value> =
+        obj.iter().filter(|(k, _)| FEEDBACK_STATS_V1.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    out.insert("v".into(), json!(1));
+    Some(Value::Object(out))
 }
 
 /// Payload of the `call_signal` event.
@@ -115,14 +174,38 @@ pub struct CallSignalEvent {
     pub data: Value,
     /// Sent by one of our own devices (e.g. answered or declined there).
     pub from_me: bool,
-    /// The caller is not in our contacts, or we take calls through the relay only
-    /// (engine/call_settings.rs): media must go through the TURN relay only
+    /// Our calls go through the relay only (`calls_relay_only`), or the server relays the calls
+    /// with strangers and the caller is not in our contacts (engine/call_settings.rs): media must go through the TURN relay only
     /// (iceTransportPolicy "relay"), so the peer does not learn our IP address.
     pub relay: bool,
+    /// Answer this offer without asking (engine/auto_answer.rs). Only ever true on an "offer"
+    /// from someone else.
+    pub auto_answer: bool,
+    /// With `auto_answer`: answer with the camera on (false: the microphone only, even when the
+    /// call is a video call). False whenever `auto_answer` is.
+    pub auto_answer_video: bool,
 }
 
 fn valid_call_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Call statistics sent with a rating: a small flat object of numbers, booleans and short
+/// strings (the server checks each field); anything else is left out of the rating.
+fn valid_feedback_stats(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else { return false };
+    obj.len() <= 40
+        && obj.values().all(|x| match x {
+            Value::Number(_) | Value::Bool(_) | Value::Null => true,
+            Value::String(s) => s.len() <= 64,
+            _ => false,
+        })
+        && serde_json::to_string(v).is_ok_and(|s| s.len() <= MAX_FEEDBACK_STATS)
+}
+
+/// The offer of a video call says so (store/calls.ts sends `{"sdp", "video", "caps"}`).
+fn offer_is_video(data: &Value) -> bool {
+    data.get("video").and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// A "move" names a group and the call started in it.
@@ -157,7 +240,11 @@ impl Inner {
             }
         }
         let mut data = req.data;
-        if !req.to_own_devices && self.relay_only() {
+        // Our calls are relay-only, or the server relays the calls with strangers and the peer is
+        // not our contact (a message request, someone we called without adding them): only
+        // relay candidates leave, so the peer never learns our IP address. The UIs ask WebRTC
+        // for relay candidates only in both cases.
+        if !req.to_own_devices && (self.calls_relay_only() || self.relays_stranger(&to)) {
             match req.kind.as_str() {
                 "offer" | "answer" | "reoffer" | "renegotiate" => data = call_checks::relay_only_sdp_signal(&data),
                 "ice" => match call_checks::relay_only_ice_signal(&data) {
@@ -169,11 +256,20 @@ impl Inner {
         }
         // A restart, a renegotiation or a move is for the device of the call in progress, never a
         // broadcast.
-        if matches!(req.kind.as_str(), "reoffer" | "renegotiate" | "move") && (req.to_own_devices || req.target_device.is_none()) {
+        if matches!(req.kind.as_str(), "reoffer" | "renegotiate" | "move" | "react") && (req.to_own_devices || req.target_device.is_none()) {
             return Err(CoreError::invalid("a call restart needs its target device"));
+        }
+        if req.kind == "react" {
+            data = call_checks::clean_reaction(&data).ok_or_else(|| CoreError::invalid("a reaction is one emoji"))?;
+            if !self.call_burst_ok("out:react", &to, REACTIONS_PER_WINDOW, REACTION_WINDOW_MS) {
+                return Err(CoreError::new(ErrorCode::RateLimited, "too many reactions"));
+            }
         }
         if req.kind == "move" && !valid_move(&data) {
             return Err(CoreError::invalid("invalid call signal"));
+        }
+        if req.kind == "offer" && !req.to_own_devices {
+            self.remember_call_video(&req.call_id, offer_is_video(&data));
         }
         let signal = CallSignal { call_id: req.call_id, kind: req.kind, data, target_device: req.target_device, group_id: None };
         // Stored by the server (not "online only"): a callee that is briefly offline still
@@ -197,8 +293,12 @@ impl Inner {
         match s.kind.as_str() {
             "offer" | "answer" | "reoffer" | "renegotiate" if !call_checks::valid_sdp_signal(&s.data) => return Ok(()),
             // A restart or a renegotiation names the device of the call in progress.
-            "reoffer" | "renegotiate" | "move" if s.target_device.is_none() => return Ok(()),
+            "reoffer" | "renegotiate" | "move" | "react" if s.target_device.is_none() => return Ok(()),
             "move" if !valid_move(&s.data) => return Ok(()),
+            "react" => match call_checks::clean_reaction(&s.data) {
+                Some(data) => s.data = data,
+                None => return Ok(()),
+            },
             "ice" => match call_checks::clean_ice_signal(&s.data) {
                 Some(data) => s.data = data,
                 None => return Ok(()),
@@ -208,6 +308,11 @@ impl Inner {
         let from_me = from == session.account.account_id;
         if from_me && s.kind != "hangup" && s.kind != "answer" {
             return Ok(());
+        }
+        // Answered on another of our devices: an offer that arrived here too late was recorded as
+        // missed (below); it was not, for the call log and its badge.
+        if from_me && s.kind == "answer" {
+            self.call_answered_elsewhere(&s.call_id)?;
         }
         if !from_me && self.is_blocked(from) {
             return Ok(());
@@ -234,23 +339,47 @@ impl Inner {
             return Ok(());
         }
         let conversation_id = if from_me { None } else { Some(self.ensure_direct_conversation(from, false).await?) };
+        if s.kind == "offer" {
+            self.remember_call_video(&s.call_id, offer_is_video(&s.data));
+        }
         if s.kind == "offer" && age > OFFER_MAX_AGE_MS {
             if let Some(conv) = &conversation_id {
                 self.record_call_message(conv, &s.call_id, from, "missed", 0, sent_at)?;
             }
             return Ok(());
         }
-        if age > SIGNAL_MAX_AGE_MS {
+        if age > SIGNAL_MAX_AGE_MS || (s.kind == "react" && age > REACTION_MAX_AGE_MS) {
+            return Ok(());
+        }
+        // Auto-answer, decided once for this offer: `Some(video)` when the device answers it by
+        // itself. Such a call is not silenced below (it still has to ring at all).
+        let auto_answer = if !from_me && s.kind == "offer" { self.auto_answer_offer(from) } else { None };
+        if s.kind == "react" && !self.call_burst_ok("react", &format!("{from}:{device}"), REACTIONS_PER_WINDOW, REACTION_WINDOW_MS) {
             return Ok(());
         }
         // Message request: the first calls ring (STRANGER_CALLS), relayed, so that someone new
-        // can reach us by calling. After them the call does not ring: the caller learns it
-        // needs permission (no `ringing`/`busy` that would tell it more), and other signals
-        // from it mean nothing to us. With do-not-disturb on nothing rings and none is used up.
+        // can reach us by calling (unless only accepted chats may ring). After them the call
+        // does not ring: the caller learns it needs permission (no `ringing`/`busy` that would tell it more), and other signals
+        // from it mean nothing to us. With do-not-disturb on nothing rings and none is used up
+        // (unless the call is answered by itself).
         let request = conversation_id.as_deref().filter(|c| !self.conversation_accepted_id(c));
         let rings = match s.kind.as_str() {
             _ if request.is_none() => true,
-            "offer" => !self.dnd_active() && self.stranger_call_rings(from, &s.call_id),
+            // Calls from accepted chats only: a stranger's offer never rings and uses up nothing.
+            // The account owner's choice, so it also wins over this device's open line.
+            "offer" if self.calls_from_accepted_only() => false,
+            // Open line (engine/open_line.rs): every call rings. The first ones are still
+            // counted, so that with the open line turned off later the caller is where the usual
+            // rule would have left them. Do not disturb and the like are handled below, as for
+            // an accepted chat: a missed call, and no `need_permission` to the caller.
+            "offer" if self.open_line() => {
+                if auto_answer.is_some() || !self.call_silenced(None) {
+                    self.stranger_call_rings(from, &s.call_id);
+                }
+                true
+            }
+            "offer" => (auto_answer.is_some() || !self.call_silenced(None)) && self.stranger_call_rings(from, &s.call_id),
+            _ if self.open_line() => true,
             _ => self.stranger_calls(from).iter().any(|c| *c == s.call_id),
         };
         if let Some(conv) = request.filter(|_| !rings) {
@@ -267,13 +396,16 @@ impl Inner {
             }
             return Ok(());
         }
-        if s.kind == "offer" && !from_me && self.dnd_active() {
+        // Do not disturb, a notification profile that does not allow the chat, or a muted chat
+        // whose calls do not ring (engine/chat_alerts.rs): a missed call, nothing rings. Not for
+        // a call answered by itself: the device was set up to answer it.
+        if s.kind == "offer" && !from_me && auto_answer.is_none() && self.call_silenced(conversation_id.as_deref()) {
             if let Some(conv) = &conversation_id {
                 self.record_call_message(conv, &s.call_id, from, "missed", 0, sent_at)?;
             }
             return Ok(());
         }
-        let relay = !from_me && (self.relay_only() || !self.is_contact(from));
+        let relay = !from_me && (self.calls_relay_only() || self.relays_stranger(from));
         self.emit(
             "call_signal",
             &CallSignalEvent {
@@ -285,6 +417,8 @@ impl Inner {
                 data: s.data,
                 from_me,
                 relay,
+                auto_answer: auto_answer.is_some(),
+                auto_answer_video: auto_answer.unwrap_or(false),
             },
         );
         Ok(())
@@ -334,23 +468,86 @@ impl Inner {
             return Err(CoreError::invalid("invalid call record"));
         }
         self.conversation_row(&req.conversation_id)?;
-        self.record_call_message(
-            &req.conversation_id,
-            &req.call_id,
-            &req.caller_account_id,
-            &req.status,
-            req.duration_ms.max(0),
-            req.started_at,
-        )
+        let video = req.video.unwrap_or_else(|| self.call_video.borrow().get(&req.call_id).copied().unwrap_or(false));
+        let mut req = req;
+        req.duration_ms = req.duration_ms.max(0);
+        let dropped = req.dropped && req.status == "answered";
+        self.record_call_message_as(&req.conversation_id, &req.call_id, &req.caller_account_id, &req.status, req.duration_ms, req.started_at, video, dropped)
+    }
+
+    /// Whether the offer of a call says video (`{"video": true}`, store/calls.ts).
+    pub(super) fn remember_call_video(&self, call_id: &str, video: bool) {
+        let mut calls = self.call_video.borrow_mut();
+        // Only the calls of the last moments matter: the record follows the call's end.
+        if calls.len() >= 64 {
+            calls.clear();
+        }
+        calls.insert(call_id.to_string(), video);
+    }
+
+    fn record_call_message(&self, conv: &str, call_id: &str, caller: &str, status: &str, duration_ms: i64, at: i64) -> Result<()> {
+        let video = self.call_video.borrow().get(call_id).copied().unwrap_or(false);
+        self.record_call_message_as(conv, call_id, caller, status, duration_ms, at, video, false)
     }
 
     /// Call history entry in the conversation (one per call; later records are ignored). In a
     /// chat with disappearing messages it disappears too, the chat's timer after it was
-    /// recorded: a call is part of the conversation like a message.
-    fn record_call_message(&self, conv: &str, call_id: &str, caller: &str, status: &str, duration_ms: i64, at: i64) -> Result<()> {
-        let value = json!({ "status": status, "duration_ms": duration_ms }).to_string();
-        let timer = self.conversation_row(conv).map(|c| c.disappearing_seconds).unwrap_or(0);
-        self.insert_system_message_expiring(conv, "call", Some(caller.to_string()), vec![], Some(value), Some(format!("call-{call_id}")), at, timer)
+    /// recorded: a call is part of the conversation like a message. The call log
+    /// (engine/call_log.rs) is made of these entries; a call from before the log was cleared
+    /// (on any of our devices) is not recorded again. A new missed call is announced
+    /// (`missed_call`) for the apps' notification. `dropped`: see RecordCallRequest.
+    #[allow(clippy::too_many_arguments)]
+    fn record_call_message_as(&self, conv: &str, call_id: &str, caller: &str, status: &str, duration_ms: i64, at: i64, video: bool, dropped: bool) -> Result<()> {
+        if at <= self.call_log_cleared_at() {
+            return Ok(());
+        }
+        let id = format!("call-{call_id}");
+        let fresh = self.message_row(&format!("sys-{id}"))?.is_none();
+        let mut value = json!({ "status": status, "duration_ms": duration_ms, "video": video });
+        // An answered call whose connection was lost ("Call dropped"); only when true, so
+        // older versions show it as answered.
+        if dropped {
+            value["dropped"] = Value::Bool(true);
+        }
+        let value = value.to_string();
+        let row = self.conversation_row(conv)?;
+        self.insert_system_message_expiring(conv, "call", Some(caller.to_string()), vec![], Some(value), Some(id), at, row.disappearing_seconds)?;
+        if fresh {
+            let me = self.me().unwrap_or_default();
+            if status == "missed" && caller != me && row.kind == "direct" {
+                self.emit(
+                    "missed_call",
+                    &json!({ "conversation_id": conv, "account_id": caller, "call_id": call_id, "video": video, "at": at }),
+                );
+            }
+            self.emit_call_log();
+        }
+        Ok(())
+    }
+
+    /// A call this device recorded as missed (its offer came too late) was answered on another
+    /// of our devices: the entry says answered (no duration known here).
+    pub(super) fn call_answered_elsewhere(&self, call_id: &str) -> Result<()> {
+        if !valid_call_id(call_id) {
+            return Ok(());
+        }
+        let id = format!("sys-call-{call_id}");
+        let Some(row) = self.message_row(&id)? else { return Ok(()) };
+        let Some(mut system) = row.system.filter(|s| s.kind == "call") else { return Ok(()) };
+        let mut value: Value = system.value.as_deref().and_then(|v| serde_json::from_str(v).ok()).unwrap_or_else(|| json!({}));
+        if value.get("status").and_then(Value::as_str) != Some("missed") {
+            return Ok(());
+        }
+        value["status"] = json!("answered");
+        system.value = Some(value.to_string());
+        self.db.borrow().conn.execute(
+            "UPDATE messages SET system_json = ?2 WHERE id = ?1",
+            rusqlite::params![id, serde_json::to_string(&system)?],
+        )?;
+        self.emit_message(&id, false);
+        self.vault_put_message(&id);
+        self.emit_call_log();
+        Ok(())
     }
 
     /// Sends the rating of a call. The server keeps only the day's totals: it does not record
@@ -361,8 +558,21 @@ impl Inner {
         }
         let s = self.session()?;
         let version = req.version.filter(|v| crate::model::is_plain_version(v));
-        let body = json!({ "stars": req.stars, "video": req.video, "issues": req.issues, "version": version });
-        s.api.post::<_, Value>("/v1/calls/feedback", &body).await.map(|_| ())
+        let mut body = json!({ "stars": req.stars, "video": req.video, "issues": req.issues, "version": version });
+        let stats = req.stats.filter(valid_feedback_stats);
+        let older = stats.as_ref().and_then(feedback_stats_v1);
+        if let Some(stats) = stats {
+            body["stats"] = stats;
+        }
+        match (s.api.post::<_, Value>("/v1/calls/feedback", &body).await, older) {
+            // A server from before the second layout refuses its fields (400): once more, the
+            // same rating with only the first layout's.
+            (Err(e), Some(older)) if e.code == ErrorCode::InvalidInput => {
+                body["stats"] = older;
+                s.api.post::<_, Value>("/v1/calls/feedback", &body).await.map(|_| ())
+            }
+            (r, _) => r.map(|_| ()),
+        }
     }
 
     /// ICE servers (STUN/TURN with short-lived credentials) from our server.
@@ -408,6 +618,8 @@ mod tests {
                 status: "missed".into(),
                 duration_ms: 0,
                 started_at: now_ms(),
+                dropped: false,
+                video: None,
             };
             let before = now_ms();
             i.record_call(record("timed", "aaaa-1"))?;
@@ -423,5 +635,65 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    /// A dropped call keeps `dropped` in its entry; an ordinary one does not have the field.
+    #[tokio::test]
+    async fn dropped_calls_are_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::start(CoreConfig {
+            data_dir: dir.path().to_path_buf(),
+            db_key: [5u8; 32],
+            default_server_url: String::new(),
+            platform: "test".into(),
+            events: Arc::new(NoEvents),
+        })
+        .unwrap();
+        core.run(|i| async move {
+            i.db.borrow().conn.execute_batch("INSERT INTO conversations (id, kind, created_at, updated_at) VALUES ('c', 'direct', 0, 0);")?;
+            let record = |call: &str, status: &str, dropped: bool| RecordCallRequest {
+                conversation_id: "c".into(),
+                call_id: call.into(),
+                caller_account_id: "11111111-1111-4111-8111-111111111111".into(),
+                status: status.into(),
+                duration_ms: 65_000,
+                started_at: now_ms(),
+                dropped,
+                video: None,
+            };
+            i.record_call(record("aaaa-1", "answered", true))?;
+            i.record_call(record("bbbb-2", "answered", false))?;
+            // Only an answered call can drop.
+            i.record_call(record("cccc-3", "failed", true))?;
+            let value = |id: &str| -> Value { serde_json::from_str(i.message_row(id).unwrap().unwrap().system.unwrap().value.as_deref().unwrap()).unwrap() };
+            assert_eq!(value("sys-call-aaaa-1")["dropped"], true);
+            assert!(value("sys-call-bbbb-2").get("dropped").is_none());
+            assert!(value("sys-call-cccc-3").get("dropped").is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn feedback_stats_are_small_and_flat() {
+        assert!(valid_feedback_stats(&json!({"v": 1, "rtt_p50": 80, "relayed": true, "audio_codec": "opus", "video_codec": null})));
+        assert!(!valid_feedback_stats(&json!([1, 2])));
+        assert!(!valid_feedback_stats(&json!({"nested": {"a": 1}})));
+        assert!(valid_feedback_stats(&json!({"v": 2, "device": "Pixel 8 Pro", "os": "Android 14"})));
+        assert!(!valid_feedback_stats(&json!({"device": "x".repeat(65)})));
+        let many: serde_json::Map<String, Value> = (0..41).map(|n| (format!("k{n}"), json!(n))).collect();
+        assert!(!valid_feedback_stats(&Value::Object(many)));
+    }
+
+    /// For a server from before layout 2: the same statistics with only the first layout's
+    /// fields; nothing to retry when they already are in it.
+    #[test]
+    fn feedback_stats_fall_back_to_the_first_layout() {
+        let v2 = json!({"v": 2, "duration_s": 30, "rtt_p50": 80, "relayed": true, "end": "dropped", "role": "caller",
+            "setup_ms": 2400, "path": "relay", "relay_proto": "udp", "net": "wifi", "device": "Pixel 8", "os": "Android 14"});
+        assert_eq!(feedback_stats_v1(&v2), Some(json!({"v": 1, "duration_s": 30, "rtt_p50": 80, "relayed": true, "end": "dropped"})));
+        assert_eq!(feedback_stats_v1(&json!({"v": 1, "rtt_p50": 80})), None);
+        assert_eq!(feedback_stats_v1(&json!([1])), None);
     }
 }

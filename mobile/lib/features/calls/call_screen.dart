@@ -7,22 +7,30 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../app/globals.dart';
 import '../../app/nav.dart' show openChat;
 import '../../l10n/i18n.dart';
+import '../../services/screen_share.dart';
 import '../../services/voice_fx.dart';
 import '../../state/call_audio.dart';
 import '../../state/calls.dart';
 import '../../state/events.dart' show appInForeground;
 import '../../state/group_calls.dart';
+import '../../state/store.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/official_badge.dart';
 import '../../widgets/ui.dart';
+import 'audio_output.dart';
+import 'call_extras.dart';
+import 'call_pip_view.dart';
 import 'group_call_screen.dart';
+import 'voice_waves.dart';
 
 const _fg = Color(0xFFF3F7F5);
 const _danger = Color(0xFFE5484D);
@@ -72,8 +80,16 @@ class CallOverlay extends StatelessWidget {
           const GroupCallLayer(),
           // Voice effects panel of either call screen.
           const VoiceFxPanelLayer(),
+          // Reactions and a participant's menu (call_extras.dart).
+          const CallPanelLayer(),
+          // Declining with a message (call_extras.dart).
+          const DeclineReplyLayer(),
+          // Audio output list of either call screen.
+          const AudioOutputPanelLayer(),
           // "Add a person" of the one-to-one call screen.
           const _AddPersonLayer(),
+          // Inside the system's picture-in-picture window: only the other side's picture.
+          const Positioned.fill(child: CallPipView()),
         ]);
       },
     );
@@ -81,7 +97,7 @@ class CallOverlay extends StatelessWidget {
 }
 
 /// Bar on top of the app while a call is minimized (like WhatsApp's): who, how long, and
-/// mute / speaker / hang up. Tapping it reopens the call screen.
+/// mute / audio output / hang up. Tapping it reopens the call screen.
 class _OngoingCallBar extends StatefulWidget {
   const _OngoingCallBar({required this.call});
   final CallState call;
@@ -111,7 +127,9 @@ class _OngoingCallBarState extends State<_OngoingCallBar> {
   @override
   Widget build(BuildContext context) {
     final call = widget.call;
-    final status = call.phase == CallPhase.active && call.connectedAt != null
+    final status = call.reconnecting
+        ? context.t('call.reconnecting')
+        : call.phase == CallPhase.active && call.connectedAt != null
         ? formatDuration(DateTime.now().millisecondsSinceEpoch - call.connectedAt!)
         : context.t(call.phase == CallPhase.connecting ? 'call.connecting' : (call.ringing ? 'call.ringing' : 'call.calling'));
     Widget icon(String name, VoidCallback onTap, {Color? bg, bool rotate = false, String? label}) => Semantics(
@@ -130,7 +148,7 @@ class _OngoingCallBarState extends State<_OngoingCallBar> {
           ),
         );
     return Material(
-      color: Color.lerp(context.tk.accent, const Color(0xFF0B1210), 0.55),
+      color: context.tk.callBar,
       child: SafeArea(
         bottom: false,
         child: SizedBox(
@@ -159,8 +177,7 @@ class _OngoingCallBarState extends State<_OngoingCallBar> {
                 label: context.t(call.muted ? 'call.unmute' : 'call.mute')),
             const SizedBox(width: 8),
             if (!call.videoShown) ...[
-              icon('speaker', () => unawaited(toggleSpeaker()), bg: call.speaker ? Colors.white.withValues(alpha: 0.32) : null,
-                  label: context.t('mobile.call.speaker')),
+              const AudioOutputBarButton(),
               const SizedBox(width: 8),
             ],
             icon('phone', () => unawaited(hangUp()), bg: _danger, rotate: true, label: context.t('call.end')),
@@ -274,6 +291,8 @@ class _CallScreenState extends State<_CallScreen> {
       case CallPhase.connecting:
         return context.t('call.connecting');
       case CallPhase.active:
+        // The connection went down: "Reconnecting…" until it is back (or the call drops).
+        if (call.reconnecting) return context.t('call.reconnecting');
         final since = call.connectedAt ?? DateTime.now().millisecondsSinceEpoch;
         return formatDuration(DateTime.now().millisecondsSinceEpoch - since);
     }
@@ -312,10 +331,26 @@ class _CallScreenState extends State<_CallScreen> {
         const SizedBox(height: 6),
         Text(context.t('call.askedScreen', args: {'name': call.peerName}), style: ts(13, color: _fg.withValues(alpha: 0.75))),
       ],
+      // Sharing this phone's screen (Android), and the peer asking for it.
+      if (call.screenOn) _ScreenShareNotice(text: context.t('call.sharingScreen'), action: context.t('call.stopSharing'), onAction: () => unawaited(stopScreenShare())),
+      if (call.screenRequest && !call.screenOn)
+        _ScreenShareNotice(
+          text: context.t('call.screenRequest', args: {'name': call.peerName}),
+          action: context.t('call.screenRequestShare'),
+          onAction: () => unawaited(answerScreenRequest(true)),
+          secondary: context.t('call.screenRequestNo'),
+          onSecondary: () => unawaited(answerScreenRequest(false)),
+        ),
     ]);
 
     final avatar = Column(mainAxisSize: MainAxisSize.min, children: [
-      Avatar(name: call.peerName, path: call.peerAvatar, seed: call.conversationId, size: 120),
+      // Rings while we speak: the microphone hears us (none while it is muted).
+      VoiceWaves(
+        active: call.phase == CallPhase.active && !call.muted,
+        color: Color.lerp(_fg, accent, 0.4)!,
+        level: localVoiceLevel,
+        child: Avatar(name: call.peerName, path: call.peerAvatar, seed: call.conversationId, size: 120),
+      ),
       if (videoMode && (call.video || call.cameraOn) && call.phase == CallPhase.active && !call.remoteCameraOn) ...[
         const SizedBox(height: 12),
         Text(context.t('call.peerCameraOff'), style: ts(14, color: _fg.withValues(alpha: 0.75))),
@@ -325,6 +360,8 @@ class _CallScreenState extends State<_CallScreen> {
     final actions = incoming
         ? [
             CallButton(icon: 'phone', rotate: true, label: context.t('call.decline'), bg: _danger, onTap: () => unawaited(declineCall())),
+            // Written in the user's name: not with the app locked.
+            if (!appData.locked) CallButton(icon: 'chat', label: context.t('mobile.callReply.button'), onTap: openDeclineReply),
             CallButton(icon: call.video ? 'video' : 'phone', label: context.t('call.accept'), bg: _accept, onTap: () => unawaited(acceptCall())),
           ]
         : [
@@ -346,7 +383,7 @@ class _CallScreenState extends State<_CallScreen> {
             if (call.hasCamera && call.cameraOn)
               CallButton(icon: 'refresh', label: context.t('mobile.call.flip'), onTap: () => unawaited(switchCamera())),
             if (!videoMode)
-              CallButton(icon: 'speaker', label: context.t('mobile.call.speaker'), on: call.speaker, onTap: () => unawaited(toggleSpeaker())),
+              const AudioOutputButton(),
             VoiceFxButton(
               effect: call.voiceEffect,
               denoise: call.denoise,
@@ -406,7 +443,7 @@ class _CallScreenState extends State<_CallScreen> {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color.lerp(accent, const Color(0xFF0D1714), 0.62)!, const Color(0xFF0B1210)],
+                colors: [context.tk.callTop, context.tk.callBg],
               ),
             ),
           ),
@@ -424,7 +461,9 @@ class _CallScreenState extends State<_CallScreen> {
             ),
             child: SafeArea(
               bottom: false,
-              child: Padding(padding: const EdgeInsets.fromLTRB(20, 24, 20, 36), child: header),
+              // Below the row of buttons at the top, which is there in every call but an incoming one:
+              // with five of them the row reaches under the centred "encrypted" line.
+              child: Padding(padding: EdgeInsets.fromLTRB(20, incoming ? 24 : 58, 20, 36), child: header),
             ),
           ),
         ),
@@ -479,8 +518,25 @@ class _CallScreenState extends State<_CallScreen> {
                     tooltip: context.t(call.moving ? 'call.adding' : 'call.addPerson'),
                     onPressed: call.phase != CallPhase.active || call.moving
                         ? null
-                        : () => call.peerCanGroup ? _addPanel.value = true : unawaited(addToCall(const ['-'])),
+                        : () {
+                            // Not over the app lock: the panel lists the contacts.
+                            if (appData.locked) return;
+                            call.peerCanGroup ? _addPanel.value = true : unawaited(addToCall(const ['-']));
+                          },
                     icon: AppIcon('plus', size: 26, color: _fg.withValues(alpha: call.phase != CallPhase.active || call.moving ? 0.45 : (call.peerCanGroup ? 1 : 0.6))),
+                  ),
+                  if (ScreenShare.supported)
+                    IconButton(
+                      key: const ValueKey('call-share-screen'),
+                      tooltip: context.t(call.screenOn ? 'call.stopSharing' : 'call.shareScreen'),
+                      onPressed: !call.inProgress ? null : () => unawaited(call.screenOn ? stopScreenShare() : startScreenShare()),
+                      icon: AppIcon('screenshare', size: 26, color: call.screenOn ? accent : _fg.withValues(alpha: call.inProgress ? 1 : 0.45)),
+                    ),
+                  IconButton(
+                    key: const ValueKey('call-react'),
+                    tooltip: context.t('call.reactions'),
+                    onPressed: call.phase != CallPhase.active ? null : () => openReactions((e) => unawaited(sendCallReaction(e))),
+                    icon: AppIcon('smile', size: 26, color: _fg.withValues(alpha: call.phase != CallPhase.active ? 0.45 : 1)),
                   ),
                   IconButton(
                     tooltip: context.t('call.askScreen'),
@@ -507,6 +563,13 @@ class _CallScreenState extends State<_CallScreen> {
               ),
             ),
           ),
+        // Reactions of both sides float up above the buttons.
+        Positioned(
+          left: 24,
+          right: 24,
+          bottom: 170,
+          child: FloatingReactions(source: callReactions, senders: const {'me', 'peer'}, size: 36),
+        ),
         if (videoMode && call.hasCamera && call.cameraOn && call.localStream != null)
           _pipView(context, CallStreamView(stream: call.localStream!, mirror: true, cover: true)),
         Positioned(
@@ -522,13 +585,50 @@ class _CallScreenState extends State<_CallScreen> {
             child: SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 40, 12, 28),
-                child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: actions),
+                padding: EdgeInsets.fromLTRB(12, videoMode ? 6 : 40, 12, 28),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  // With video the row below has no room for the audio output (the camera
+                  // buttons took it): its small button, above the row.
+                  if (videoMode) const Padding(padding: EdgeInsets.only(bottom: 8), child: AudioOutputBarButton(key: ValueKey('call-audio-output'))),
+                  Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: actions),
+                ]),
               ),
             ),
           ),
         ),
       ]),
+    );
+  }
+}
+
+/// A line under the call's status with a button or two: we share our screen (Stop sharing), or
+/// the peer asks to see it (Share / Not now).
+class _ScreenShareNotice extends StatelessWidget {
+  const _ScreenShareNotice({required this.text, required this.action, required this.onAction, this.secondary, this.onSecondary});
+  final String text;
+  final String action;
+  final VoidCallback onAction;
+  final String? secondary;
+  final VoidCallback? onSecondary;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextButton.styleFrom(foregroundColor: _fg, visualDensity: VisualDensity.compact);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(12)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            const AppIcon('screenshare', size: 15, color: _fg),
+            const SizedBox(width: 8),
+            Flexible(child: Text(text, style: ts(13, color: _fg))),
+            if (secondary != null) TextButton(style: style, onPressed: onSecondary, child: Text(secondary!)),
+            TextButton(style: style, onPressed: onAction, child: Text(action, style: ts(13, weight: 700, color: _fg))),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -548,10 +648,12 @@ class _QualityNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final weak = call.quality != QualityLevel.good;
-    if (call.phase != CallPhase.active || (!weak && !call.autoCameraOff)) return const SizedBox.shrink();
+    if (call.phase != CallPhase.active || (!weak && !call.autoCameraOff && !call.videoReduced)) return const SizedBox.shrink();
     final text = call.autoCameraOff
         ? context.t('call.quality.cameraStopped')
-        : switch (call.qualityWho) {
+        : call.videoReduced
+            ? context.t('call.quality.videoReduced')
+            : switch (call.qualityWho) {
             QualityWho.me => context.t('call.quality.mine'),
             QualityWho.peer => context.t('call.quality.peer', args: {'name': call.peerName}),
             null => context.t('call.quality.weak'),
@@ -636,14 +738,14 @@ class _CallStreamViewState extends State<CallStreamView> {
 /// panel, since the call screens sit above the app's navigator).
 final _addPanel = ValueNotifier<bool>(false);
 
-class _AddPersonLayer extends StatefulWidget {
+class _AddPersonLayer extends ConsumerStatefulWidget {
   const _AddPersonLayer();
 
   @override
-  State<_AddPersonLayer> createState() => _AddPersonLayerState();
+  ConsumerState<_AddPersonLayer> createState() => _AddPersonLayerState();
 }
 
-class _AddPersonLayerState extends State<_AddPersonLayer> {
+class _AddPersonLayerState extends ConsumerState<_AddPersonLayer> {
   final _picked = <String>{};
 
   void _close() {
@@ -653,13 +755,18 @@ class _AddPersonLayerState extends State<_AddPersonLayer> {
 
   @override
   Widget build(BuildContext context) {
+    // An open panel goes away when the app lock comes on.
+    ref.listen(storeProvider.select((s) => s.locked), (_, locked) {
+      if (locked) setState(_close);
+    });
     return ListenableBuilder(
       listenable: Listenable.merge([_addPanel, callState]),
       builder: (context, _) {
         if (!_addPanel.value) return const SizedBox.shrink();
         final call = callState.value;
-        // Closed with the call, or once it is being moved.
-        if (call == null || call.phase != CallPhase.active || call.moving) {
+        // Closed with the call, once it is being moved, or when the app lock comes on (this
+        // layer is drawn above the lock screen).
+        if (call == null || call.phase != CallPhase.active || call.moving || appData.locked) {
           WidgetsBinding.instance.addPostFrameCallback((_) => _close());
           return const SizedBox.shrink();
         }
@@ -671,7 +778,7 @@ class _AddPersonLayerState extends State<_AddPersonLayer> {
             Align(
               alignment: Alignment.bottomCenter,
               child: Material(
-                color: const Color(0xFF16201C),
+                color: ChatTokens.of(context).callSheet,
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
                 child: SafeArea(
                   top: false,
@@ -716,6 +823,7 @@ class _AddPersonLayerState extends State<_AddPersonLayer> {
                                 : () {
                                     final ids = _picked.toList();
                                     _close();
+                                    if (appData.locked) return;
                                     unawaited(addToCall(ids));
                                   },
                             child: Text(context.t('call.addConfirm'), style: ts(15, weight: 700, color: _picked.isEmpty ? _fg.withValues(alpha: 0.4) : _accept)),
@@ -806,7 +914,7 @@ class VoiceFxPanelLayer extends StatelessWidget {
             Align(
               alignment: Alignment.bottomCenter,
               child: Material(
-                color: const Color(0xFF16201C),
+                color: ChatTokens.of(context).callSheet,
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
                 child: SafeArea(
                   top: false,

@@ -403,10 +403,18 @@ async fn full_flow() {
     alice.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
     let elsewhere = alice2.wait_event("answered elsewhere", call_kind("hangup")).await;
     assert_eq!(elsewhere["from_me"], true);
-    // ICE for device 2 only.
+    // ICE for device 2 only. Alice is not in Bob's contacts; the server does not ask for such
+    // calls to be relayed (its default) and Bob has not chosen relay-only calls, so the call
+    // connects like any other: his direct candidate is delivered as it is. The server's
+    // setting turned on is `calls_with_strangers_follow_the_server`.
     let req = signal(&a_acc.account_id, "ice", serde_json::json!({ "candidates": [{ "candidate": "candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host", "sdpMid": "0", "sdpMLineIndex": 0 }] }), Some(a2.device_id), false);
     bob.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
-    alice2.wait_event("targeted ICE", call_kind("ice")).await;
+    let ice = alice2.wait_event("targeted ICE", call_kind("ice")).await;
+    assert_eq!(
+        ice["data"]["candidates"],
+        serde_json::json!([{ "candidate": "candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host", "sdpMid": "0", "sdpMLineIndex": 0 }]),
+        "a direct candidate reaches a non-contact while the server does not relay such calls"
+    );
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(!alice.events.0.lock().unwrap().iter().any(|(n, v)| call_kind("ice")(n, v)), "ICE for another device must be dropped");
     // ICE restart of the call in progress: a targeted "reoffer" (never a broadcast), answered
@@ -1360,8 +1368,8 @@ async fn mentions() {
     assert_eq!(e["message"]["mentions_me"], false);
 }
 
-/// Pinned and starred messages: local only, at most 3 pins per chat, they expire and go
-/// away with their message.
+/// Pinned and starred messages: pins are shared with the chat, at most 3 per chat; stars are
+/// private; both expire (pins by their duration) and go away with their message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pins_and_stars() {
     if server().is_empty() {
@@ -1392,18 +1400,36 @@ async fn pins_and_stars() {
     let pinned = ana.core.run(move |i| async move { i.pinned_messages(&c2) }).await.unwrap();
     let texts: Vec<_> = pinned.iter().filter_map(|m| m.text.clone()).collect();
     assert_eq!(texts, ["pin 3", "pin 2", "pin 1"], "max 3, newest first; the oldest was unpinned");
-    // Local only: Bob sees nothing.
+    // Shared: Bob sees the same pins (and a notice for each).
     let bc = bob.wait_event("conv", |n, v| n == "message" && v["message"]["text"] == "pin 0").await["message"]["conversation_id"]
         .as_str()
         .unwrap()
         .to_string();
-    let b2 = bc.clone();
-    assert!(bob.core.run(move |i| async move { i.pinned_messages(&b2) }).await.unwrap().is_empty());
-    assert!(messages(&bob, &bc).await.iter().all(|m| m.pinned_until.is_none() && !m.starred));
-    // Unpin.
+    let bob_pins = |c: String| {
+        let core = bob.core.clone();
+        async move { core.run(move |i| async move { i.pinned_messages(&c) }).await.unwrap() }
+    };
+    for _ in 0..100 {
+        if bob_pins(bc.clone()).await.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let texts: Vec<_> = bob_pins(bc.clone()).await.iter().filter_map(|m| m.text.clone()).collect();
+    assert_eq!(texts, ["pin 3", "pin 2", "pin 1"]);
+    // Unpin, for both.
     pin(&ana, &ids[2], None).await.unwrap();
     let c2 = conv.id.clone();
     assert_eq!(ana.core.run(move |i| async move { i.pinned_messages(&c2) }).await.unwrap().len(), 2);
+    for _ in 0..100 {
+        if bob_pins(bc.clone()).await.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(bob_pins(bc.clone()).await.len(), 2);
+    // Stars stay private.
+    assert!(messages(&bob, &bc).await.iter().all(|m| !m.starred));
 
     // Stars.
     for id in [&ids[0], &ids[1]] {
@@ -1424,10 +1450,10 @@ async fn pins_and_stars() {
     assert_eq!(pinned.iter().filter_map(|m| m.text.clone()).collect::<Vec<_>>(), ["pin 3"]);
     let left: i64 = ana
         .core
-        .run(|i| async move { Ok(i.db.borrow().conn.query_row("SELECT COUNT(*) FROM message_marks", [], |r| r.get(0)).unwrap()) })
+        .run(|i| async move { Ok(i.db.borrow().conn.query_row("SELECT COUNT(*) FROM message_marks WHERE pinned_until IS NOT NULL OR starred_until IS NOT NULL", [], |r| r.get(0)).unwrap()) })
         .await
         .unwrap();
-    assert_eq!(left, 2, "pin 3 and the star of pin 0 remain");
+    assert_eq!(left, 2, "pin 3 and the star of pin 0 remain (the unpinned message keeps only the time of its unpin)");
 
     // Expiry: pins and stars end on their own (shortened here).
     ana.events.0.lock().unwrap().clear();
@@ -1550,7 +1576,7 @@ async fn group_invite_links() {
     assert_eq!(err.code.as_str(), "not_found");
     let l = new_link.clone();
     let p = erin.core.run(move |i| async move { i.preview_group_invite(&l).await }).await.unwrap();
-    assert_eq!(p.name, "Invite club");
+    assert_eq!(p.name, "Invite club", "a link with approval has no group key in its blob: the preview stays");
     let _ = gid;
 
     // Rejected and removed accounts are banned: no rejoining by link until an admin lifts it.
@@ -1898,14 +1924,15 @@ async fn message_requests() {
     let watched = |c: &Client, who: &str| c.events.0.lock().unwrap().iter().any(|(n, v)| n == "presence" && v["account_id"] == who);
     assert!(!watched(&eve, &b), "a stranger must not see Bob's presence");
 
-    // Her first three calls ring, relayed, so that someone new can reach Bob by calling.
+    // Her first three calls ring, so that someone new can reach Bob by calling. They connect
+    // like any other call: this server does not relay the calls with strangers (its default).
     for i in 1..=5 {
         call_offer(&eve, &b, &format!("req-ring-{i}")).await;
     }
     for i in 1..=3 {
         let id = format!("req-ring-{i}");
         let offer = bob.wait_event(&format!("stranger call {i}"), move |n, v| n == "call_signal" && v["call_id"] == id.as_str() && v["kind"] == "offer").await;
-        assert_eq!(offer["relay"], true, "a stranger's call goes through the relay");
+        assert_eq!(offer["relay"], false, "no relay asked for a stranger while the server's setting is off");
     }
     // A flood is cut short all the same: more than 3 calls a minute leave no trace.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1955,25 +1982,147 @@ async fn message_requests() {
     eve.wait_event("bob's presence", move |n, v| n == "presence" && v["account_id"].as_str() == Some(bb.as_str()) && v["online"] == true)
         .await;
 
-    // Now her calls ring, relayed (she is not in Bob's contacts), as often as she calls: the
-    // limit is for strangers only.
+    // Now her calls ring as often as she calls: the limit is for strangers only. She is still
+    // not in Bob's contacts, which changes nothing while the server's setting is off.
     for i in 2..=7 {
         call_offer(&eve, &b, &format!("req-call-{i}")).await;
     }
     let offer = bob.wait_event("accepted call", |n, v| n == "call_signal" && v["call_id"] == "req-call-2" && v["kind"] == "offer").await;
-    assert_eq!(offer["relay"], true, "calls with non-contacts go through the relay");
+    assert_eq!(offer["relay"], false, "calls with non-contacts are relayed only when the server says so");
     for i in 3..=7 {
         let id = format!("req-call-{i}");
         bob.wait_event(&format!("accepted call {i}"), move |n, v| n == "call_signal" && v["call_id"] == id.as_str() && v["kind"] == "offer").await;
     }
     assert_eq!(call_entries(&messages(&bob, &bc).await), 1, "rung calls are recorded by the UI, not the core");
 
-    // A contact's call rings directly (no relay needed).
+    // A contact's call rings directly too.
     let an = acc[2].number.clone();
     bob.core.run(move |i| async move { i.add_contact_by_number(&an, None).await }).await.unwrap();
     call_offer(&ana, &b, "contact-call").await;
     let offer = bob.wait_event("contact call", |n, v| n == "call_signal" && v["call_id"] == "contact-call" && v["kind"] == "offer").await;
     assert_eq!(offer["relay"], false);
+}
+
+/// "Messages from new people" (privacy `messages_from`, engine/requests.rs) and "calls from"
+/// (call settings `calls_from`, engine/calls.rs). `everyone` for messages: a stranger's new
+/// chat is accepted at once, exactly as tapping "Accept" (receipt, downloads, our profile key);
+/// requests from before the change stay requests. `accepted` for calls: only accepted chats
+/// and contacts ring; anyone else gets `need_permission` and leaves a missed call, as a
+/// stranger over the limit does. The defaults are today's behaviour.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_and_calls_from_settings() {
+    if server().is_empty() {
+        return;
+    }
+    let url = server();
+    let (bob, eve, zed, carl, ana) = (Client::new("bob"), Client::new("eve"), Client::new("zed"), Client::new("carl"), Client::new("ana"));
+    let acc = register_all(&url, &[&bob, &eve, &zed, &carl, &ana]).await;
+    let b = acc[0].account_id.clone();
+    let privacy = |patch: Value| {
+        let patch: PrivacyPatch = serde_json::from_value(patch).unwrap();
+        let bob = &bob;
+        async move { bob.core.run(move |i| async move { i.set_privacy(patch).await }).await }
+    };
+    let call_settings = |patch: Value| {
+        let patch: chat_core::engine::CallSettingsPatch = serde_json::from_value(patch).unwrap();
+        let bob = &bob;
+        async move { bob.core.run(move |i| async move { i.set_call_settings(patch).await }).await.unwrap() }
+    };
+    let accepted = |conv: String| {
+        let bob = &bob;
+        async move { bob.core.run(move |i| async move { i.get_conversation(&conv) }).await.unwrap().accepted }
+    };
+
+    // The defaults: message requests, and calls from everyone.
+    let p = bob.core.run(|i| async move { i.privacy() }).await.unwrap();
+    assert_eq!(p.messages_from, "requests");
+    let cs = bob.core.run(|i| async move { Ok(i.get_call_settings()) }).await.unwrap();
+    assert_eq!(serde_json::to_value(cs.calls_from).unwrap(), "everyone");
+    assert!(privacy(serde_json::json!({ "messages_from": "nobody" })).await.is_err(), "only requests or everyone");
+
+    // Zed writes while the default holds: a request.
+    let zc = direct_conv(&zed, &acc[0].number).await;
+    send_text(&zed, &zc.id, "zed before").await;
+    let zb = bob.wait_message("zed before").await["conversation_id"].as_str().unwrap().to_string();
+    assert!(!accepted(zb.clone()).await);
+
+    // Messages from everyone: Eve's first message is accepted at once, like tapping "Accept".
+    let p = privacy(serde_json::json!({ "messages_from": "everyone" })).await.unwrap();
+    assert_eq!(p.messages_from, "everyone");
+    let ec = direct_conv(&eve, &acc[0].number).await;
+    let mut png = Vec::new();
+    image::RgbImage::from_fn(32, 32, |x, y| image::Rgb([x as u8 * 8, y as u8 * 8, 7]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let req: SendMessageRequest = serde_json::from_value(serde_json::json!({
+        "conversation_id": ec.id, "text": "eve says hi",
+        "attachments": [{ "data_base64": base64_encode(&png), "file_name": "x.png", "mime": "image/png", "kind": "image" }]
+    }))
+    .unwrap();
+    let sent = eve.core.run(move |i| async move { i.send_message(req).await }).await.unwrap();
+    let got = bob.wait_message("eve says hi").await;
+    let eb = got["conversation_id"].as_str().unwrap().to_string();
+    assert!(accepted(eb.clone()).await, "a new person's chat is accepted at once");
+    eve.wait_status(&sent.id, "delivered").await;
+    let mid = got["id"].as_str().unwrap().to_string();
+    bob.wait_event("automatic download", move |n, v| {
+        n == "message" && v["message"]["id"].as_str() == Some(mid.as_str()) && v["message"]["attachments"][0]["download_state"] == "done"
+    })
+    .await;
+    // Eve has Bob's profile key, so she sees his presence.
+    let bb = b.clone();
+    eve.wait_event("bob's presence", move |n, v| n == "presence" && v["account_id"].as_str() == Some(bb.as_str()) && v["online"] == true)
+        .await;
+    assert!(
+        bob.core.run(move |i| async move { Ok(!i.get_conversation(&eb)?.peer_is_contact) }).await.unwrap(),
+        "accepting does not make her a contact"
+    );
+
+    // Zed's request from before the change stays a request, also when he writes again.
+    send_text(&zed, &zc.id, "zed after").await;
+    bob.wait_message("zed after").await;
+    assert!(!accepted(zb.clone()).await, "requests already waiting stay requests");
+
+    // Calls from accepted chats only. Carl, a stranger who never wrote, does not ring: a
+    // missed call in his chat and "need_permission" for him; nothing is used up of the
+    // stranger allowance for later.
+    let cs = call_settings(serde_json::json!({ "calls_from": "accepted" })).await;
+    assert_eq!(serde_json::to_value(cs.calls_from).unwrap(), "accepted");
+    // (Carl opens his side of the chat, as the app does before calling: nothing reaches Bob.)
+    let cc = direct_conv(&carl, &acc[0].number).await;
+    call_offer(&carl, &b, "from-carl-1").await;
+    let hangup = carl.wait_event("need_permission", |n, v| n == "call_signal" && v["call_id"] == "from-carl-1" && v["kind"] == "hangup").await;
+    assert_eq!(hangup["data"]["reason"], "need_permission");
+    let missed = bob.wait_event("carl's missed call", |n, v| n == "message" && v["message"]["system"]["type"] == "call").await;
+    assert!(!saw_call(&bob, "from-carl-1", "offer"), "a stranger's call must not ring");
+    let cb = missed["conversation_id"].as_str().unwrap().to_string();
+    assert!(!accepted(cb.clone()).await, "a call accepts nothing");
+    // Zed's request does not ring either.
+    call_offer(&zed, &b, "from-zed-1").await;
+    zed.wait_event("need_permission", |n, v| n == "call_signal" && v["call_id"] == "from-zed-1" && v["kind"] == "hangup").await;
+    assert!(!saw_call(&bob, "from-zed-1", "offer"));
+    // Eve's chat is accepted: she rings. So does Ana, a contact with no chat yet.
+    call_offer(&eve, &b, "from-eve-1").await;
+    bob.wait_event("eve rings", |n, v| n == "call_signal" && v["call_id"] == "from-eve-1" && v["kind"] == "offer").await;
+    let an = acc[4].number.clone();
+    bob.core.run(move |i| async move { i.add_contact_by_number(&an, None).await }).await.unwrap();
+    call_offer(&ana, &b, "from-ana-1").await;
+    bob.wait_event("a contact rings", |n, v| n == "call_signal" && v["call_id"] == "from-ana-1" && v["kind"] == "offer").await;
+
+    // Back to everyone: Carl's next call rings (the first of his stranger allowance).
+    call_settings(serde_json::json!({ "calls_from": "everyone" })).await;
+    bob.core.run(|i| async move { i.call_offers.borrow_mut().clear(); Ok(()) }).await.unwrap();
+    call_offer(&carl, &b, "from-carl-2").await;
+    bob.wait_event("carl rings", |n, v| n == "call_signal" && v["call_id"] == "from-carl-2" && v["kind"] == "offer").await;
+
+    // Carl's chat was opened by a call after the change: his first message accepts it.
+    send_text(&carl, &cc.id, "carl writes").await;
+    bob.wait_message("carl writes").await;
+    assert!(accepted(cb).await, "a chat opened by a call is accepted when the caller writes");
+
+    // Back to requests: the setting reads back.
+    let p = privacy(serde_json::json!({ "messages_from": "requests" })).await.unwrap();
+    assert_eq!(p.messages_from, "requests");
 }
 
 /// Do not disturb (engine/dnd.rs): an accepted peer's call does not ring and becomes a missed
@@ -2172,6 +2321,336 @@ async fn call_settings() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let ices = ana.events.0.lock().unwrap().iter().filter(|(n, v)| n == "call_signal" && v["call_id"] == "relay-call" && v["kind"] == "ice").count();
     assert_eq!(ices, 1, "a signal with host candidates only is not sent at all");
+}
+
+/// A signed request to the admin API (docs/ADMIN-API.md) with the test admin key of
+/// scripts/test-e2e.sh; returns the status and the body.
+async fn admin_request(method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    use ed25519_dalek::Signer;
+    use sha2::Digest;
+    use chat_core::crypto::b64;
+    let body = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis().to_string();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let message = format!("dialog-admin-v1\n{method}\n{path}\n{ts}\n{nonce}\n{}", hex::encode(sha2::Sha256::digest(&body)));
+    let key = ed25519_dalek::SigningKey::from_bytes(&std::array::from_fn(|i| i as u8));
+    let r = reqwest::Client::new()
+        .request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), format!("{}{path}", server()))
+        .header("X-Admin-Key", b64(key.verifying_key().to_bytes()))
+        .header("X-Admin-Timestamp", &ts)
+        .header("X-Admin-Nonce", &nonce)
+        .header("X-Admin-Signature", b64(key.sign(message.as_bytes()).to_bytes()))
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    (status, serde_json::from_str(&r.text().await.unwrap()).unwrap_or(Value::Null))
+}
+
+async fn server_info() -> Value {
+    reqwest::get(format!("{}/v1/info", server())).await.unwrap().json().await.unwrap()
+}
+
+/// Puts a server setting back to what the test stack started with when the test ends, however
+/// it ends: the settings are server-wide and the other tests expect the stack's defaults.
+struct SettingReset(&'static str);
+
+impl Drop for SettingReset {
+    fn drop(&mut self) {
+        let name = self.0;
+        let reset = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ name: null })))).0
+        });
+        let status = reset.join().ok();
+        if status != Some(200) && !std::thread::panicking() {
+            panic!("the server's {name} setting was not reset: {status:?}");
+        }
+    }
+}
+
+/// The server's `calls_relay_strangers` setting (admin API, announced in `/v1/info`, read by
+/// the core when its connection comes up). Off, the default: a call with someone who is not a
+/// contact connects like any other, direct candidates included. On: such a call says `relay`
+/// and nothing but relay candidates leaves toward the stranger, in ICE signals and inside the
+/// SDP, whoever placed the call; contacts are not affected. Off again: back to direct.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_with_strangers_follow_the_server() {
+    if server().is_empty() {
+        return;
+    }
+    let url = server();
+    const HOST: &str = "candidate:1 1 udp 2122260223 192.168.7.20 50000 typ host generation 0";
+    const RELAY: &str = "candidate:3 1 udp 41885439 198.51.100.9 3478 typ relay raddr 0.0.0.0 rport 0";
+    let with_candidates = || offer_sdp().replace("a=mid:0\r\n", &format!("a=mid:0\r\na={HOST}\r\na={RELAY}\r\n"));
+
+    // Off unless an admin turned it on.
+    assert_eq!(server_info().await["calls_relay_strangers"], false, "/v1/info announces the setting, off by default");
+    let (status, settings) = admin_request("GET", "/v1/admin/settings", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(settings["calls_relay_strangers"], serde_json::json!({ "value": false, "source": "env" }));
+
+    let bob_dir = tempfile::tempdir().unwrap();
+    let (mut bob, eve, ana) = (Client::at("bob", bob_dir.path()), Client::new("eve"), Client::new("ana"));
+    let acc = register_all(&url, &[&bob, &eve, &ana]).await;
+    let (b, e, a) = (acc[0].account_id.clone(), acc[1].account_id.clone(), acc[2].account_id.clone());
+    // Eve writes to Bob, who accepts the chat without adding her: not a contact of his. (He is
+    // one of hers, so everything he sends reaches her UI.) Ana and Bob are contacts.
+    let ec = direct_conv(&eve, &acc[0].number).await;
+    send_text(&eve, &ec.id, "hello from eve").await;
+    let bc = bob.wait_message("hello from eve").await["conversation_id"].as_str().unwrap().to_string();
+    let c = bc.clone();
+    bob.core.run(move |i| async move { i.accept_conversation(&c).await }).await.unwrap();
+    let c = bc.clone();
+    let conv = bob.core.run(move |i| async move { i.get_conversation(&c) }).await.unwrap();
+    assert!(conv.accepted && !conv.peer_is_contact, "accepted, but not a contact");
+    direct_conv(&bob, &acc[2].number).await;
+    direct_conv(&ana, &acc[0].number).await;
+
+    // One call from `caller` that Bob answers, sending his candidates in the answer and in two
+    // ICE signals (direct and relay together, then direct alone). Returns the `relay` flag
+    // Bob's UI got with the offer, the answer's SDP and the ICE signals the caller received.
+    async fn call(bob: &Client, caller: &Client, bob_id: &str, caller_id: &str, call_id: &'static str, sdp: String) -> (Value, String, Vec<Value>) {
+        call_offer(caller, bob_id, call_id).await;
+        let offer = bob.wait_event("the call", move |n, v| n == "call_signal" && v["call_id"] == call_id && v["kind"] == "offer").await;
+        let to = caller_id.to_string();
+        bob.core
+            .run(move |i| async move {
+                for (kind, data) in [
+                    ("answer", serde_json::json!({ "sdp": sdp })),
+                    ("ice", serde_json::json!({ "candidates": [{ "candidate": HOST, "sdpMid": "0" }, { "candidate": RELAY, "sdpMid": "0" }] })),
+                    ("ice", serde_json::json!({ "candidates": [{ "candidate": HOST, "sdpMid": "0" }] })),
+                ] {
+                    let req: chat_core::engine::CallSignalRequest =
+                        serde_json::from_value(serde_json::json!({ "account_id": to, "call_id": call_id, "kind": kind, "data": data })).unwrap();
+                    i.call_signal(req).await?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let answer = caller.wait_event("the answer", move |n, v| n == "call_signal" && v["call_id"] == call_id && v["kind"] == "answer").await;
+        caller.wait_event("ICE", move |n, v| n == "call_signal" && v["call_id"] == call_id && v["kind"] == "ice").await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let ices = caller.events.0.lock().unwrap().iter().filter(|(n, v)| n == "call_signal" && v["call_id"] == call_id && v["kind"] == "ice").map(|(_, v)| v["data"]["candidates"].clone()).collect();
+        (offer["relay"].clone(), answer["data"]["sdp"].as_str().unwrap().to_string(), ices)
+    }
+    let both = serde_json::json!([{ "candidate": HOST, "sdpMid": "0" }, { "candidate": RELAY, "sdpMid": "0" }]);
+    let host_only = serde_json::json!([{ "candidate": HOST, "sdpMid": "0" }]);
+    let relay_only = serde_json::json!([{ "candidate": RELAY, "sdpMid": "0" }]);
+
+    // --- off (the default): a stranger's call connects like any other ---------------------------
+    let st = bob.core.run(|i| async move { Ok(i.get_call_settings()) }).await.unwrap();
+    assert!(!st.relay_strangers && !st.relay_only);
+    let (relay, sdp, ices) = call(&bob, &eve, &b, &e, "off-stranger", with_candidates()).await;
+    assert_eq!(relay, false, "no relay asked for while the setting is off");
+    assert!(sdp.contains("192.168.7.20") && sdp.contains("typ relay"), "the answer keeps every candidate: {sdp}");
+    assert_eq!(ices, [both.clone(), host_only.clone()], "direct candidates reach a non-contact");
+
+    // --- on: nothing but relay candidates leaves toward a stranger ------------------------------
+    let _reset = SettingReset("calls_relay_strangers");
+    let (status, settings) = admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ "calls_relay_strangers": true }))).await;
+    assert_eq!(status, 200, "{settings}");
+    assert_eq!(settings["calls_relay_strangers"], serde_json::json!({ "value": true, "source": "override" }));
+    assert_eq!(server_info().await["calls_relay_strangers"], true);
+    // The apps read it when their connection comes up.
+    bob = restart(bob, bob_dir.path()).await;
+    let changed = bob.wait_event("the setting", |n, v| n == "call_settings_changed" && v["relay_strangers"] == true).await;
+    assert_eq!(changed["relay_only"], false, "the user's own setting is not touched");
+    let st = bob.core.run(|i| async move { Ok(i.get_call_settings()) }).await.unwrap();
+    assert!(st.relay_strangers && !st.relay_only && st.allow_calls);
+
+    let (relay, sdp, ices) = call(&bob, &eve, &b, &e, "on-stranger", with_candidates()).await;
+    assert_eq!(relay, true, "the UI is told to use the relay only");
+    assert!(!sdp.contains("192.168.7.20") && !sdp.contains("typ host") && sdp.contains("typ relay"), "only the relay candidate in the answer: {sdp}");
+    assert_eq!(ices, [relay_only.clone()], "only the relay candidate, and a signal with direct candidates alone is not sent");
+    // The same when Bob is the one who calls her.
+    let req: chat_core::engine::CallSignalRequest =
+        serde_json::from_value(serde_json::json!({ "account_id": e, "call_id": "on-outgoing", "kind": "offer", "data": { "sdp": with_candidates() } })).unwrap();
+    bob.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
+    let offer = eve.wait_event("bob's call", |n, v| n == "call_signal" && v["call_id"] == "on-outgoing" && v["kind"] == "offer").await;
+    let sdp = offer["data"]["sdp"].as_str().unwrap();
+    assert!(!sdp.contains("192.168.7.20") && !sdp.contains("typ host") && sdp.contains("typ relay"), "only the relay candidate in the offer: {sdp}");
+    // A contact is not a stranger: direct, as before.
+    let (relay, sdp, ices) = call(&bob, &ana, &b, &a, "on-contact", with_candidates()).await;
+    assert_eq!(relay, false);
+    assert!(sdp.contains("192.168.7.20"), "{sdp}");
+    assert_eq!(ices, [both.clone(), host_only.clone()]);
+
+    // --- off again -------------------------------------------------------------------------------
+    let (status, settings) = admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ "calls_relay_strangers": null }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(settings["calls_relay_strangers"], serde_json::json!({ "value": false, "source": "env" }));
+    assert_eq!(server_info().await["calls_relay_strangers"], false);
+    bob = restart(bob, bob_dir.path()).await;
+    bob.wait_event("the setting off", |n, v| n == "call_settings_changed" && v["relay_strangers"] == false).await;
+    let (relay, sdp, ices) = call(&bob, &eve, &b, &e, "off-again", with_candidates()).await;
+    assert_eq!(relay, false);
+    assert!(sdp.contains("192.168.7.20"), "{sdp}");
+    assert_eq!(ices, [both, host_only]);
+}
+
+/// The server's `calls_relay_policy` setting (admin API, announced in `/v1/info`, read by the
+/// core when its connection comes up) decides whether the user's own relay-only choice counts,
+/// in one-to-one and in group calls. The choice itself is never changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_follow_the_relay_policy() {
+    if server().is_empty() {
+        return;
+    }
+    let url = server();
+    const HOST: &str = "candidate:1 1 udp 2122260223 192.168.7.20 50000 typ host generation 0";
+    const RELAY: &str = "candidate:3 1 udp 41885439 198.51.100.9 3478 typ relay raddr 0.0.0.0 rport 0";
+    assert_eq!(server_info().await["calls_relay_policy"], "user", "/v1/info announces the setting; the users decide by default");
+    let (status, _) = admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ "calls_relay_policy": "never" }))).await;
+    assert_eq!(status, 400, "an unknown value is refused");
+
+    let bob_dir = tempfile::tempdir().unwrap();
+    let (mut bob, ana) = (Client::at("bob", bob_dir.path()), Client::new("ana"));
+    let acc = register_all(&url, &[&bob, &ana]).await;
+    let (b, a, a_dev) = (acc[0].account_id.clone(), acc[1].account_id.clone(), acc[1].device_id);
+    direct_conv(&bob, &acc[1].number).await;
+    direct_conv(&ana, &acc[0].number).await;
+    let req: CreateGroupRequest = serde_json::from_value(serde_json::json!({ "name": "relay policy", "member_account_ids": [a.clone()] })).unwrap();
+    let group = bob.core.run(move |i| async move { i.create_group(req).await }).await.unwrap().id;
+
+    // What Bob's UI is told about Ana (an incoming call, her place in a group call) and the
+    // candidates that reach her from him in both kinds of call.
+    async fn seen(bob: &Client, ana: &Client, ids: (&str, &str, u32), group: &str, tag: &'static str) -> (Value, Value, bool, bool) {
+        let (b, a, a_dev) = ids;
+        let ice = serde_json::json!({ "candidates": [{ "candidate": HOST, "sdpMid": "0" }, { "candidate": RELAY, "sdpMid": "0" }] });
+        call_offer(ana, b, tag).await;
+        let offer = bob.wait_event("the call", move |n, v| n == "call_signal" && v["call_id"] == tag && v["kind"] == "offer").await;
+        let req: chat_core::engine::CallSignalRequest =
+            serde_json::from_value(serde_json::json!({ "account_id": a, "call_id": tag, "kind": "ice", "data": ice })).unwrap();
+        bob.core.run(move |i| async move { i.call_signal(req).await }).await.unwrap();
+        let direct = ana.wait_event("ICE", move |n, v| n == "call_signal" && v["call_id"] == tag && v["kind"] == "ice").await;
+
+        let req: chat_core::engine::GroupCallStartRequest = serde_json::from_value(serde_json::json!({ "conversation_id": group, "video": false })).unwrap();
+        let call_id = bob.core.run(move |i| async move { i.group_call_start(req).await }).await.unwrap().call_id;
+        let cid = call_id.clone();
+        let ringing = ana.wait_event("the group call", move |n, v| n == "group_call" && v["call_id"] == cid.as_str()).await;
+        let req: chat_core::engine::GroupCallJoinRequest =
+            serde_json::from_value(serde_json::json!({ "conversation_id": ringing["conversation_id"], "call_id": call_id, "video": false })).unwrap();
+        ana.core.run(move |i| async move { i.group_call_join(req).await }).await.unwrap();
+        let (cid, ana_id) = (call_id.clone(), a.to_string());
+        let has_ana = move |v: &Value| v["participants"].as_array().and_then(|l| l.iter().find(|p| p["account_id"] == ana_id.as_str()).cloned());
+        let find = has_ana.clone();
+        let joined = bob.wait_event("ana in the group call", move |n, v| n == "group_call" && v["call_id"] == cid.as_str() && find(v).is_some()).await;
+        let req: chat_core::engine::GroupCallSignalRequest = serde_json::from_value(
+            serde_json::json!({ "conversation_id": group, "call_id": call_id, "account_id": a, "device_id": a_dev, "kind": "ice", "data": ice }),
+        )
+        .unwrap();
+        bob.core.run(move |i| async move { i.group_call_signal(req).await }).await.unwrap();
+        let cid = call_id.clone();
+        let pair = ana.wait_event("pair ICE", move |n, v| n == "group_call_signal" && v["call_id"] == cid.as_str() && v["kind"] == "ice").await;
+        for (c, conv) in [(bob, group.to_string()), (ana, ringing["conversation_id"].as_str().unwrap().to_string())] {
+            c.core.run(move |i| async move { i.group_call_leave(&conv) }).await.unwrap();
+        }
+        let has_host = |v: &Value| v["data"].to_string().contains("192.168.7.20");
+        (offer["relay"].clone(), has_ana(&joined).unwrap()["relay"].clone(), has_host(&direct), has_host(&pair))
+    }
+    let ids = (b.as_str(), a.as_str(), a_dev);
+
+    // --- the users decide (the default): Bob's relay-only choice is respected -------------------
+    let p: chat_core::engine::CallSettingsPatch = serde_json::from_value(serde_json::json!({ "relay_only": true })).unwrap();
+    bob.core.run(move |i| async move { i.set_call_settings(p).await }).await.unwrap();
+    assert_eq!(seen(&bob, &ana, ids, &group, "policy-user").await, (true.into(), true.into(), false, false));
+
+    // --- direct: his choice is ignored for calls, and kept --------------------------------------
+    let _reset = SettingReset("calls_relay_policy");
+    let (status, settings) = admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ "calls_relay_policy": "direct" }))).await;
+    assert_eq!(status, 200, "{settings}");
+    assert_eq!(settings["calls_relay_policy"], serde_json::json!({ "value": "direct", "source": "override" }));
+    assert_eq!(server_info().await["calls_relay_policy"], "direct");
+    bob = restart(bob, bob_dir.path()).await;
+    let changed = bob.wait_event("the policy", |n, v| n == "call_settings_changed" && v["relay_policy"] == "direct").await;
+    assert_eq!(changed["relay_only"], true, "the user's own setting is not touched");
+    assert_eq!(seen(&bob, &ana, ids, &group, "policy-direct").await, (false.into(), false.into(), true, true));
+
+    // --- relay: every call is relayed, also for someone who did not choose it --------------------
+    let p: chat_core::engine::CallSettingsPatch = serde_json::from_value(serde_json::json!({ "relay_only": false })).unwrap();
+    bob.core.run(move |i| async move { i.set_call_settings(p).await }).await.unwrap();
+    let (status, _) = admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ "calls_relay_policy": "relay" }))).await;
+    assert_eq!(status, 200);
+    bob = restart(bob, bob_dir.path()).await;
+    let changed = bob.wait_event("the policy", |n, v| n == "call_settings_changed" && v["relay_policy"] == "relay").await;
+    assert_eq!(changed["relay_only"], false);
+    assert_eq!(seen(&bob, &ana, ids, &group, "policy-relay").await, (true.into(), true.into(), false, false));
+}
+
+/// The server's `calls_large_enabled` setting (admin API): large group calls go through the
+/// media server only while it is on. The test stack has a media server configured and starts
+/// with the setting on (scripts/test-e2e.sh); a real installation starts with it off. Off:
+/// `/v1/info` says `sfu_enabled: false`, no admission token is issued (404, as without a media
+/// server) and a call asked to be large starts as an ordinary peer-to-peer call. On again:
+/// both are back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_calls_follow_the_server_setting() {
+    if server().is_empty() {
+        return;
+    }
+    let url = server();
+    let (ana, bob, cris) = (Client::new("ana"), Client::new("bob"), Client::new("cris"));
+    let acc = register_all(&url, &[&ana, &bob, &cris]).await;
+    async fn token(c: &Client) -> chat_core::error::Result<Value> {
+        c.core
+            .run(|i| async move {
+                i.session()?.api.post::<Value, Value>("/v1/calls/sfu", &serde_json::json!({ "room": "00112233445566778899aabbccddeeff", "tag": "tag00001" })).await
+            })
+            .await
+    }
+    let large_call = |name: &'static str| {
+        let members = vec![acc[1].account_id.clone(), acc[2].account_id.clone()];
+        let ana = &ana;
+        async move {
+            let req: CreateGroupRequest = serde_json::from_value(serde_json::json!({ "name": name, "member_account_ids": members })).unwrap();
+            let g = ana.core.run(move |i| async move { i.create_group(req).await }).await.unwrap();
+            let start: chat_core::engine::GroupCallStartRequest =
+                serde_json::from_value(serde_json::json!({ "conversation_id": g.id, "video": false, "sfu": true })).unwrap();
+            ana.core.run(move |i| async move { i.group_call_start(start).await }).await.unwrap()
+        }
+    };
+
+    // The stack: a media server is configured and large calls are on.
+    let (status, settings) = admin_request("GET", "/v1/admin/settings", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(settings["sfu_configured"], true, "the test stack sets CHATAPP_SFU_URL");
+    if settings["calls_large_enabled"] != serde_json::json!({ "value": true, "source": "env" }) {
+        eprintln!("the server was not started with CHATAPP_CALLS_LARGE_ENABLED=true (scripts/test-e2e.sh), skipping");
+        return;
+    }
+    assert_eq!(server_info().await["sfu_enabled"], true);
+    let access = token(&ana).await.unwrap();
+    assert!(access["token"].as_str().is_some_and(|t| !t.is_empty()) && access["url"].as_str().is_some_and(|u| !u.is_empty()), "{access}");
+    assert!(large_call("large on").await.sfu, "a large call while the setting is on");
+
+    // --- off ---------------------------------------------------------------------------------
+    let _reset = SettingReset("calls_large_enabled");
+    let (status, settings) = admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ "calls_large_enabled": false }))).await;
+    assert_eq!(status, 200, "{settings}");
+    assert_eq!(settings["calls_large_enabled"], serde_json::json!({ "value": false, "source": "override" }));
+    assert_eq!(settings["sfu_configured"], true, "still configured: only turned off");
+    assert_eq!(server_info().await["sfu_enabled"], false, "not announced while off");
+    let refused = token(&ana).await.unwrap_err();
+    assert_eq!(refused.code, chat_core::error::ErrorCode::NotFound, "no token while off: {refused:?}");
+    assert!(token(&bob).await.is_err());
+    // What the apps do then: the call they asked to be large is an ordinary one.
+    let call = large_call("large off").await;
+    assert!(!call.sfu, "peer to peer while the setting is off");
+    // The fact is read-only.
+    let (status, _) = admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ "sfu_configured": false }))).await;
+    assert_eq!(status, 400);
+
+    // --- on again ----------------------------------------------------------------------------
+    let (status, settings) = admin_request("PUT", "/v1/admin/settings", Some(serde_json::json!({ "calls_large_enabled": true }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(settings["calls_large_enabled"], serde_json::json!({ "value": true, "source": "override" }));
+    assert_eq!(server_info().await["sfu_enabled"], true);
+    assert!(token(&ana).await.unwrap()["token"].as_str().is_some_and(|t| !t.is_empty()));
+    assert!(large_call("large on again").await.sfu);
 }
 
 /// Waits (longer than `wait_event`: retries back off) for an event matching `pred`.

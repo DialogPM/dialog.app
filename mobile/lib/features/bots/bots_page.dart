@@ -652,6 +652,7 @@ class _CreateBotState extends State<_CreateBot> {
             Expanded(
               child: TextField(
                 key: const ValueKey('bot-address'),
+                enableIMEPersonalizedLearning: imePersonalizedLearning,
                 controller: _handle,
                 autocorrect: false,
                 enableSuggestions: false,

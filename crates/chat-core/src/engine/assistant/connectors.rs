@@ -96,6 +96,7 @@ fn tool_view(t: &RemoteTool) -> ConnectorTool {
         read_only: t.read_only,
         destructive: t.destructive,
         permission: mcp::default_permission(t).into(),
+        owner_set: false,
     }
 }
 

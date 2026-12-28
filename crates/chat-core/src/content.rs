@@ -53,6 +53,40 @@ pub enum Content {
     /// A group admin cleared the group history for every member up to `before`
     /// (receivers check that the sender is an admin).
     GroupHistoryCleared { group_id: String, before: i64 },
+    /// Member labels (engine/group_admin.rs): a member sets their own label, or an admin sets
+    /// anyone's and the rule of who may set them. Sent to the group (and pairwise by an admin
+    /// to a new member, with every label). Receivers check the sender against the attested
+    /// member list and the rule. Older apps cannot decode it and drop it.
+    GroupLabels {
+        group_id: String,
+        #[serde(default)]
+        labels: Vec<MemberLabel>,
+        /// Admins only: true when only admins set labels, false when everyone sets their own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        admins_only: Option<bool>,
+        /// When the rule was set (ms, the admin's clock); the latest rule wins.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        rule_at: i64,
+    },
+    /// An admin ended the group for good (engine/group_admin.rs): nobody sends to it anymore.
+    /// Receivers check that the sender is an attested admin. Older apps drop it.
+    GroupEnded { group_id: String, at: i64 },
+    /// An admin deleted every message `account` sent to the group up to `before`, for everyone
+    /// (engine/group_admin.rs; shown as deleted by that admin). Receivers check that the sender
+    /// is an attested admin. Older apps drop it.
+    GroupMemberMessagesDeleted { group_id: String, account: String, before: i64 },
+}
+
+/// A member's label in a group (engine/group_admin.rs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberLabel {
+    pub account: String,
+    /// An emoji and a few words (sanitize::clean_member_label); empty removes the label.
+    #[serde(default)]
+    pub label: String,
+    /// When it was set (ms, the setter's clock); the latest one wins.
+    #[serde(default)]
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +133,11 @@ pub struct DataMessage {
     pub contacts: Vec<SharedContact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+    /// Reply privately (engine/private_replies.rs): `quote` is a message of a group the sender
+    /// and the recipient share, answered in their direct chat. Direct chats only; older apps
+    /// ignore it and show the quote as an ordinary one when they have the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_quote: Option<PrivateQuote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<ReactionAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +239,14 @@ pub struct DataMessage {
     /// older apps drop it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_update: Option<LiveUpdate>,
+    /// The sender pins or unpins a message of the conversation for everyone in it
+    /// (engine/marks.rs; a modification, no body: older apps drop it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<PinAction>,
+    /// Sent without sound: the recipient's device notifies, but makes no sound and does not
+    /// vibrate. Older apps ignore it. The server gets one bit of it (`SendReq::quiet`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
     /// Sender's latest verified key transparency tree head (gossip, engine/keytrans.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kt: Option<crate::keytrans::TreeHead>,
@@ -274,6 +321,19 @@ pub struct PollVote {
     pub options: Vec<String>,
 }
 
+/// Pins or unpins a message for everyone in the conversation (engine/marks.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PinAction {
+    /// Message id of the pinned message.
+    pub target_id: String,
+    /// How long it stays pinned (seconds, one of `marks::PIN_DURATIONS`); 0: until unpinned.
+    #[serde(default)]
+    pub seconds: i64,
+    /// Unpins it instead.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unpin: bool,
+}
+
 /// A live location (engine/live_location.rs), on the message that starts it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct LiveLocation {
@@ -313,6 +373,17 @@ pub struct StopRequest {
 
 /// A "/" command of an agent: the same shape and rules as a bot's.
 pub use crate::model::BotCommand as AgentCommand;
+
+/// Where the message quoted by a private reply was written (engine/private_replies.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PrivateQuote {
+    /// The group of the quoted message.
+    pub group_id: String,
+    /// The quoted text (cut), shown when the recipient no longer has the message; absent for
+    /// disappearing messages, whose text must not outlive them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
 
 /// The session a message belongs to (engine/sessions.rs).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -412,6 +483,10 @@ pub struct AttachmentPointer {
     /// Tiny preview as a data: URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
+    /// A video message: a short clip recorded in the chat, shown round. Only on kind "video"
+    /// and never on view-once media; apps from before it show an ordinary video.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,6 +511,64 @@ pub enum SyncMessage {
     /// (engine/sessions.rs). Apps from before sessions cannot decode this variant: they drop
     /// the whole payload as undecodable (engine/receive.rs), which is all they should do.
     Sessions { peer: String, state: SessionsState },
+    /// We starred or unstarred a message on another device (engine/marks.rs). Stars are
+    /// private: they only ever go to our own devices.
+    Starred { sender: String, id: String, starred: bool },
+    /// We deleted messages "for me" on another device: (sender account id, message id).
+    DeletedForMe { entries: Vec<(String, String)> },
+    /// We cleared a conversation "for me" on another device (direct: `peer`, group:
+    /// `group_id`): its messages sent up to `before` go; with `remove` the chat goes too
+    /// when nothing newer is left.
+    ClearedForMe {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<String>,
+        before: i64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        remove: bool,
+    },
+    /// The call log changed on another device (engine/call_log.rs): missed calls seen up to
+    /// `seen_at`, the log cleared up to `cleared_at` (ms), entries deleted (their message ids).
+    /// Apps from before the call log drop the payload as undecodable, like `Sessions`.
+    CallLog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cleared_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        deleted: Vec<String>,
+    },
+    /// This device lacks an attachment it can no longer download (gone from the server, or
+    /// sent before the device was linked): another device of ours that has it uploads it again
+    /// (engine/attachment_backfill.rs). The message is (sender account id, message id). Apps
+    /// from before it drop the payload as undecodable, like `Sessions`.
+    AttachmentRequest { sender: String, id: String, attachment: String },
+    /// The answer: the attachment uploaded again, encrypted with a new key.
+    AttachmentReupload { sender: String, id: String, attachment: String, upload: ReuploadedAttachment },
+    /// We marked a chat as unread, or opened it again, on another device (direct: `peer`,
+    /// group: `group_id`; engine/mark_unread.rs). Private: only ever to our own devices. Apps
+    /// from before it drop the payload as undecodable, like `Sessions`.
+    MarkedUnread {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<String>,
+        unread: bool,
+        /// When it changed (ms): the latest change wins.
+        at: i64,
+    },
+}
+
+/// Where an attachment was uploaded again and its new key (the rest of its description is
+/// already on the device that asked).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReuploadedAttachment {
+    pub cdn_id: String,
+    /// base64 64-byte key (AES || HMAC).
+    pub key: String,
+    /// base64 SHA-256 of the ciphertext.
+    pub digest: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -457,6 +590,13 @@ pub struct GroupControl {
     /// never sees), so the server cannot add members by pretending they used the link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_proof: Option<String>,
+    /// With `members`: the accounts admins removed, which the invite link does not let back in
+    /// (see engine/attest.rs). Absent from clients that do not keep them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<Vec<String>>,
+    /// Accounts whose ban the sending admin just lifted: the link lets them in again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readmitted: Vec<String>,
 }
 
 /// One member in a membership snapshot.
@@ -501,6 +641,26 @@ pub struct GroupMetadata {
     /// before conferences ignore it (and drop it if they rewrite the metadata as an admin).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conference: Option<ConferenceMeta>,
+    /// Set when the group is a call link (see engine/call_links.rs). Clients from before call
+    /// links ignore it and show an ordinary group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_link: Option<CallLinkMeta>,
+}
+
+/// A call link: a group made for its call, not for a chat, that people join with its invite
+/// link (with or without an admin's approval). Travels in the group's encrypted metadata and in
+/// the invite link's blob.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CallLinkMeta {
+    /// Account id of the creator.
+    pub created_by: String,
+    /// UTC milliseconds after which the link no longer lets anyone in and no new call starts;
+    /// None: it does not expire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// An admin deleted it: it leaves everyone's list of call links.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 /// A scheduled conference: a group people join with its invite link, whose group call is the

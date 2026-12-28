@@ -195,6 +195,7 @@ impl Inner {
         }
         // A profile change may mean they are back on a new device.
         self.wake_no_device_jobs(Some(account_id));
+        self.nearby_check_contact(account_id);
         if let Ok(Some(conv)) = self.conversation_id_for_peer(account_id) {
             self.emit_conversation(&conv);
         }

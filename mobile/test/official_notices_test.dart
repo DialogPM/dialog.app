@@ -11,7 +11,9 @@ import 'package:chatapp/state/notices.dart';
 import 'package:chatapp/theme/app_theme.dart';
 import 'package:chatapp/theme/tokens.dart';
 import 'package:chatapp/widgets/official_badge.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -80,6 +82,14 @@ void main() {
       expect(n.body, '');
       expect(n.createdAt, 0);
       expect(n.read, isFalse);
+    });
+
+    test('the video of a notice', () {
+      final n = Notice.fromJson({..._notice(1), 'media': {'mime': 'video/mp4', 'size': 10, 'local_path': '/m/notice-1.mp4'}});
+      expect(n.media?.size, 10);
+      expect(n.markedRead().media?.localPath, '/m/notice-1.mp4');
+      expect(Notice.fromJson({..._notice(1), 'media': null}).media, isNull);
+      expect(Notice.fromJson(_notice(1)).media, isNull);
     });
 
     test('NoticeList with and without the unread count', () {
@@ -219,6 +229,104 @@ void main() {
       await tester.pump();
       expect(find.byTooltip('Server notices'), findsOneWidget);
       expect(find.byKey(const ValueKey('notices-dot')), findsNothing);
+    });
+
+    /// A core with these notices; `video` answers download_notice_media.
+    Backend core(List<Json> list, {Future<String> Function()? video}) => Backend((cmd, req) async {
+          return switch (cmd) {
+            'list_notices' => jsonEncode({'notices': list, 'unread': 0}),
+            'download_notice_media' => await video!(),
+            _ => '{}',
+          };
+        }, const Stream.empty());
+
+    List<TextSpan> spans(WidgetTester tester, String text) {
+      final out = <TextSpan>[];
+      tester.widget<SelectableText>(find.byWidgetPredicate((w) => w is SelectableText && (w.data ?? w.textSpan?.toPlainText()) == text)).textSpan?.visitChildren((s) {
+        out.add(s as TextSpan);
+        return true;
+      });
+      return out;
+    }
+
+    testWidgets('a web address in the body is a link that opens the browser', (tester) async {
+      container = ProviderContainer();
+      const body = 'Watch it: https://dialog.example/new?a=1.\n[here](www.example.org) **now**';
+      backend = core([_notice(1, title: 'See https://title.example', body: body, read: true)]);
+      final opened = <Object?>[];
+      const channel = MethodChannel('plugins.flutter.io/url_launcher');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (c) async {
+        if (c.method == 'launch') opened.add((c.arguments as Map)['url']);
+        return true;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(_app(const NoticesPage()));
+      await tester.pumpAndSettle();
+      final links = spans(tester, body).where((s) => s.recognizer != null).toList();
+      // Only the literal addresses, never a name that hides one; the title stays plain.
+      expect(links.map((s) => s.text), ['https://dialog.example/new?a=1', 'www.example.org']);
+      expect(find.text('See https://title.example'), findsOneWidget);
+      for (final l in links) {
+        (l.recognizer! as TapGestureRecognizer).onTap!();
+      }
+      await tester.pumpAndSettle();
+      expect(opened, ['https://dialog.example/new?a=1', 'https://www.example.org']);
+    });
+
+    testWidgets('a body without a web address is plain selectable text', (tester) async {
+      container = ProviderContainer();
+      backend = core([_notice(1, body: 'Tonight.\nNothing to open', read: true)]);
+      await tester.pumpWidget(_app(const NoticesPage()));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, 'Tonight.\nNothing to open');
+    });
+
+    testWidgets('a video is downloaded only on tap, shows progress, and can be retried', (tester) async {
+      container = ProviderContainer();
+      final media = {'mime': 'video/mp4', 'size': 50 * 1024 * 1024, 'local_path': null};
+      var asked = 0;
+      var answer = Completer<String>();
+      backend = core([{..._notice(1, title: 'New', read: true), 'media': media}, _notice(2, read: true)], video: () {
+        asked++;
+        return answer.future;
+      });
+      await tester.pumpWidget(_app(const NoticesPage()));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('notice-video-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('notice-video-2')), findsNothing);
+      expect(find.textContaining('Video · 50'), findsOneWidget);
+      expect(asked, 0);
+
+      await tester.ensureVisible(find.byKey(const ValueKey('notice-video-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('notice-video-1')));
+      await tester.pump();
+      applyNoticeProgress(1, .42);
+      await tester.pump();
+      expect(find.text('42%'), findsOneWidget);
+      // A second tap does not start another one.
+      await tester.tap(find.byKey(const ValueKey('notice-video-1')));
+      await tester.pump();
+      expect(asked, 1);
+
+      answer.completeError(Exception('network'));
+      await tester.pumpAndSettle();
+      expect(find.text('The video could not be downloaded.'), findsOneWidget);
+      // A late event does not bring the progress back.
+      applyNoticeProgress(1, .5);
+      await tester.pump();
+      expect(find.text('50%'), findsNothing);
+
+      answer = Completer<String>();
+      await tester.ensureVisible(find.text('Retry'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      expect(asked, 2);
+      expect(find.text('The video could not be downloaded.'), findsNothing);
+      answer.completeError(Exception('network'));
+      await tester.pumpAndSettle();
+      noticeDownloads.value = const {};
     });
 
     testWidgets('notices page: plain text, read on open, empty state', (tester) async {

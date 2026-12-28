@@ -29,6 +29,18 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Messages between two phones without internet, over Bluetooth Low Energy (NearbyLink.kt):
+         each phone looks for the other (SCAN), can be found (ADVERTISE) and connects (CONNECT,
+         above, which calls use too). neverForLocation: what a scan finds is never used to work
+         out where the phone is, so Android 12+ does not ask for the location. Up to Android 11
+         the same needs BLUETOOTH_ADMIN (and BLUETOOTH, above) and the location permission,
+         declared above. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <!-- A call in progress keeps the microphone (and camera) with the screen locked: foreground
          service of type phoneCall|microphone|camera (CallService.kt). MANAGE_OWN_CALLS is what
          Android 14 asks of a calling app for the phoneCall type. WAKE_LOCK: the proximity
@@ -37,30 +49,53 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- Sharing the phone's screen in a call: the call service also gets the mediaProjection
+         type while the user shares it (Android 14 requires it; CallService.setScreenCapture).
+         The capture itself is agreed to each time in the system's dialog. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- A direct file transfer in progress (TransferService.kt): started only when the user
          sends or accepts one, stopped when it ends. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Phones without Google services get no push: the app keeps its connection to the server
+         open in the background, held by a foreground service (KeepAliveService.kt). Started
+         only on such phones, while an account is open. Play Console asks for a declaration of
+         this use (docs/PUSH-SETUP.md). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Also what registers our calls with the system as a self-managed calling app
+         (TelecomCalls.kt): car / headset Bluetooth buttons, phone calls putting ours on hold. -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Calls and messages must not be cut by battery optimization (asked once, see battery.dart). -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Auto-answer only (AutoAnswerService.kt): "display over other apps" is what lets the app
+         bring its call screen to the front by itself while the phone is in use or another app is
+         open (Android shows the incoming-call notification only as a banner then). Asked from
+         the auto-answer settings; never used for an overlay window. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- Phones without Bluetooth Low Energy can still install the app; they only miss the
+         messages without internet. -->
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
+    <!-- allowAudioPlaybackCapture="false": other apps cannot record what Dialog plays (Android
+         10+); DialogApplication.kt also keeps the system out (blockAudioCapture). -->
     <application
         android:label="Dialog"
-        android:name="${applicationName}"
+        android:name=".DialogApplication"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="false"
+        android:allowAudioPlaybackCapture="false">
         <service android:name="com.baseflow.geolocator.GeolocatorLocationService" tools:node="remove" />
         <activity
             android:name=".DialogActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""
+            android:supportsPictureInPicture="true"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
@@ -73,6 +108,10 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Links reach Dart through "dialog/links" (DialogActivity.kt), which asks before it
+                 opens anything: Flutter must not take them as routes as well. The launcher
+                 aliases say so too, since an activity they start reads their meta-data. -->
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
             <!-- Username links, https://dialog.pm/@name: open here instead of the browser once
                  Android verified https://dialog.pm/.well-known/assetlinks.json (site/build.py). -->
             <intent-filter android:autoVerify="true">
@@ -96,10 +135,32 @@
                 <data android:scheme="dialog" android:host="join"/>
             </intent-filter>
         </activity>
+        <!-- "Share to Dialog" from other apps (ShareActivity.kt, mobile/lib/services/share_in.dart):
+             text, links and files of any type; shows nothing itself. -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
+        </activity>
         <!-- Launcher entries (mobile/lib/services/app_icon.dart): exactly one is enabled. The
              standard one keeps the name the activity had before (.MainActivity), so home-screen
-             shortcuts made by older versions keep working; the others are the disguised icons
-             (artwork: mobile/tool/gen_disguise_icons.py). -->
+             shortcuts made by older versions keep working; the others are the colour variants of
+             the app's icon (black, white, coral, violet), which keep the app's name, and the
+             disguised icons (weather, notes, calculator, clock, calendar, compass), each with a
+             name of its own (artwork: mobile/tool/gen_disguise_icons.py). -->
         <activity-alias
             android:name=".MainActivity"
             android:targetActivity=".DialogActivity"
@@ -109,6 +170,59 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherBlack"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_black"
+            android:roundIcon="@mipmap/ic_launcher_black">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherWhite"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_white"
+            android:roundIcon="@mipmap/ic_launcher_white">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherCoral"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_coral"
+            android:roundIcon="@mipmap/ic_launcher_coral">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherViolet"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_violet"
+            android:roundIcon="@mipmap/ic_launcher_violet">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
         </activity-alias>
         <activity-alias
             android:name=".LauncherWeather"
@@ -122,6 +236,7 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
         </activity-alias>
         <activity-alias
             android:name=".LauncherNotes"
@@ -135,6 +250,7 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
         </activity-alias>
         <activity-alias
             android:name=".LauncherCalc"
@@ -148,17 +264,90 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
         </activity-alias>
-        <!-- Ongoing call (1:1 or group): keeps microphone / camera while in the background. -->
+        <activity-alias
+            android:name=".LauncherClock"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_clock"
+            android:roundIcon="@mipmap/ic_launcher_clock"
+            android:label="@string/disguise_clock">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherCalendar"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_calendar"
+            android:roundIcon="@mipmap/ic_launcher_calendar"
+            android:label="@string/disguise_calendar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherCompass"
+            android:targetActivity=".DialogActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_compass"
+            android:roundIcon="@mipmap/ic_launcher_compass"
+            android:label="@string/disguise_compass">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+        </activity-alias>
+        <!-- Ongoing call (1:1 or group): keeps microphone / camera while in the background, and
+             the screen capture while the user shares the phone's screen in the call. -->
         <service
             android:name=".CallService"
             android:exported="false"
-            android:foregroundServiceType="phoneCall|microphone|camera" />
+            android:foregroundServiceType="phoneCall|microphone|camera|mediaProjection" />
+        <!-- Our calls as the system's telephony framework sees them (self-managed, TelecomCalls.kt).
+             Only the system can bind it. -->
+        <service
+            android:name=".DialogConnectionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
         <!-- Direct file transfer in progress: keeps it going while the app is in the background. -->
         <service
             android:name=".TransferService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Phones without Google services: keeps the connection to the server while the app is
+             in the background; stops when the app is swiped away (the connection goes with it). -->
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Messages and calls on phones without Google services: no push reaches them, so the app keeps its connection to the server open" />
+        </service>
+        <!-- Auto-answer (AutoAnswerService.kt): started while the app is on screen, so the
+             microphone and camera stay available for a call answered with the phone locked;
+             stops when the app is swiped away (the connection goes with it). -->
+        <service
+            android:name=".AutoAnswerService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="microphone|camera" />
         <!-- Clears a sensitive clipboard copy after 60 s via AlarmManager (SensitiveClipboard.kt). -->
         <receiver
             android:name=".ClipboardClearReceiver"

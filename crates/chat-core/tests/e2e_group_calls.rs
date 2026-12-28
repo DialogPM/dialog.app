@@ -169,7 +169,7 @@ async fn group_calls() {
     let conv = group.id.clone();
     let info = ana
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false }).await })
         .await
         .unwrap();
     let call_id = info.call_id.clone();
@@ -221,7 +221,7 @@ async fn group_calls() {
     let dc = dan_conv.id.clone();
     let err = dan
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: dc, video: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: dc, video: false, sfu: false, sfu_capable: false }).await })
         .await;
     assert!(err.is_err(), "a direct conversation has no group call");
 
@@ -229,7 +229,7 @@ async fn group_calls() {
     let (bc, cid) = (bob_conv.clone(), call_id.clone());
     let joined = bob
         .core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false }).await })
         .await
         .unwrap();
     assert_eq!(joined.participants.len(), 2);
@@ -293,6 +293,86 @@ async fn group_calls() {
     // A muted member that did not join never got a pairwise signal either.
     assert!(!cris.saw(|n, _| n == "group_call_signal"));
 
+    // --- in the call: hands, reactions, a request to mute ------------------------------------
+    let (ana_key, bob_key) = ((a.account_id.clone(), a.device_id), (b.account_id.clone(), b.device_id));
+    let action = |conv: &str, to: &(String, u32), kind: &str, data: Value| GroupCallSignalRequest {
+        conversation_id: conv.to_string(),
+        call_id: call_id.clone(),
+        account_id: to.0.clone(),
+        device_id: to.1,
+        kind: kind.into(),
+        data,
+    };
+    let req = action(&bob_conv, &bob_key, "hand", json!({ "up": true }));
+    bob.core.run(move |i| async move { i.group_call_signal(req).await }).await.unwrap();
+    let (cid, bob_acc) = (call_id.clone(), b.account_id.clone());
+    ana.wait_event("bob's hand", move |n, v| {
+        is_call(n, v, &cid) && v["participants"].as_array().unwrap().iter().any(|p| p["account_id"] == bob_acc.as_str() && p["hand"].is_i64())
+    })
+    .await;
+    let req = action(&bob_conv, &bob_key, "react", json!({ "emoji": "👏" }));
+    bob.core.run(move |i| async move { i.group_call_signal(req).await }).await.unwrap();
+    let bob_acc = b.account_id.clone();
+    ana.wait_event("bob's reaction", move |n, v| n == "group_call_signal" && v["kind"] == "react" && v["account_id"] == bob_acc.as_str() && v["data"]["emoji"] == "👏")
+        .await;
+    let req = action(&bob_conv, &bob_key, "react", json!({ "emoji": "not one" }));
+    assert!(bob.core.run(move |i| async move { i.group_call_signal(req).await }).await.is_err(), "a reaction is one emoji");
+    let req = action(&bob_conv, &ana_key, "mute", json!({ "anything": "dropped" }));
+    bob.core.run(move |i| async move { i.group_call_signal(req).await }).await.unwrap();
+    let bob_acc = b.account_id.clone();
+    let mute = ana.wait_event("asked to mute", move |n, v| n == "group_call_signal" && v["kind"] == "mute" && v["account_id"] == bob_acc.as_str()).await;
+    assert_eq!(mute["data"], json!({}));
+
+    // --- removing someone from the call: group admins only ------------------------------------
+    // Bob is no admin: refused here, and a removal he sends anyway is dropped by Ana.
+    let req = action(&bob_conv, &ana_key, "remove", Value::Null);
+    assert!(bob.core.run(move |i| async move { i.group_call_signal(req).await }).await.is_err());
+    let rogue = Content::Call(CallSignal {
+        call_id: call_id.clone(),
+        kind: "group_remove".into(),
+        data: json!({ "account_id": a.account_id }),
+        target_device: None,
+        group_id: Some(gid.clone()),
+    });
+    let to = a.account_id.clone();
+    bob.core.run(move |i| async move { i.send_to_account(&to, &rogue, false).await }).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let ac = group.id.clone();
+    let st = ana.core.run(move |i| async move { i.group_call_state(&ac) }).await.unwrap().expect("call in progress");
+    assert!(st.joined && !st.removed, "a removal from someone who is not an admin is ignored");
+    assert!(st.can_remove, "Ana made the group");
+    // Ana, the group's admin, takes Bob out: his device leaves and may not come back.
+    let req = action(&group.id, &bob_key, "remove", Value::Null);
+    ana.core.run(move |i| async move { i.group_call_signal(req).await }).await.unwrap();
+    let ana_acc = a.account_id.clone();
+    let removal = bob
+        .wait_event("removed", move |n, v| n == "group_call_signal" && v["kind"] == "remove" && v["account_id"] == ana_acc.as_str())
+        .await;
+    assert_eq!(removal["data"]["account_id"], b.account_id.as_str());
+    let cid = call_id.clone();
+    bob.wait_event("out of the call", move |n, v| is_call(n, v, &cid) && v["joined"] == false && v["removed"] == true).await;
+    // An app from before removals does not know `group_remove`. What it does know reached
+    // Bob's device too, and first: a hangup of its connection to Ana's device, which such an
+    // app closes (it is given to the interface as from any participant of the call).
+    let (ana_acc, cid) = (a.account_id.clone(), call_id.clone());
+    let pos = move |kind: &'static str| {
+        let (ana_acc, cid) = (ana_acc.clone(), cid.clone());
+        move |n: &str, v: &Value| n == "group_call_signal" && v["kind"] == kind && v["account_id"] == ana_acc.as_str() && v["call_id"] == cid.as_str()
+    };
+    let hangup = bob.wait_event("hangup for an older app", pos("hangup")).await;
+    assert_eq!((hangup["device_id"].as_u64(), hangup["data"].clone()), (Some(a.device_id as u64), json!({ "reason": "removed" })));
+    {
+        let events = bob.events.0.lock().unwrap();
+        let at = |kind: &'static str| events.iter().position(|(n, v)| pos(kind)(n, v)).unwrap();
+        assert!(at("hangup") < at("remove"), "the hangup comes before the removal");
+    }
+    let (bc, cid) = (bob_conv.clone(), call_id.clone());
+    let again = bob
+        .core
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false }).await })
+        .await;
+    assert!(again.is_err(), "a removed participant does not join the same call again");
+
     // --- leaving ends the call, with a history entry -----------------------------------------
     let bc = bob_conv.clone();
     bob.core.run(move |i| async move { i.group_call_leave(&bc) }).await.unwrap();
@@ -309,4 +389,127 @@ async fn group_calls() {
     let entry = cris.wait_event("history entry", |n, v| n == "message" && v["message"]["system"]["type"] == "group_call").await;
     let value: Value = serde_json::from_str(entry["message"]["system"]["value"].as_str().unwrap()).unwrap();
     assert_eq!(value["joined"], false);
+}
+
+fn own_keys(c: &Client) -> Vec<Value> {
+    c.events.0.lock().unwrap().iter().filter(|(n, v)| n == "group_call_key" && v["me"] == true).map(|(_, v)| v.clone()).collect()
+}
+
+fn keys_from(c: &Client, account: &str) -> Vec<Value> {
+    c.events.0.lock().unwrap().iter().filter(|(n, v)| n == "group_call_key" && v["account_id"] == account && v["me"] == false).map(|(_, v)| v.clone()).collect()
+}
+
+/// Large calls through the media server (needs a server with CHATAPP_SFU_URL; skipped
+/// otherwise): the call is marked as such everywhere, an app that cannot encrypt frames does
+/// not get in, every participant's key reaches the others pairwise, a newcomer gets a ratcheted
+/// key that nobody else is sent, and a departure gives everyone left a new key under the next
+/// index (the one who left gets nothing).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_call_keys() {
+    if server().is_empty() {
+        eprintln!("CHATAPP_E2E_SERVER not set, skipping");
+        return;
+    }
+    let url = server();
+    let (ana, bob, cris) = (Client::new("ana"), Client::new("bob"), Client::new("cris"));
+    let mut acc: Vec<AccountInfo> = Vec::new();
+    for c in [&ana, &bob, &cris] {
+        let u = url.clone();
+        let r = c.core.run(move |i| async move { i.register(&u, "correct horse battery", "test device").await }).await.unwrap();
+        acc.push(r.account);
+        c.wait_event("online", |n, v| n == "connection" && v.as_str() == Some("online")).await;
+    }
+    let (a, b, c) = (acc[0].clone(), acc[1].clone(), acc[2].clone());
+    for number in [b.number.clone(), c.number.clone()] {
+        ana.core.run(move |i| async move { i.add_contact_by_number(&number, None).await }).await.unwrap();
+    }
+    let members = vec![b.account_id.clone(), c.account_id.clone()];
+    let req: CreateGroupRequest = serde_json::from_value(json!({ "name": "Big room", "member_account_ids": members })).unwrap();
+    let group = ana.core.run(move |i| async move { i.create_group(req).await }).await.unwrap();
+    let mut convs = Vec::new();
+    for cl in [&bob, &cris] {
+        let conv = cl.wait_event("group conv", |n, v| n == "conversation_updated" && v["title"] == "Big room").await;
+        let id = conv["id"].as_str().unwrap().to_string();
+        let id2 = id.clone();
+        cl.core.run(move |i| async move { i.accept_conversation(&id2).await }).await.unwrap();
+        convs.push(id);
+    }
+    let (bob_conv, cris_conv) = (convs[0].clone(), convs[1].clone());
+    for (cl, conv, text) in [(&bob, bob_conv.clone(), "hi from bob"), (&cris, cris_conv.clone(), "hi from cris")] {
+        let m: SendMessageRequest = serde_json::from_value(json!({ "conversation_id": conv, "text": text })).unwrap();
+        cl.core.run(move |i| async move { i.send_message(m).await }).await.unwrap();
+        ana.wait_event("message", move |n, v| n == "message" && v["message"]["text"] == text).await;
+    }
+
+    let conv = group.id.clone();
+    let info = ana
+        .core
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: true, sfu: true, sfu_capable: false }).await })
+        .await
+        .unwrap();
+    if !info.sfu {
+        eprintln!("the server has no media server (CHATAPP_SFU_URL), skipping");
+        return;
+    }
+    let call_id = info.call_id.clone();
+    assert_eq!(info.max_participants, chat_core::engine::SFU_MAX_PARTICIPANTS);
+    // Ana's own key, and the way to the media server.
+    let first = ana.wait_event("own key", |n, v| n == "group_call_key" && v["me"] == true).await;
+    let conv = group.id.clone();
+    let access = ana.core.run(move |i| async move { i.group_call_sfu(&conv).await }).await.unwrap();
+    assert!(!access.token.is_empty());
+    assert_eq!(first["tag"], access.tag.as_str());
+
+    // Bob sees a large call; without frame encryption he cannot join it.
+    let cid = call_id.clone();
+    let seen = bob.wait_event("large call", move |n, v| is_call(n, v, &cid) && v["sfu"] == true).await;
+    assert!(seen["participants"][0]["tag"].is_string());
+    let (bc, cid) = (bob_conv.clone(), call_id.clone());
+    let refused = bob
+        .core
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false }).await })
+        .await;
+    assert!(refused.is_err(), "no clear media to the media server");
+    let (bc, cid) = (bob_conv.clone(), call_id.clone());
+    bob.core
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: true }).await })
+        .await
+        .unwrap();
+    // Keys both ways, pairwise.
+    let a_id = a.account_id.clone();
+    let got = bob.wait_event("ana's key", move |n, v| n == "group_call_key" && v["account_id"] == a_id.as_str() && v["me"] == false).await;
+    assert_eq!(got["key"], first["key"], "the first participant's key as it was (nobody had it before)");
+    assert_eq!(got["tag"], first["tag"]);
+    let b_id = b.account_id.clone();
+    ana.wait_event("bob's key", move |n, v| n == "group_call_key" && v["account_id"] == b_id.as_str()).await;
+
+    // Cris joins: Ana ratchets (same index, new material) and only Cris is sent it.
+    let (cc, cid) = (cris_conv.clone(), call_id.clone());
+    cris.core
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: cc, call_id: cid, video: false, sfu_capable: true }).await })
+        .await
+        .unwrap();
+    let a_id = a.account_id.clone();
+    let to_cris = cris.wait_event("ana's key", move |n, v| n == "group_call_key" && v["account_id"] == a_id.as_str()).await;
+    let ratcheted = own_keys(&ana).last().cloned().unwrap();
+    assert_eq!(ratcheted["index"], first["index"]);
+    assert_ne!(ratcheted["key"], first["key"]);
+    assert_eq!(to_cris["key"], ratcheted["key"]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(keys_from(&bob, &a.account_id).len(), 1, "Bob ratchets on his own");
+
+    // Cris leaves: a new key under the next index for Bob, nothing for Cris.
+    let cc = cris_conv.clone();
+    cris.core.run(move |i| async move { i.group_call_leave(&cc) }).await.unwrap();
+    let a_id = a.account_id.clone();
+    let next_index = (first["index"].as_u64().unwrap() + 1) % 16;
+    let rotated = bob
+        .wait_event("rotated key", move |n, v| n == "group_call_key" && v["account_id"] == a_id.as_str() && v["index"] == next_index)
+        .await;
+    // Ana's app is told to use it once it went out to Bob (not before), and waits a moment more.
+    let own = ana.wait_event("own rotated key", move |n, v| n == "group_call_key" && v["me"] == true && v["index"] == next_index).await;
+    assert_eq!(own["key"], rotated["key"]);
+    assert!(own["switch_in_ms"].as_i64().unwrap() > 0, "the sender waits before using it");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(keys_from(&cris, &a.account_id).iter().all(|k| k["index"] != next_index), "the one who left gets no new key");
 }

@@ -11,9 +11,9 @@ void main() {
   group('theme tokens', () {
     test('direction A light / dark values from the design', () {
       final a = ChatTokens.build(Direction.a, dark: false);
-      expect(a.canvas, const Color(0xFFEEEAE2));
-      expect(a.accent, const Color(0xFF0F7A5E));
-      expect(a.bubbleOut, const Color(0xFFD8EBDF));
+      expect(a.canvas, const Color(0xFFE4DFD3));
+      expect(a.accent, const Color(0xFF0A6B51));
+      expect(a.bubbleOut, const Color(0xFFC3E5D0));
       expect(a.bubbleOutGradient, isNull);
       expect(a.rBubble, 14);
       expect(a.rInput, 12);
@@ -31,7 +31,7 @@ void main() {
       expect(b.rBubble, 20);
       expect(b.rInput, 999);
       expect(b.bubbleOutGradient, isA<LinearGradient>());
-      expect((b.bubbleOutGradient! as LinearGradient).colors, [const Color(0xFF0FA283), const Color(0xFF0B8597)]);
+      expect((b.bubbleOutGradient! as LinearGradient).colors, [const Color(0xFF0A8C71), const Color(0xFF087288)]);
       expect(b.wallDot, isNull);
       expect(b.inputRadius(44), BorderRadius.circular(22));
       final bd = ChatTokens.build(Direction.b, dark: true);
@@ -101,7 +101,7 @@ void main() {
 
   group('format', () {
     test('account numbers, initials, bytes, duration', () {
-      expect(formatAccountNumber('1297346865452344'), '1297 3468 6545 2344');
+      expect(formatAccountNumber('1297346865452344'), '1297\u00a03468\u00a06545\u00a02344');
       expect(initials('Maria Popescu'), 'MP');
       expect(initials('+40 721'), '#');
       expect(formatBytes(1536, 'en'), '1.5 KB');

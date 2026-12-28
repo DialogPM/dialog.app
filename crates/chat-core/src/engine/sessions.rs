@@ -133,7 +133,7 @@ fn snippet_around(text: &str, query: &[char]) -> Option<String> {
 }
 
 #[derive(Debug, Clone)]
-struct SessionRow {
+pub(super) struct SessionRow {
     id: String,
     conversation_id: String,
     title: String,
@@ -222,11 +222,11 @@ impl Inner {
     }
 
     /// One of our sessions of this conversation (not a deleted one).
-    fn own_session(&self, conv_id: &str, id: &str) -> Option<SessionRow> {
+    pub(super) fn own_session(&self, conv_id: &str, id: &str) -> Option<SessionRow> {
         self.session_row(id).ok().flatten().filter(|s| s.conversation_id == conv_id && !s.deleted)
     }
 
-    fn is_peer_session(&self, conv_id: &str, id: &str) -> bool {
+    pub(super) fn is_peer_session(&self, conv_id: &str, id: &str) -> bool {
         self.db
             .borrow()
             .conn

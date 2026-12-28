@@ -1,6 +1,8 @@
-// Android: the disk side of direct file transfers and the foreground service that keeps one
-// going in the background (native side: android/app/src/main/kotlin/pm/dialog/chat/
-// TransferFiles.kt and TransferService.kt, channel "dialog/transfers").
+// The disk side of direct file transfers, on the phone's native side (channel "dialog/transfers").
+// Android: android/app/src/main/kotlin/pm/dialog/chat/TransferFiles.kt, and TransferService.kt,
+// the foreground service that keeps a transfer going in the background. iOS:
+// ios/Runner/TransferFiles.swift; there a transfer runs while the app is open (the screen is
+// kept awake) and goes on from what is on disk when the app is opened again.
 //
 // Files can be far larger than the app's storage, so nothing is copied: a file to send is read
 // in place, and a received file is written straight into the folder the user chose. Neither a
@@ -9,7 +11,8 @@
 // Nor do a file's bytes reach Dart in the clear: the native side hands out and takes sealed
 // records, made and opened with the transfer's key, and keeps each file's fingerprint.
 //
-// The pickers' grants last across restarts; the addresses they stand on (`uri`) are kept by the
+// What the pickers give lasts across restarts (a lasting grant on Android, a bookmark on iOS);
+// the addresses (`uri`) are kept by the
 // core, in the account's encrypted database, to pick a transfer up again after a restart.
 
 import 'dart:io';
@@ -34,8 +37,8 @@ class TransferFiles {
 
   static const _channel = MethodChannel('dialog/transfers');
 
-  /// Direct transfers need the native side above: Android only for now.
-  static bool get supported => !kIsWeb && Platform.isAndroid;
+  /// Direct transfers need the native side above.
+  static bool get supported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   /// The system file picker; the files stay where they are.
   static Future<List<TransferSource>> pickSources() async {
@@ -82,11 +85,13 @@ class TransferFiles {
   /// Forgets a folder (the transfer is over) and gives up the grant on it.
   static Future<void> forgetFolder(String folder) => _channel.invokeMethod<void>('forgetFolder', {'folder': folder});
 
-  /// Opens `<name>.part` in the folder; `offset` is what an interrupted transfer left there
-  /// and `hash` its fingerprint.
-  static Future<({String file, int offset, String hash})> begin(String folder, String name, int size, {required String key, required String transfer, required int index}) async {
-    final r = await _channel.invokeMethod<Map<Object?, Object?>>('begin', {'folder': folder, 'name': name, 'size': size, 'key': key, 'transfer': transfer, 'index': index});
-    return (file: '${r!['file']}', offset: (r['offset'] as num).toInt(), hash: '${r['hash']}');
+  /// Opens the `.part` to receive a file into: [made], the one an earlier `begin` made for it
+  /// (its `part`), else a new one under a free name (`<name>.part`, `<name> (1).part`...). One
+  /// that is there and is not [made] is never opened. `offset` is what an interrupted transfer
+  /// left there and `hash` its fingerprint.
+  static Future<({String file, int offset, String hash, String part})> begin(String folder, String name, int size, {required String? made, required String key, required String transfer, required int index}) async {
+    final r = await _channel.invokeMethod<Map<Object?, Object?>>('begin', {'folder': folder, 'name': name, 'size': size, 'made': made, 'key': key, 'transfer': transfer, 'index': index});
+    return (file: '${r!['file']}', offset: (r['offset'] as num).toInt(), hash: '${r['hash']}', part: '${r['part']}');
   }
 
   /// Opens the sealed records in [bytes] and appends them; returns the bytes of the file
@@ -105,7 +110,8 @@ class TransferFiles {
   static Future<void> close(String file, {required bool discard}) =>
       _channel.invokeMethod<void>('close', {'file': file, 'discard': discard});
 
-  /// The ongoing notification that keeps a transfer running in the background.
+  /// Android: the ongoing notification that keeps a transfer running in the background. iOS:
+  /// keeps the screen awake.
   static Future<void> startService({required String title, required String channelName}) async {
     if (!supported) return;
     try {

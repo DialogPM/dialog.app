@@ -75,7 +75,7 @@ class UserLinks {
       final first = await _channel.invokeMethod<String>('initial');
       if (first != null) _take(first);
     } on MissingPluginException {
-      // A platform without links (iOS for now, desktop Linux builds).
+      // A platform without links (desktop Linux builds).
     } catch (_) {}
   }
 

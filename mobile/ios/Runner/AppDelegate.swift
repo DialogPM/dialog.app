@@ -1,9 +1,13 @@
 import AVFoundation
+import AVKit
 import CallKit
 import Flutter
+import Intents
 import PushKit
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
+import Network
 import WebRTC
 import flutter_webrtc
 
@@ -21,6 +25,16 @@ import flutter_webrtc
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  // Keyboards installed from other makers are not offered inside the app: such a keyboard sees
+  // everything typed and, with "full access", may send it to its maker. Only the system's
+  // keyboards come up here (all their languages, dictation included); other apps are unaffected.
+  override func application(
+    _ application: UIApplication,
+    shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier
+  ) -> Bool {
+    return extensionPointIdentifier != .keyboard
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogSecurity") {
@@ -33,14 +47,530 @@ import flutter_webrtc
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogVoip") {
       VoipCalls.shared.attach(registrar.messenger())
+      // Calls asked for from the phone's Recents reach the scene (the app uses scenes).
+      registrar.addSceneDelegate(VoipCalls.shared)
+    }
+    // Username links and group invite links that open the app (LinkChannel below).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogLinks") {
+      LinkChannel.shared.attach(registrar.messenger())
+      registrar.addSceneDelegate(LinkChannel.shared)
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogVoiceFx") {
       let channel = FlutterMethodChannel(name: "dialog/voicefx", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler(VoiceFx.shared.handle)
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogAudioRoute") {
+      AudioRoutes.shared.attach(registrar.messenger())
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogScreenCapture") {
       ScreenCaptureNotices.shared.attach(registrar.messenger())
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogNetwork") {
+      let channel = FlutterMethodChannel(name: "dialog/network", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler(NetworkType.shared.handle)
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogVideo") {
+      let channel = FlutterMethodChannel(name: "dialog/video", binaryMessenger: registrar.messenger())
+      NoteRecorder.shared.attach(registrar.textures(), channel)
+      channel.setMethodCallHandler { call, result in
+        if !NoteRecorder.shared.handle(call, result) { VideoShrink.handle(call, result) }
+      }
+    }
+    // Direct file transfers: reading and writing in place (TransferFiles.swift).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogTransfers") {
+      TransferFiles.shared.attach(registrar.messenger())
+    }
+    // Passkeys: getting back into the account or adding this phone (Passkeys.swift).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogPasskeys") {
+      Passkeys.shared.attach(registrar.messenger())
+    }
+    // Messages to phones nearby over Bluetooth (NearbyChannel below, NearbyLink.swift).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogNearby") {
+      NearbyChannel.shared.attach(registrar.messenger())
+    }
+    // "Why am I not getting messages?" (DeliveryCheck below).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogDelivery") {
+      let channel = FlutterMethodChannel(name: "dialog/delivery", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler(DeliveryCheck.handle)
+    }
+    // Picture-in-picture of video calls (CallPictureInPicture below).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogPip") {
+      CallPictureInPicture.shared.attach(registrar.messenger())
+    }
+  }
+}
+
+/// The phone's settings that can hold back messages and calls, for "Why am I not getting
+/// messages?" (mobile/lib/services/delivery_check.dart, channel "dialog/delivery"; Android:
+/// DeliveryCheck.kt). Only reads them, and opens the app's page in the system settings. iOS
+/// tells apps nothing about Focus, so neither does this.
+enum DeliveryCheck {
+  static func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    switch call.method {
+    case "read":
+      var out: [String: Any] = ["lowPower": ProcessInfo.processInfo.isLowPowerModeEnabled]
+      out["backgroundRefresh"] = UIApplication.shared.backgroundRefreshStatus == .available
+      UNUserNotificationCenter.current().getNotificationSettings { s in
+        let allowed = s.authorizationStatus != .denied && s.authorizationStatus != .notDetermined
+        out["notifications"] = allowed
+        if allowed {
+          // A setting this device does not have (.notSupported) is not one that is off.
+          out["style"] = ![s.alertSetting, s.lockScreenSetting, s.soundSetting].contains(.disabled)
+        }
+        DispatchQueue.main.async { result(out) }
+      }
+    case "open":
+      var address = UIApplication.openSettingsURLString
+      if call.arguments as? String == "notifications", #available(iOS 16.0, *) {
+        address = UIApplication.openNotificationSettingsURLString
+      }
+      guard let url = URL(string: address) else { return result(false) }
+      UIApplication.shared.open(url, options: [:]) { result($0) }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+}
+
+/// Bluetooth links to phones nearby for Dart (channel "dialog/nearby", events on
+/// "dialog/nearby/events"; the same on Android). Only passes calls and events on: the Bluetooth
+/// part is NearbyLinks (NearbyLink.swift), which works on its own queue. Nothing is created
+/// before the first call that needs Bluetooth, so the permission prompt waits for the user.
+final class NearbyChannel: NSObject, FlutterStreamHandler {
+  static let shared = NearbyChannel()
+
+  private var channel: FlutterMethodChannel?
+  private var events: FlutterEventChannel?
+  /// Main thread only.
+  private var sink: FlutterEventSink?
+  private lazy var links = NearbyLinks { [weak self] event in
+    DispatchQueue.main.async { self?.sink?(NearbyChannel.dictionary(event)) }
+  }
+
+  func attach(_ messenger: FlutterBinaryMessenger) {
+    let ch = FlutterMethodChannel(name: "dialog/nearby", binaryMessenger: messenger)
+    ch.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
+    channel = ch
+    let ev = FlutterEventChannel(name: "dialog/nearby/events", binaryMessenger: messenger)
+    ev.setStreamHandler(self)
+    events = ev
+  }
+
+  func onListen(withArguments arguments: Any?, eventSink: @escaping FlutterEventSink) -> FlutterError? {
+    sink = eventSink
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    sink = nil
+    return nil
+  }
+
+  private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any] ?? [:]
+    // Through the main queue like the events, so an answer never overtakes an earlier event.
+    let answer: (Any?) -> Void = { value in DispatchQueue.main.async { result(value) } }
+    func missing(_ name: String) {
+      result(FlutterError(code: "bad_args", message: "\(call.method) needs \(name)", details: nil))
+    }
+    switch call.method {
+    case "state":
+      links.state { supported, power in answer(["supported": supported, "power": power]) }
+    case "requestPermission":
+      links.requestPermission { answer($0) }
+    case "requestEnable":
+      // iOS lets no app turn Bluetooth on; Dart tells the user where to do it.
+      result(false)
+    case "start":
+      links.start(advertise: args["advertise"] as? Bool ?? false, scan: args["scan"] as? Bool ?? false)
+      result(nil)
+    case "stop":
+      links.stop { answer(nil) }
+    case "connect":
+      guard let peerId = args["peerId"] as? String else { return missing("peerId") }
+      links.connect(peerId: peerId)
+      result(nil)
+    case "send":
+      guard let linkId = args["linkId"] as? String, let data = args["data"] as? FlutterStandardTypedData else {
+        return missing("linkId and data")
+      }
+      links.send(linkId: linkId, data: data.data) { sent in
+        answer(sent ? nil : FlutterError(code: "closed", message: "the link is closed", details: nil))
+      }
+    case "close":
+      guard let linkId = args["linkId"] as? String else { return missing("linkId") }
+      links.close(linkId: linkId) { answer(nil) }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private static func dictionary(_ event: NearbyLinks.Event) -> [String: Any] {
+    switch event {
+    case .power(let power):
+      return ["type": "power", "power": power]
+    case .found(let peerId, let rssi):
+      return ["type": "found", "peerId": peerId, "rssi": rssi]
+    case .link(let linkId, let role, let peerId, let mtu):
+      return ["type": "link", "linkId": linkId, "role": role.rawValue, "peerId": peerId ?? NSNull(), "mtu": mtu]
+    case .data(let linkId, let data):
+      return ["type": "data", "linkId": linkId, "data": FlutterStandardTypedData(bytes: data)]
+    case .closed(let linkId, let peerId, let reason):
+      return ["type": "closed", "linkId": linkId, "peerId": peerId ?? NSNull(), "reason": reason]
+    }
+  }
+}
+
+/// Links that open the app (mobile/lib/services/user_links.dart, channel "dialog/links"; Android:
+/// DialogActivity.kt): dialog://u/name and dialog://join/secret (CFBundleURLTypes in Info.plist),
+/// https://dialog.pm/@name and https://dialog.pm/join/#secret (applinks: in Runner.entitlements,
+/// once iOS fetched the site's apple-app-site-association, site/build.py). Only the address is
+/// handed over: Dart parses it, waits until the app is unlocked and signed in, and asks the user.
+///
+/// The link that started the app is kept until Dart asks for it ("initial"); later ones are sent
+/// as "link".
+final class LinkChannel: NSObject, FlutterSceneLifeCycleDelegate {
+  static let shared = LinkChannel()
+
+  private var channel: FlutterMethodChannel?
+  private var launchLink: String?
+  /// Dart asked for the first link, so it listens for the next ones.
+  private var listening = false
+
+  func attach(_ messenger: FlutterBinaryMessenger) {
+    let ch = FlutterMethodChannel(name: "dialog/links", binaryMessenger: messenger)
+    ch.setMethodCallHandler { [weak self] call, result in
+      guard let self, call.method == "initial" else { return result(FlutterMethodNotImplemented) }
+      result(self.launchLink)
+      self.launchLink = nil
+      self.listening = true
+    }
+    channel = ch
+  }
+
+  /// Whether [url] is one of ours (then no one else handles it); Dart checks it fully.
+  private func take(_ url: URL?) -> Bool {
+    guard let url, let scheme = url.scheme?.lowercased(), scheme == "dialog" || scheme == "https" else { return false }
+    if listening, let channel {
+      channel.invokeMethod("link", arguments: url.absoluteString)
+    } else {
+      launchLink = url.absoluteString
+    }
+    return true
+  }
+
+  private func take(_ activity: NSUserActivity) -> Bool {
+    // Not the call intents, which come the same way (VoipCalls).
+    guard activity.activityType == NSUserActivityTypeBrowsingWeb else { return false }
+    return take(activity.webpageURL)
+  }
+
+  // The app was started by the link.
+  func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions?) -> Bool {
+    guard let connectionOptions else { return false }
+    var handled = false
+    for context in connectionOptions.urlContexts where take(context.url) { handled = true }
+    for activity in connectionOptions.userActivities where take(activity) { handled = true }
+    return handled
+  }
+
+  // The app was already running.
+  func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) -> Bool {
+    var handled = false
+    for context in URLContexts where take(context.url) { handled = true }
+    return handled
+  }
+
+  func scene(_ scene: UIScene, continue userActivity: NSUserActivity) -> Bool {
+    return take(userActivity)
+  }
+}
+
+/// Picture-in-picture of video calls, iOS 15+ (mobile/lib/services/call_pip.dart, channel
+/// "dialog/pip"; Dart side state/call_pip.dart). While a video call shows the other side's
+/// picture, Dart names its WebRTC track; the frames of that track are copied into a sample buffer
+/// layer that iOS can float over other apps. iOS starts the window by itself when the app goes to
+/// the background during the call, and it closes when the app comes back. The window has no
+/// buttons of ours (iOS offers none for calls): the call's system screen (CallKit) still mutes
+/// and hangs up.
+final class CallPictureInPicture: NSObject, AVPictureInPictureControllerDelegate {
+  static let shared = CallPictureInPicture()
+
+  private var channel: FlutterMethodChannel?
+  private var trackId: String?
+  private var track: RTCVideoTrack?
+  private var renderer: PipFrameRenderer?
+  /// AVPictureInPictureController (iOS 15+).
+  private var controller: AnyObject?
+  private var content: UIViewController?
+
+  func attach(_ messenger: FlutterBinaryMessenger) {
+    let ch = FlutterMethodChannel(name: "dialog/pip", binaryMessenger: messenger)
+    ch.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return result(nil) }
+      switch call.method {
+      case "supported":
+        if #available(iOS 15.0, *) {
+          result(AVPictureInPictureController.isPictureInPictureSupported())
+        } else {
+          result(false)
+        }
+      case "update":
+        let args = call.arguments as? [String: Any] ?? [:]
+        let active = args["active"] as? Bool ?? false
+        let trackId = args["trackId"] as? String
+        if #available(iOS 15.0, *) {
+          self.apply(active: active, trackId: trackId)
+        }
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    channel = ch
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(didBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+  }
+
+  /// Back in the app: the call screen shows the video again, the window goes.
+  @objc private func didBecomeActive() {
+    renderer?.foreground = true
+    if #available(iOS 15.0, *), let c = controller as? AVPictureInPictureController, c.isPictureInPictureActive {
+      c.stopPictureInPicture()
+    }
+  }
+
+  @available(iOS 15.0, *)
+  private func apply(active: Bool, trackId: String?) {
+    guard active, let trackId, AVPictureInPictureController.isPictureInPictureSupported() else {
+      tearDown()
+      return
+    }
+    if trackId == self.trackId, controller != nil { return }
+    detachTrack()
+    guard let track = FlutterWebRTCPlugin.sharedSingleton()?.remoteTrack(forId: trackId) as? RTCVideoTrack,
+      let renderer = setUp()
+    else {
+      tearDown()
+      return
+    }
+    track.add(renderer)
+    self.track = track
+    self.trackId = trackId
+  }
+
+  /// The window's controller and its picture, once per call.
+  @available(iOS 15.0, *)
+  private func setUp() -> PipFrameRenderer? {
+    if let renderer { return renderer }
+    // The window grows out of (and back into) the app's own view.
+    guard let source = Self.rootView() else { return nil }
+    let content = AVPictureInPictureVideoCallViewController()
+    content.preferredContentSize = CGSize(width: 720, height: 1280)
+    let view = PipVideoView(frame: content.view.bounds)
+    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    content.view.addSubview(view)
+    content.view.backgroundColor = .black
+    let renderer = PipFrameRenderer(view: view) { [weak content] size in
+      content?.preferredContentSize = size
+    }
+    renderer.foreground = UIApplication.shared.applicationState == .active
+    let c = AVPictureInPictureController(
+      contentSource: AVPictureInPictureController.ContentSource(activeVideoCallSourceView: source, contentViewController: content))
+    c.canStartPictureInPictureAutomaticallyFromInline = true
+    c.delegate = self
+    self.controller = c
+    self.content = content
+    self.renderer = renderer
+    return renderer
+  }
+
+  private func detachTrack() {
+    if let track, let renderer { track.remove(renderer) }
+    track = nil
+    trackId = nil
+  }
+
+  private func tearDown() {
+    detachTrack()
+    if #available(iOS 15.0, *), let c = controller as? AVPictureInPictureController {
+      c.canStartPictureInPictureAutomaticallyFromInline = false
+      if c.isPictureInPictureActive { c.stopPictureInPicture() }
+      c.delegate = nil
+    }
+    controller = nil
+    content = nil
+    renderer = nil
+  }
+
+  private static func rootView() -> UIView? {
+    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+    return (windows.first { $0.isKeyWindow } ?? windows.first)?.rootViewController?.view
+  }
+
+  func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+    renderer?.foreground = false
+  }
+
+  func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+    channel?.invokeMethod("changed", arguments: true)
+  }
+
+  func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+    renderer?.foreground = UIApplication.shared.applicationState == .active
+    channel?.invokeMethod("changed", arguments: false)
+  }
+}
+
+/// A view whose layer shows sample buffers.
+private final class PipVideoView: UIView {
+  override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+  var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    displayLayer.videoGravity = .resizeAspect
+    backgroundColor = .black
+  }
+
+  required init?(coder: NSCoder) { fatalError("not used") }
+}
+
+/// Copies the frames of a WebRTC video track into the window's layer (WebRTC calls it on its
+/// decoding thread). In the app (no window) one frame a second is enough to keep the picture the
+/// window starts with current.
+private final class PipFrameRenderer: NSObject, RTCVideoRenderer {
+  private weak var view: PipVideoView?
+  private let onSize: (CGSize) -> Void
+  private var lastSize = CGSize.zero
+  private var lastRotation = RTCVideoRotation._0
+  private var lastFrame: CFTimeInterval = 0
+  private var pool: CVPixelBufferPool?
+  private var poolSize = (0, 0)
+  /// Set from the main thread.
+  var foreground = true
+
+  init(view: PipVideoView, onSize: @escaping (CGSize) -> Void) {
+    self.view = view
+    self.onSize = onSize
+  }
+
+  func setSize(_ size: CGSize) {}
+
+  func renderFrame(_ frame: RTCVideoFrame?) {
+    guard let frame else { return }
+    let now = CACurrentMediaTime()
+    if foreground && now - lastFrame < 1 { return }
+    lastFrame = now
+    guard let pixels = pixelBuffer(frame), let sample = sampleBuffer(pixels) else { return }
+    let rotated = frame.rotation == ._90 || frame.rotation == ._270
+    let size = rotated ? CGSize(width: Int(frame.height), height: Int(frame.width)) : CGSize(width: Int(frame.width), height: Int(frame.height))
+    let rotation = frame.rotation
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let view = self.view else { return }
+      if size != self.lastSize, size.width > 0, size.height > 0 {
+        self.lastSize = size
+        self.onSize(size)
+      }
+      if rotation != self.lastRotation {
+        self.lastRotation = rotation
+        let angle: CGFloat
+        switch rotation {
+        case ._90: angle = .pi / 2
+        case ._180: angle = .pi
+        case ._270: angle = -.pi / 2
+        default: angle = 0
+        }
+        view.transform = CGAffineTransform(rotationAngle: angle)
+        if let parent = view.superview {
+          let b = parent.bounds
+          let sideways = rotation == ._90 || rotation == ._270
+          view.bounds = CGRect(x: 0, y: 0, width: sideways ? b.height : b.width, height: sideways ? b.width : b.height)
+          view.center = CGPoint(x: b.midX, y: b.midY)
+        }
+      }
+      let layer = view.displayLayer
+      if layer.status == .failed { layer.flush() }
+      layer.enqueue(sample)
+    }
+  }
+
+  /// The frame as a pixel buffer: as it is when the decoder made one, else converted from I420.
+  private func pixelBuffer(_ frame: RTCVideoFrame) -> CVPixelBuffer? {
+    if let b = frame.buffer as? RTCCVPixelBuffer, b.cropX == 0, b.cropY == 0,
+      b.cropWidth == CVPixelBufferGetWidth(b.pixelBuffer), b.cropHeight == CVPixelBufferGetHeight(b.pixelBuffer)
+    {
+      return b.pixelBuffer
+    }
+    let i420 = frame.buffer.toI420()
+    let width = Int(i420.width)
+    let height = Int(i420.height)
+    if width <= 0 || height <= 0 { return nil }
+    if pool == nil || poolSize != (width, height) {
+      let attrs: [String: Any] = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferWidthKey as String: width,
+        kCVPixelBufferHeightKey as String: height,
+        kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+      ]
+      var p: CVPixelBufferPool?
+      CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &p)
+      pool = p
+      poolSize = (width, height)
+    }
+    guard let pool else { return nil }
+    var out: CVPixelBuffer?
+    guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let pb = out else { return nil }
+    CVPixelBufferLockBaseAddress(pb, [])
+    defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+    guard let yDst = CVPixelBufferGetBaseAddressOfPlane(pb, 0)?.assumingMemoryBound(to: UInt8.self),
+      let uvDst = CVPixelBufferGetBaseAddressOfPlane(pb, 1)?.assumingMemoryBound(to: UInt8.self)
+    else { return nil }
+    let yStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+    let uvStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+    let srcY = i420.dataY
+    let srcU = i420.dataU
+    let srcV = i420.dataV
+    let strideY = Int(i420.strideY)
+    let strideU = Int(i420.strideU)
+    let strideV = Int(i420.strideV)
+    for row in 0..<height {
+      (yDst + row * yStride).update(from: srcY + row * strideY, count: width)
+    }
+    let chromaWidth = Int(i420.chromaWidth)
+    let chromaHeight = Int(i420.chromaHeight)
+    for row in 0..<chromaHeight {
+      let dst = uvDst + row * uvStride
+      let u = srcU + row * strideU
+      let v = srcV + row * strideV
+      for col in 0..<chromaWidth {
+        dst[2 * col] = u[col]
+        dst[2 * col + 1] = v[col]
+      }
+    }
+    return pb
+  }
+
+  private func sampleBuffer(_ pixels: CVPixelBuffer) -> CMSampleBuffer? {
+    var format: CMVideoFormatDescription?
+    guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixels, formatDescriptionOut: &format) == noErr,
+      let format
+    else { return nil }
+    var timing = CMSampleTimingInfo(
+      duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+    var sample: CMSampleBuffer?
+    guard CMSampleBufferCreateReadyWithImageBuffer(
+      allocator: nil, imageBuffer: pixels, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr,
+      let sample
+    else { return nil }
+    // Shown as it arrives (no clock to wait for).
+    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true), CFArrayGetCount(attachments) > 0 {
+      let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+      CFDictionarySetValue(
+        dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+        Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+    }
+    return sample
   }
 }
 
@@ -134,12 +664,17 @@ final class VoiceFx: NSObject, ExternalAudioProcessingDelegate {
   func audioProcessingRelease() {}
 }
 
-/// Disguised app icon (mobile/lib/services/app_icon.dart): the alternate icons of the asset
-/// catalog (AppIconWeather, AppIconNotes, AppIconCalc; ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES
-/// in the project), drawn by mobile/tool/gen_disguise_icons.py. iOS shows its own alert after
+/// App icon (mobile/lib/services/app_icon.dart): the alternate icons of the asset catalog, the
+/// colour variants (AppIconBlack, AppIconWhite, AppIconCoral, AppIconViolet) and the disguised
+/// ones (AppIconWeather, AppIconNotes, AppIconCalc, AppIconClock, AppIconCalendar,
+/// AppIconCompass; ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES in the project), drawn by mobile/tool/gen_disguise_icons.py. iOS shows its own alert after
 /// every change, and the name under the icon stays the app's name.
 enum AppIconChannel {
-  private static let names = ["weather": "AppIconWeather", "notes": "AppIconNotes", "calc": "AppIconCalc"]
+  private static let names = [
+    "black": "AppIconBlack", "white": "AppIconWhite", "coral": "AppIconCoral", "violet": "AppIconViolet",
+    "weather": "AppIconWeather", "notes": "AppIconNotes", "calc": "AppIconCalc",
+    "clock": "AppIconClock", "calendar": "AppIconCalendar", "compass": "AppIconCompass",
+  ]
 
   static func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     switch call.method {
@@ -169,6 +704,662 @@ enum AppIconChannel {
       result(FlutterMethodNotImplemented)
     }
   }
+}
+
+/// Mobile data or not (mobile/lib/services/network_type.dart), for "use less data for calls".
+/// The path monitor runs from the first question on; Dart asks again at every call quality check.
+final class NetworkType {
+  static let shared = NetworkType()
+  private let monitor = NWPathMonitor()
+  private let queue = DispatchQueue(label: "dialog.network")
+  private let lock = NSLock()
+  private var cellular = false
+  private var started = false
+
+  func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    switch call.method {
+    case "isCellular":
+      lock.lock()
+      startIfNeeded()
+      let on = cellular
+      lock.unlock()
+      result(on)
+    // The type of the network in use, for the call's statistics: wifi, ethernet, cellular,
+    // other or none (Wi-Fi or a cable wins when the phone has both).
+    case "kind":
+      lock.lock()
+      startIfNeeded()
+      lock.unlock()
+      let path = monitor.currentPath
+      let kind: String
+      if path.status != .satisfied {
+        kind = "none"
+      } else if path.usesInterfaceType(.wifi) {
+        kind = "wifi"
+      } else if path.usesInterfaceType(.wiredEthernet) {
+        kind = "ethernet"
+      } else if path.usesInterfaceType(.cellular) {
+        kind = "cellular"
+      } else {
+        kind = "other"
+      }
+      result(kind)
+    // The phone's model identifier and system for the call's statistics ("iPhone15,2",
+    // "iOS 18.2"): nothing that names this phone or its owner (not the device's name).
+    case "device":
+      var info = utsname()
+      uname(&info)
+      let model = withUnsafeBytes(of: &info.machine) { raw in
+        String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+      }
+      result(["model": model, "os": "iOS \(UIDevice.current.systemVersion)"])
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  /// Starts the path monitor on the first question (called with the lock held).
+  private func startIfNeeded() {
+    if started { return }
+    started = true
+    monitor.pathUpdateHandler = { [weak self] path in
+      // Wi-Fi or a cable wins when the phone has both.
+      let on = path.status == .satisfied && path.usesInterfaceType(.cellular)
+        && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
+      self?.lock.lock()
+      self?.cellular = on
+      self?.lock.unlock()
+    }
+    monitor.start(queue: queue)
+    let path = monitor.currentPath
+    cellular = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
+  }
+}
+
+/// Native side of mobile/lib/services/video_shrink.dart: a video sent in standard quality is
+/// re-encoded at 720p (H.264 / AAC in MP4) by the system's encoder, with the location and other
+/// metadata left out. Anything that fails answers false and the original is sent.
+enum VideoShrink {
+  /// The one in progress (main thread only), for its progress and for cancelling it.
+  private static var current: AVAssetExportSession?
+
+  static func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    switch call.method {
+    case "progress":
+      result(Double(current?.progress ?? 0))
+      return
+    case "cancel":
+      current?.cancelExport()
+      result(nil)
+      return
+    case "frame":
+      VideoFrame.handle(call, result)
+      return
+    default:
+      break
+    }
+    guard call.method == "shrink",
+      let args = call.arguments as? [String: Any],
+      let input = args["input"] as? String,
+      let output = args["output"] as? String
+    else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    let asset = AVURLAsset(url: URL(fileURLWithPath: input))
+    guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) else {
+      result(false)
+      return
+    }
+    let out = URL(fileURLWithPath: output)
+    try? FileManager.default.removeItem(at: out)
+    export.outputURL = out
+    export.outputFileType = .mp4
+    export.shouldOptimizeForNetworkUse = true
+    export.metadataItemFilter = AVMetadataItemFilter.forSharing()
+    current = export
+    export.exportAsynchronously {
+      let ok = export.status == .completed
+      if !ok { try? FileManager.default.removeItem(at: out) }
+      DispatchQueue.main.async {
+        if current === export { current = nil }
+        result(ok)
+      }
+    }
+  }
+}
+
+/// Native side of mobile/lib/services/video_frame.dart: a still frame of a video, from a file or
+/// from bytes in memory, handed back as a JPEG in memory. Anything that fails answers nil.
+enum VideoFrame {
+  private static let maxSide: CGFloat = 320
+  private static let timeout: TimeInterval = 4
+
+  static func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any]
+    let path = args?["path"] as? String
+    let bytes = (args?["bytes"] as? FlutterStandardTypedData)?.data
+    let mime = args?["mime"] as? String ?? ""
+    // Reading the header blocks: not on the main thread.
+    DispatchQueue.global(qos: .userInitiated).async {
+      let frame: [String: Any]?
+      if let path = path {
+        frame = take(AVURLAsset(url: URL(fileURLWithPath: path)))
+      } else if let bytes = bytes {
+        let source = MemoryVideo(bytes, mime: mime)
+        // The asset holds its loader's delegate weakly.
+        frame = withExtendedLifetime(source) { take(source.asset) }
+      } else {
+        frame = nil
+      }
+      DispatchQueue.main.async { result(frame) }
+    }
+  }
+
+  private static func take(_ asset: AVURLAsset) -> [String: Any]? {
+    guard let track = asset.tracks(withMediaType: .video).first else { return nil }
+    // As displayed: a phone held upright records a turned picture.
+    let shown = CGRect(origin: .zero, size: track.naturalSize).applying(track.preferredTransform)
+    let width = Int(abs(shown.width).rounded())
+    let height = Int(abs(shown.height).rounded())
+    guard width > 0, height > 0 else { return nil }
+    let length = asset.duration.seconds
+    let duration = length.isFinite && length > 0 ? length : 0
+
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: maxSide, height: maxSide)
+    // Without limits the first key frame may be taken, often black.
+    generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+    generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+    // Past a fade-in, but inside a very short clip.
+    let at = CMTime(seconds: min(1, duration / 2), preferredTimescale: 600)
+    let done = DispatchSemaphore(value: 0)
+    var jpeg: Data?
+    generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: at)]) { _, image, _, _, _ in
+      jpeg = image.flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.8) }
+      done.signal()
+    }
+    guard done.wait(timeout: .now() + timeout) == .success else {
+      generator.cancelAllCGImageGeneration()
+      return nil
+    }
+    guard let data = jpeg else { return nil }
+    return [
+      "jpeg": FlutterStandardTypedData(bytes: data),
+      "width": width,
+      "height": height,
+      "durationMs": Int(duration * 1000),
+    ]
+  }
+}
+
+/// A video held in memory, read by AVFoundation through a made-up address: a decrypted video is
+/// never written to disk to take a frame of it.
+private final class MemoryVideo: NSObject, AVAssetResourceLoaderDelegate {
+  let asset: AVURLAsset
+  private let data: Data
+  private let type: UTType
+  private let queue = DispatchQueue(label: "dialog.video-frame")
+
+  init(_ data: Data, mime: String) {
+    self.data = data
+    type = UTType(mimeType: mime) ?? .mpeg4Movie
+    asset = AVURLAsset(url: URL(string: "dialog-memory://video")!)
+    super.init()
+    asset.resourceLoader.setDelegate(self, queue: queue)
+  }
+
+  func resourceLoader(
+    _ resourceLoader: AVAssetResourceLoader,
+    shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest
+  ) -> Bool {
+    if let info = request.contentInformationRequest {
+      info.contentType = type.identifier
+      info.contentLength = Int64(data.count)
+      info.isByteRangeAccessSupported = true
+    }
+    if let wanted = request.dataRequest {
+      let from = min(max(0, Int(wanted.currentOffset)), data.count)
+      let length = wanted.requestsAllDataToEndOfResource ? data.count - from : wanted.requestedLength
+      let to = min(data.count, from + max(0, length))
+      if from < to { wanted.respond(with: data.subdata(in: data.startIndex + from..<data.startIndex + to)) }
+    }
+    request.finishLoading()
+    return true
+  }
+}
+
+/// Native side of mobile/lib/services/note_recorder.dart: records a video message, the same as on
+/// Android (NoteRecorder.kt). The camera's pictures go to the preview and to the encoder (H.264 /
+/// AAC in MP4), which cuts them to a square, so the file needs no second pass and the camera can
+/// be changed while recording. It writes only the file it was given; the app deletes it. One at
+/// a time.
+final class NoteRecorder: NSObject, FlutterTexture, AVCaptureVideoDataOutputSampleBufferDelegate,
+  AVCaptureAudioDataOutputSampleBufferDelegate
+{
+  static let shared = NoteRecorder()
+
+  private static let side = 480
+  /// The camera gave no picture for this long: given up.
+  private static let startTimeout: TimeInterval = 6
+
+  private var textures: FlutterTextureRegistry?
+  private var channel: FlutterMethodChannel?
+
+  /// Everything below runs on this queue, except where it says otherwise.
+  private let queue = DispatchQueue(label: "dialog.video-note")
+  private var session: AVCaptureSession?
+  private var camera: AVCaptureDeviceInput?
+  private var videoOutput: AVCaptureVideoDataOutput?
+  private var audioOutput: AVCaptureAudioDataOutput?
+  private var writer: AVAssetWriter?
+  private var videoInput: AVAssetWriterInput?
+  private var audioInput: AVAssetWriterInput?
+  private var file: URL?
+  private var front = true
+  private var orientation = AVCaptureVideoOrientation.portrait
+  private var textureId: Int64 = 0
+  /// Grows with every recording: what an earlier one still reports is ignored.
+  private var turn = 0
+  private var starting: FlutterResult?
+  private var flipping: FlutterResult?
+  private var paused = false
+  /// Set by resuming: the next picture goes on where the recording was paused.
+  private var resumed = false
+  /// The paused stretches, taken out of the times of what follows.
+  private var skipped = CMTime.zero
+  private var lastVideo = CMTime.invalid
+  private var lastAudio = CMTime.invalid
+  /// How the app's audio was set up before, put back afterwards.
+  private var audioBefore: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
+
+  /// The latest picture, also read by Flutter's own thread.
+  private let lock = NSLock()
+  private var latest: CVPixelBuffer?
+
+  #if targetEnvironment(simulator)
+    private var pattern: DispatchSourceTimer?
+  #endif
+
+  func attach(_ textures: FlutterTextureRegistry, _ channel: FlutterMethodChannel) {
+    self.textures = textures
+    self.channel = channel
+    for name in [Notification.Name.AVCaptureSessionWasInterrupted, .AVCaptureSessionRuntimeError] {
+      NotificationCenter.default.addObserver(self, selector: #selector(interrupted), name: name, object: nil)
+    }
+  }
+
+  /// True when the call was one of ours. On the main thread.
+  func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) -> Bool {
+    let args = call.arguments as? [String: Any]
+    let answer: FlutterResult = { value in DispatchQueue.main.async { result(value) } }
+    switch call.method {
+    case "notePermission":
+      AVCaptureDevice.requestAccess(for: .video) { video in
+        guard video else { return answer(false) }
+        AVCaptureDevice.requestAccess(for: .audio) { answer($0) }
+      }
+    case "noteStart":
+      guard let path = args?["path"] as? String else {
+        result(nil)
+        return true
+      }
+      let front = args?["front"] as? Bool ?? true
+      let orientation = Self.interfaceOrientation()
+      queue.async { self.start(URL(fileURLWithPath: path), front: front, orientation: orientation, answer) }
+    case "notePause", "noteResume":
+      let pause = call.method == "notePause"
+      queue.async {
+        guard self.writer != nil, self.starting == nil else { return answer(false) }
+        if self.paused, !pause { self.resumed = true }
+        self.paused = pause
+        answer(true)
+      }
+    case "noteFlip":
+      queue.async { self.flip(answer) }
+    case "noteStop":
+      queue.async { self.stop(answer) }
+    case "noteCancel":
+      queue.async {
+        self.discard()
+        answer(nil)
+      }
+    default:
+      return false
+    }
+    return true
+  }
+
+  private static func interfaceOrientation() -> AVCaptureVideoOrientation {
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    switch scene?.interfaceOrientation {
+    case .landscapeLeft: return .landscapeLeft
+    case .landscapeRight: return .landscapeRight
+    case .portraitUpsideDown: return .portraitUpsideDown
+    default: return .portrait
+    }
+  }
+
+  private static func device(front: Bool) -> AVCaptureDevice? {
+    AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back)
+  }
+
+  private func start(_ url: URL, front: Bool, orientation: AVCaptureVideoOrientation, _ answer: @escaping FlutterResult) {
+    discard()
+    turn += 1
+    let mine = turn
+    self.front = front
+    self.orientation = orientation
+    file = url
+    starting = answer
+    do {
+      try prepareAudio()
+      try prepareWriter(url)
+      try prepareSession()
+    } catch {
+      return fail()
+    }
+    textureId = textures?.register(self) ?? 0
+    session?.startRunning()
+    #if targetEnvironment(simulator)
+      if camera == nil { startPattern() }
+    #endif
+    queue.asyncAfter(deadline: .now() + Self.startTimeout) {
+      if self.turn == mine, self.starting != nil { self.fail() }
+    }
+  }
+
+  /// The microphone, with the sound of the app on the loudspeaker as for voice messages.
+  private func prepareAudio() throws {
+    let audio = AVAudioSession.sharedInstance()
+    audioBefore = (audio.category, audio.mode, audio.categoryOptions)
+    try audio.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetooth])
+    try audio.setActive(true)
+  }
+
+  private func prepareWriter(_ url: URL) throws {
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    // Nothing of it outside its own protected folder.
+    writer.directoryForTemporaryFiles = url.deletingLastPathComponent()
+    let video = AVAssetWriterInput(
+      mediaType: .video,
+      outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264,
+        AVVideoWidthKey: Self.side,
+        AVVideoHeightKey: Self.side,
+        // Cut to the square, not squeezed into it.
+        AVVideoScalingModeKey: AVVideoScalingModeResizeAspectFill,
+        AVVideoCompressionPropertiesKey: [
+          AVVideoAverageBitRateKey: 1_000_000,
+          AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+        ],
+      ])
+    let audio = AVAssetWriterInput(
+      mediaType: .audio,
+      outputSettings: [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: 44_100,
+        AVNumberOfChannelsKey: 1,
+        AVEncoderBitRateKey: 64_000,
+      ])
+    for input in [video, audio] {
+      input.expectsMediaDataInRealTime = true
+      guard writer.canAdd(input) else { throw CocoaError(.featureUnsupported) }
+      writer.add(input)
+    }
+    guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+    try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+    self.writer = writer
+    videoInput = video
+    audioInput = audio
+  }
+
+  private func prepareSession() throws {
+    let session = AVCaptureSession()
+    // Set up here (prepareAudio) and put back afterwards.
+    session.automaticallyConfiguresApplicationAudioSession = false
+    session.beginConfiguration()
+    if session.canSetSessionPreset(.vga640x480) { session.sessionPreset = .vga640x480 }
+    // An iPad or iPhone with one camera only records with that one.
+    if let device = Self.device(front: front) ?? Self.device(front: !front) {
+      let input = try AVCaptureDeviceInput(device: device)
+      guard session.canAddInput(input) else { throw CocoaError(.featureUnsupported) }
+      session.addInput(input)
+      camera = input
+      front = device.position == .front
+    } else {
+      #if !targetEnvironment(simulator)
+        throw CocoaError(.featureUnsupported)
+      #endif
+    }
+    if let microphone = AVCaptureDevice.default(for: .audio) {
+      let input = try AVCaptureDeviceInput(device: microphone)
+      if session.canAddInput(input) { session.addInput(input) }
+    }
+    let video = AVCaptureVideoDataOutput()
+    video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+    video.setSampleBufferDelegate(self, queue: queue)
+    if session.canAddOutput(video) { session.addOutput(video) }
+    let audio = AVCaptureAudioDataOutput()
+    audio.setSampleBufferDelegate(self, queue: queue)
+    if session.canAddOutput(audio) { session.addOutput(audio) }
+    videoOutput = video
+    audioOutput = audio
+    aim()
+    session.commitConfiguration()
+    self.session = session
+  }
+
+  /// Upright pictures, and never mirrored: others see the person as they are (the app mirrors
+  /// the preview by itself).
+  private func aim() {
+    guard let connection = videoOutput?.connection(with: .video) else { return }
+    if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
+    if connection.isVideoMirroringSupported {
+      connection.automaticallyAdjustsVideoMirroring = false
+      connection.isVideoMirrored = false
+    }
+  }
+
+  /// The other camera; answers once its picture is there.
+  private func flip(_ answer: @escaping FlutterResult) {
+    guard let session = session, let old = camera, starting == nil, flipping == nil,
+      let device = Self.device(front: !front), let input = try? AVCaptureDeviceInput(device: device)
+    else { return answer(nil) }
+    session.beginConfiguration()
+    session.removeInput(old)
+    if session.canAddInput(input) {
+      session.addInput(input)
+      camera = input
+      front.toggle()
+    } else {
+      session.addInput(old)
+    }
+    aim()
+    session.commitConfiguration()
+    flipping = answer
+  }
+
+  func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+    if output === videoOutput {
+      took(picture: sample)
+    } else if output === audioOutput, starting == nil, !paused, !resumed {
+      append(sample, to: audioInput, last: &lastAudio)
+    }
+  }
+
+  private func took(picture sample: CMSampleBuffer) {
+    guard let writer = writer, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+    lock.lock()
+    latest = pixels
+    lock.unlock()
+    let id = textureId
+    DispatchQueue.main.async { self.textures?.textureFrameAvailable(id) }
+    let time = CMSampleBufferGetPresentationTimeStamp(sample)
+    if starting != nil {
+      // From the first picture on: no black start.
+      writer.startSession(atSourceTime: time)
+    } else if resumed {
+      resumed = false
+      if lastVideo.isValid {
+        // One picture after the last one before the pause.
+        let next = CMTimeAdd(lastVideo, CMTime(value: 1, timescale: 30))
+        skipped = CMTimeSubtract(time, next)
+      }
+    }
+    if !paused { append(sample, to: videoInput, last: &lastVideo) }
+    if writer.status == .failed { return fail() }
+    let answer: [String: Any] = [
+      "texture": id, "width": CVPixelBufferGetWidth(pixels), "height": CVPixelBufferGetHeight(pixels), "front": front,
+    ]
+    starting?(answer)
+    starting = nil
+    flipping?(answer)
+    flipping = nil
+  }
+
+  private func append(_ sample: CMSampleBuffer, to input: AVAssetWriterInput?, last: inout CMTime) {
+    guard let input = input, input.isReadyForMoreMediaData else { return }
+    var timing = CMSampleTimingInfo()
+    guard CMSampleBufferGetSampleTimingInfo(sample, at: 0, timingInfoOut: &timing) == noErr else { return }
+    timing.presentationTimeStamp = CMTimeSubtract(timing.presentationTimeStamp, skipped)
+    timing.decodeTimeStamp = .invalid
+    // Sound from the paused stretch that arrives late.
+    if last.isValid, timing.presentationTimeStamp <= last { return }
+    var moved: CMSampleBuffer?
+    CMSampleBufferCreateCopyWithNewTiming(
+      allocator: kCFAllocatorDefault, sampleBuffer: sample, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+      sampleBufferOut: &moved)
+    if let moved = moved, input.append(moved) { last = timing.presentationTimeStamp }
+  }
+
+  private func stop(_ answer: @escaping FlutterResult) {
+    guard let writer = writer, let file = file, lastVideo.isValid, writer.status == .writing else {
+      discard()
+      return answer(false)
+    }
+    videoInput?.markAsFinished()
+    audioInput?.markAsFinished()
+    self.writer = nil
+    self.file = nil
+    release()
+    writer.finishWriting {
+      let ok = writer.status == .completed
+      if !ok { try? FileManager.default.removeItem(at: file) }
+      answer(ok)
+    }
+  }
+
+  /// The recording is given up and its file deleted.
+  private func discard() {
+    if writer?.status == .writing { writer?.cancelWriting() }
+    writer = nil
+    if let file = file { try? FileManager.default.removeItem(at: file) }
+    file = nil
+    release()
+  }
+
+  /// The camera or the encoder gave up: nothing is kept.
+  private func fail() {
+    guard let path = file?.path else { return }
+    let told = starting == nil
+    discard()
+    if told { DispatchQueue.main.async { self.channel?.invokeMethod("noteFailed", arguments: path) } }
+  }
+
+  /// The app was left, or a call took the camera or the microphone.
+  @objc private func interrupted(_ note: Notification) {
+    queue.async {
+      if let session = self.session, note.object as? AVCaptureSession === session { self.fail() }
+    }
+  }
+
+  private func release() {
+    starting?(nil)
+    starting = nil
+    flipping?(nil)
+    flipping = nil
+    #if targetEnvironment(simulator)
+      pattern?.cancel()
+      pattern = nil
+    #endif
+    session?.stopRunning()
+    session = nil
+    camera = nil
+    videoOutput = nil
+    audioOutput = nil
+    videoInput = nil
+    audioInput = nil
+    paused = false
+    resumed = false
+    skipped = .zero
+    lastVideo = .invalid
+    lastAudio = .invalid
+    if textureId != 0 {
+      let id = textureId
+      textureId = 0
+      DispatchQueue.main.async { self.textures?.unregisterTexture(id) }
+    }
+    lock.lock()
+    latest = nil
+    lock.unlock()
+    if let (category, mode, options) = audioBefore {
+      audioBefore = nil
+      let audio = AVAudioSession.sharedInstance()
+      // Music of another app goes on.
+      try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+      try? audio.setCategory(category, mode: mode, options: options)
+    }
+  }
+
+  func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    lock.lock()
+    defer { lock.unlock() }
+    return latest.map { Unmanaged.passRetained($0) }
+  }
+
+  #if targetEnvironment(simulator)
+    /// Simulators have no camera: a moving pattern stands in for it, so that everything after
+    /// the camera can be tried there.
+    private func startPattern() {
+      let timer = DispatchSource.makeTimerSource(queue: queue)
+      var n = 0
+      timer.schedule(deadline: .now(), repeating: 1.0 / 30)
+      timer.setEventHandler { [weak self] in
+        n += 1
+        var made: CVPixelBuffer?
+        let options = [kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary
+        CVPixelBufferCreate(nil, 480, 640, kCVPixelFormatType_32BGRA, options, &made)
+        guard let self = self, let pixels = made else { return }
+        CVPixelBufferLockBaseAddress(pixels, [])
+        let row = CVPixelBufferGetBytesPerRow(pixels)
+        let bytes = CVPixelBufferGetBaseAddress(pixels)!.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<640 {
+          for x in 0..<480 {
+            let at = y * row + x * 4
+            let ball = (x - 240) * (x - 240) + (y - 320) * (y - 320) < 14400
+            bytes[at] = UInt8(x * 255 / 480)
+            bytes[at + 1] = ball ? 230 : UInt8(y * 255 / 640)
+            bytes[at + 2] = UInt8((x + n * 6) % 480 * 255 / 480)
+            bytes[at + 3] = 255
+          }
+        }
+        CVPixelBufferUnlockBaseAddress(pixels, [])
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixels, formatDescriptionOut: &format)
+        var timing = CMSampleTimingInfo(
+          duration: CMTime(value: 1, timescale: 30), presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+          decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(
+          allocator: nil, imageBuffer: pixels, formatDescription: format!, sampleTiming: &timing, sampleBufferOut: &sample)
+        if let sample = sample { self.took(picture: sample) }
+      }
+      timer.resume()
+      pattern = timer
+    }
+  #endif
 }
 
 /// Native side of mobile/lib/services/security.dart.
@@ -417,6 +1608,190 @@ enum CallAudioLog {
   }
 }
 
+/// Where the sound of a call goes: earpiece, loudspeaker, Bluetooth headset or wired headset
+/// (mobile/lib/state/audio_route.dart, channel "dialog/audio_route"). Dart decides which route
+/// to use; this side lists the routes, switches to the one asked for and reports every change.
+///
+/// Only the route is touched here. CallKit activates and deactivates the audio session
+/// (VoipCalls), and flutter_webrtc sets its category (playAndRecord, voice chat mode, Bluetooth
+/// allowed): the loudspeaker is an output override and a headset a preferred input, which both
+/// leave the session as it is. iOS itself moves the sound to a headset that connects, and back
+/// when it goes; Dart follows the reports and puts back the user's earpiece / loudspeaker choice.
+final class AudioRoutes {
+  static let shared = AudioRoutes()
+
+  private var channel: FlutterMethodChannel?
+  private var active = false
+  private var observer: NSObjectProtocol?
+  private var lastSent: NSDictionary?
+
+  func attach(_ messenger: FlutterBinaryMessenger) {
+    let ch = FlutterMethodChannel(name: "dialog/audio_route", binaryMessenger: messenger)
+    ch.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      self.handle(call, result)
+    }
+    channel = ch
+  }
+
+  private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    switch call.method {
+    case "start":
+      start()
+      result(sent(state()))
+    case "stop":
+      stop()
+      result(nil)
+    case "state":
+      result(state())
+    case "select":
+      let args = call.arguments as? [String: Any] ?? [:]
+      select(kind: args["kind"] as? String ?? "", id: args["id"] as? String ?? "")
+      result(sent(state()))
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func start() {
+    guard !active else { return }
+    active = true
+    lastSent = nil
+    observer = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      self?.report()
+    }
+  }
+
+  private func stop() {
+    guard active else { return }
+    active = false
+    if let o = observer { NotificationCenter.default.removeObserver(o) }
+    observer = nil
+    // The next call starts from the system's own route: no override or preferred input left.
+    let session = AVAudioSession.sharedInstance()
+    let rtc = RTCAudioSession.sharedInstance()
+    rtc.lockForConfiguration()
+    try? session.overrideOutputAudioPort(.none)
+    try? session.setPreferredInput(nil)
+    rtc.unlockForConfiguration()
+  }
+
+  private static func kind(ofInput type: AVAudioSession.Port) -> String? {
+    switch type {
+    case .bluetoothHFP: return "bluetooth"
+    case .headsetMic, .usbAudio: return "wired"
+    default: return nil
+    }
+  }
+
+  private static func route(_ kind: String, _ id: String = "", _ name: String = "") -> [String: String] {
+    // Only a headset's name is shown.
+    ["kind": kind, "id": id, "name": kind == "bluetooth" ? name : ""]
+  }
+
+  private func state() -> [String: Any] {
+    let session = AVAudioSession.sharedInstance()
+    var routes: [[String: String]] = []
+    for port in session.availableInputs ?? [] {
+      if let kind = Self.kind(ofInput: port.portType) { routes.append(Self.route(kind, port.uid, port.portName)) }
+    }
+    // With headphones plugged in the sound cannot be sent to the earpiece (iPads have none).
+    let wired = routes.contains { $0["kind"] == "wired" }
+    var builtIn: [[String: String]] = []
+    if UIDevice.current.userInterfaceIdiom == .phone && !wired { builtIn.append(Self.route("earpiece")) }
+    builtIn.append(Self.route("speaker"))
+    routes = builtIn + routes
+
+    var current: [String: String]?
+    if let out = session.currentRoute.outputs.first {
+      let input = session.currentRoute.inputs.first
+      switch out.portType {
+      case .builtInReceiver:
+        current = Self.route("earpiece")
+      case .builtInSpeaker:
+        current = Self.route("speaker")
+      case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE:
+        if let i = input, i.portType == .bluetoothHFP {
+          // The headset as listed among the inputs (its microphone has its own port id).
+          current = Self.route("bluetooth", i.uid, i.portName)
+        } else if let listed = routes.first(where: { $0["kind"] == "bluetooth" && $0["name"] == out.portName }) {
+          current = listed
+        } else {
+          // Headphones without a microphone are only seen while they play.
+          let r = Self.route("bluetooth", out.uid, out.portName)
+          routes.append(r)
+          current = r
+        }
+      case .headphones, .usbAudio:
+        if let listed = routes.first(where: { $0["kind"] == "wired" }) {
+          current = listed
+        } else {
+          let r = Self.route("wired", out.uid)
+          routes.removeAll { $0["kind"] == "earpiece" }
+          routes.append(r)
+          current = r
+        }
+      default:
+        current = nil
+      }
+    }
+    return ["routes": routes, "current": current.map { $0 as Any } ?? NSNull()]
+  }
+
+  private func select(kind: String, id: String) {
+    guard active else { return }
+    let session = AVAudioSession.sharedInstance()
+    let rtc = RTCAudioSession.sharedInstance()
+    rtc.lockForConfiguration()
+    defer { rtc.unlockForConfiguration() }
+    let inputs = session.availableInputs ?? []
+    let builtInMic = inputs.first { $0.portType == .builtInMic }
+    do {
+      switch kind {
+      case "speaker":
+        try session.setPreferredInput(builtInMic)
+        try session.overrideOutputAudioPort(.speaker)
+      case "earpiece":
+        // "Default to speaker" (left by flutter_webrtc's loudspeaker switch) would keep the
+        // sound on the loudspeaker.
+        if session.categoryOptions.contains(.defaultToSpeaker) {
+          try session.setCategory(.playAndRecord, mode: session.mode, options: session.categoryOptions.subtracting(.defaultToSpeaker))
+        }
+        try session.overrideOutputAudioPort(.none)
+        try session.setPreferredInput(builtInMic)
+      default:
+        try session.overrideOutputAudioPort(.none)
+        let port = inputs.first { $0.uid == id } ?? inputs.first { Self.kind(ofInput: $0.portType) == kind }
+        // No such microphone: headphones without one, which iOS plays to by itself.
+        try session.setPreferredInput(port)
+      }
+    } catch {
+      NSLog("audio route \(kind): \(error)")
+    }
+  }
+
+  /// Sends the state to Dart (once per change).
+  private func report() {
+    guard active, let ch = channel else { return }
+    let s = state()
+    let dict = NSDictionary(dictionary: s)
+    if let last = lastSent, last.isEqual(dict) { return }
+    lastSent = dict
+    ch.invokeMethod("changed", arguments: s)
+  }
+
+  /// What Dart got in a reply, so the same state is not reported again right after.
+  private func sent(_ s: [String: Any]) -> [String: Any] {
+    lastSent = NSDictionary(dictionary: s)
+    return s
+  }
+}
+
 /// The app's name as shown on the home screen (Info.plist, set by scripts/brand.mjs); used on
 /// the system call screen when the caller's name is not shown.
 let appDisplayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
@@ -432,10 +1807,17 @@ let appDisplayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayNa
 /// A VoIP push carries only a call id and the push tag of the account it is for, never the
 /// caller. iOS requires every VoIP push to be reported to CallKit at once (otherwise it stops
 /// delivering them), so the call is shown under the app's name (appDisplayName) before Dart
-/// runs; Dart then fetches and decrypts the offer and may put the caller's name on the call screen (if notification
-/// previews are on). The app's own do-not-disturb (prefs.json "dndUntil", written by Dart) ends
-/// the reported call right away: it never rings, and the core records it as missed.
-final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
+/// runs; Dart then fetches and decrypts the offer and puts the caller's name on the call screen
+/// (with "Show who is calling"). The app's own do-not-disturb (prefs.json "dndUntil", written by
+/// Dart) ends the reported call right away: it never rings, and the core records it as missed.
+///
+/// "Calls in the phone's call history" (mobile/lib/state/call_identity.dart): when on, the
+/// provider lists our calls in the phone's Recents and a one-to-one call carries a generic
+/// handle naming the peer (their account number or account id, from Dart); a tap there starts
+/// the app with a call intent (INStartCallIntent), handed to Dart as "callBack". When off, the
+/// handle is the app's name and Recents are off. Dart keeps the two settings in effect here
+/// (UserDefaults), so a VoIP push that starts the app finds them before Dart runs.
+final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate, FlutterSceneLifeCycleDelegate {
   static let shared = VoipCalls()
 
   private var registry: PKPushRegistry?
@@ -458,15 +1840,28 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
   private var audioActive = false
   private var audioTimer: Timer?
 
-  private override init() {
+  private static let showCallerKey = "dialog.callShowCaller"
+  private static let historyKey = "dialog.callSystemHistory"
+
+  /// "Calls in the phone's call history" as Dart last said (on until it said otherwise).
+  private static var historyOn: Bool {
+    UserDefaults.standard.object(forKey: historyKey) as? Bool ?? true
+  }
+
+  private static func configuration(history: Bool) -> CXProviderConfiguration {
     let config = CXProviderConfiguration()
     config.supportsVideo = true
     config.maximumCallGroups = 1
     config.maximumCallsPerCallGroup = 1
     config.supportedHandleTypes = [.generic]
-    // Calls stay out of the phone's Recents list (it would sync to iCloud).
-    config.includesCallsInRecents = false
-    provider = CXProvider(configuration: config)
+    // Calls are listed in the phone's Recents only with the setting (that list may sync to the
+    // phone's cloud account).
+    config.includesCallsInRecents = history
+    return config
+  }
+
+  private override init() {
+    provider = CXProvider(configuration: VoipCalls.configuration(history: VoipCalls.historyOn))
     super.init()
     provider.setDelegate(self, queue: nil)
   }
@@ -517,8 +1912,17 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
         let update = CXCallUpdate()
         update.localizedCallerName = args["name"] as? String ?? appDisplayName
         update.hasVideo = args["video"] as? Bool ?? false
+        if let handle = peerHandle(args) { update.remoteHandle = handle }
         provider.reportCall(with: uuid, updated: update)
       }
+      result(nil)
+    case "setSystemPrefs":
+      let history = args["history"] as? Bool ?? true
+      let changed = history != VoipCalls.historyOn
+      UserDefaults.standard.set(args["show_caller"] as? Bool ?? true, forKey: VoipCalls.showCallerKey)
+      UserDefaults.standard.set(history, forKey: VoipCalls.historyKey)
+      // Recents on or off from the next call on (the provider's configuration can be replaced).
+      if changed { provider.configuration = VoipCalls.configuration(history: history) }
       result(nil)
     case "answerCall":
       // Answered in the app: the system screen follows (no "answer" event back to Dart).
@@ -576,10 +1980,17 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
     }
   }
 
-  private func callUpdate(name: String, video: Bool) -> CXCallUpdate {
+  /// The handle naming the peer that Dart sent, while calls go to the phone's Recents; nil
+  /// otherwise.
+  private func peerHandle(_ args: [String: Any]) -> CXHandle? {
+    guard VoipCalls.historyOn, let value = args["handle"] as? String, !value.isEmpty else { return nil }
+    return CXHandle(type: .generic, value: value)
+  }
+
+  private func callUpdate(name: String, video: Bool, handle: CXHandle? = nil) -> CXCallUpdate {
     let update = CXCallUpdate()
-    // Generic handle: the caller's identity never reaches the system (Recents are off too).
-    update.remoteHandle = CXHandle(type: .generic, value: appDisplayName)
+    // Generic handle: the app's name, unless the call is listed in Recents under the peer.
+    update.remoteHandle = handle ?? CXHandle(type: .generic, value: appDisplayName)
     update.localizedCallerName = name
     update.hasVideo = video
     update.supportsHolding = false
@@ -595,12 +2006,13 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
     if calls[callId] != nil { return result(true) }
     let video = args["video"] as? Bool ?? false
     let name = args["name"] as? String ?? appDisplayName
+    let handle = peerHandle(args)
     let uuid = UUID()
     calls[callId] = uuid
     answered.insert(callId)
     outgoing.insert(callId)
     useCallKitAudio()
-    let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: appDisplayName))
+    let action = CXStartCallAction(call: uuid, handle: handle ?? CXHandle(type: .generic, value: appDisplayName))
     action.isVideo = video
     controller.request(CXTransaction(action: action)) { [weak self] error in
       DispatchQueue.main.async {
@@ -618,7 +2030,7 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
           result(false)
           return
         }
-        self.provider.reportCall(with: uuid, updated: self.callUpdate(name: name, video: video))
+        self.provider.reportCall(with: uuid, updated: self.callUpdate(name: name, video: video, handle: handle))
         result(true)
       }
     }
@@ -630,14 +2042,15 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
     guard !callId.isEmpty else { return result(false) }
     let video = args["video"] as? Bool ?? false
     let name = args["name"] as? String ?? appDisplayName
+    let handle = peerHandle(args)
     if let uuid = calls[callId] {
-      provider.reportCall(with: uuid, updated: callUpdate(name: name, video: video))
+      provider.reportCall(with: uuid, updated: callUpdate(name: name, video: video, handle: handle))
       return result(true)
     }
     let uuid = UUID(uuidString: callId) ?? UUID()
     calls[callId] = uuid
     useCallKitAudio()
-    provider.reportNewIncomingCall(with: uuid, update: callUpdate(name: name, video: video)) { [weak self] error in
+    provider.reportNewIncomingCall(with: uuid, update: callUpdate(name: name, video: video, handle: handle)) { [weak self] error in
       DispatchQueue.main.async {
         guard let self = self else { return }
         if let error = error {
@@ -786,6 +2199,50 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate {
       self.endLater(callId, after: 50, reason: .unanswered)
       self.send("incoming", ["call_id": callId, "p": tag])
     }
+  }
+
+  // MARK: calls asked for from the phone's Recents (FlutterSceneLifeCycleDelegate)
+
+  /// The peer's handle and whether video was asked for, from a call intent (a tap in Recents,
+  /// or a call request from the system's other call surfaces).
+  private static func callRequest(_ activity: NSUserActivity) -> (handle: String, video: Bool)? {
+    guard let intent = activity.interaction?.intent else { return nil }
+    let person: INPerson?
+    let video: Bool
+    if let i = intent as? INStartCallIntent {
+      person = i.contacts?.first
+      video = i.callCapability == .videoCall
+    } else if let i = intent as? INStartVideoCallIntent {
+      person = i.contacts?.first
+      video = true
+    } else if let i = intent as? INStartAudioCallIntent {
+      person = i.contacts?.first
+      video = false
+    } else {
+      return nil
+    }
+    guard let value = person?.personHandle?.value, !value.isEmpty else { return nil }
+    return (value, video)
+  }
+
+  /// Handed to Dart (kept until it is ready: a cold start, a locked app), which resolves the
+  /// handle, opens the chat and starts the call.
+  private func takeCallRequest(_ activity: NSUserActivity) -> Bool {
+    guard let r = VoipCalls.callRequest(activity) else { return false }
+    send("callBack", ["handle": r.handle, "video": r.video])
+    return true
+  }
+
+  func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions?) -> Bool {
+    var handled = false
+    for activity in connectionOptions?.userActivities ?? [] {
+      if takeCallRequest(activity) { handled = true }
+    }
+    return handled
+  }
+
+  func scene(_ scene: UIScene, continue userActivity: NSUserActivity) -> Bool {
+    return takeCallRequest(userActivity)
   }
 
   // MARK: CXProviderDelegate

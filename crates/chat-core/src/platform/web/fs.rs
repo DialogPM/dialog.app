@@ -11,6 +11,8 @@
 //! The files hold exactly what the native apps write to disk, at the same level of protection:
 //! nothing the core keeps encrypted on disk is stored in clear here. The database is not
 //! encrypted itself because it is needed before any password is known (the profile list).
+//! The exception is a file the user just picked, or is about to download (crates/chat-web):
+//! it is here in the clear until it is used. `secure_delete` overwrites what is deleted.
 //!
 //! Paths are plain strings with `/`. Directories are rows too (`dir = 1`); writing a file
 //! creates its missing parent directories.
@@ -31,7 +33,7 @@ pub fn init(db_path: &str, vfs: &str) -> rusqlite::Result<()> {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags_and_vfs(db_path, flags, vfs)?;
     conn.execute_batch(
-        "PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = FULL;
+        "PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;
          CREATE TABLE IF NOT EXISTS entries (
              path  TEXT PRIMARY KEY,
              dir   INTEGER NOT NULL,

@@ -130,12 +130,21 @@ Future<void> playMessageTone({required bool inChat}) async {
   _lastTone = now;
   // A call has the audio: no tones over it.
   if (_player != null) return;
-  final name = inChat ? 'dialog-inchat-v1.wav' : 'dialog-incoming-v1.wav';
+  await _tone(inChat ? 'dialog-inchat-v1.wav' : 'dialog-incoming-v1.wav', inChat ? _inChat : _incoming);
+}
+
+/// Auto-answer (state/auto_answer.dart): the new-message tone once at the moment the phone
+/// answers by itself (with the call screen in front), so whoever is near it hears that it
+/// opened a call.
+/// Deliberate and not a setting.
+Future<void> playAutoAnswerTone() => _tone('dialog-incoming-v1.wav', _incoming);
+
+Future<void> _tone(String name, Uint8List Function() build) async {
   try {
     var player = _tonePlayers[name];
     if (player == null) {
       player = AudioPlayer(handleAudioSessionActivation: false);
-      await player.setFilePath(await _file(name, inChat ? _inChat : _incoming));
+      await player.setFilePath(await _file(name, build));
       _tonePlayers[name] = player;
     }
     await player.seek(Duration.zero);

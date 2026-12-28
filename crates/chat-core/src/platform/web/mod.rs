@@ -53,6 +53,10 @@ pub mod http {
         reqwest::Client::builder()
     }
 
+    pub fn outside_client_builder(connect: Duration, total: Duration) -> reqwest::ClientBuilder {
+        client_builder(connect, total)
+    }
+
     /// Default total timeout of a request, and no cookies or other ambient credentials.
     pub fn request(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         rb.timeout(Duration::from_secs(60)).fetch_credentials_omit()

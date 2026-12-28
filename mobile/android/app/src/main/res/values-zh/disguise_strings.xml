@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Names of the disguised launcher icons (AndroidManifest.xml, mobile/lib/services/app_icon.dart);
-     the same words as mobile.disguise.* in mobile/tool/mobile_strings.json. -->
+     the same words as mobile.disguise.* in mobile/tool/mobile_strings.json, from which
+     mobile/tool/gen_strings.py generates this file. -->
 <resources>
     <string name="disguise_weather">天气</string>
     <string name="disguise_notes">备忘录</string>
     <string name="disguise_calc">计算器</string>
+    <string name="disguise_clock">时钟</string>
+    <string name="disguise_calendar">日历</string>
+    <string name="disguise_compass">指南针</string>
 </resources>

@@ -7,12 +7,15 @@ import '../core/models.dart';
 import '../l10n/i18n.dart';
 import 'rich_text.dart';
 
+/// "1234 5678 9012 3456". The groups are separated by no-break spaces: in a right-to-left
+/// language an ordinary space between two groups of digits takes the direction of the text
+/// around it, and the groups are then shown in reverse order.
 String formatAccountNumber(String n) =>
-    digitsOnly(n).replaceAllMapped(RegExp(r'(\d{4})(?=\d)'), (m) => '${m.group(1)} ');
+    digitsOnly(n).replaceAllMapped(RegExp(r'(\d{4})(?=\d)'), (m) => '${m.group(1)}\u00a0');
 
 String digitsOnly(String s) => s.replaceAll(RegExp(r'\D'), '');
 
-String _intlLocale(String lang) => lang == 'en' ? 'en_US' : lang;
+String _intlLocale(String lang) => intlLocale(lang);
 
 String formatBytes(int bytes, String lang) {
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -60,6 +63,9 @@ String formatDateTime(int ts, String lang) {
   final l = _intlLocale(lang);
   return '${DateFormat.yMMMd(l).format(_d(ts))}, ${formatTime(ts, lang)}';
 }
+
+/// "Mon" in the language's own form.
+String formatWeekdayShort(DateTime d, String lang) => DateFormat.E(_intlLocale(lang)).format(d);
 
 /// "Mon, Nov 30, 2026" in the language's own form.
 String formatDate(int ts, String lang) => DateFormat.yMMMEd(_intlLocale(lang)).format(_d(ts));
@@ -222,7 +228,9 @@ String extOf(String name) {
 // message texts
 // ---------------------------------------------------------------------------
 
-String kindLabel(MessageKind kind, String lang) => switch (kind) {
+/// [note]: it is a video message ([Message.isVideoNote]).
+String kindLabel(MessageKind kind, String lang, {bool note = false}) => switch (kind) {
+      'video' when note => translate(lang, 'mobile.videoNote.label'),
       'image' => translate(lang, 'kinds.photo'),
       'video' => translate(lang, 'kinds.video'),
       'file' => translate(lang, 'kinds.file'),
@@ -234,11 +242,11 @@ String kindLabel(MessageKind kind, String lang) => switch (kind) {
 
 /// Short text for chat list previews, notifications and quotes. [mediaExpired]: the media was
 /// erased by the retention period (a placeholder unless there is a caption).
-String previewText(MessageKind kind, String? text, String lang, {bool mediaExpired = false}) {
+String previewText(MessageKind kind, String? text, String lang, {bool mediaExpired = false, bool note = false}) {
   if (kind == 'text') return plainText(text ?? '');
   if (text != null && text.isNotEmpty) return plainText(text);
   if (mediaExpired) return translate(lang, kind == 'voice' ? 'retention.voiceExpired' : 'retention.mediaExpired');
-  return kindLabel(kind, lang);
+  return kindLabel(kind, lang, note: note);
 }
 
 String _names(List<String> list, String lang) {
@@ -311,6 +319,8 @@ String systemText(SystemEvent s, String lang) {
       return t(you ? 'mobile.conf.sysCancelledYou' : 'mobile.conf.sysCancelled', {'actor': actor});
     case 'group_history_cleared':
       return t(you ? 'system.historyClearedYou' : 'system.historyCleared', {'actor': actor});
+    case 'group_ended':
+      return t(you ? 'system.groupEndedYou' : 'system.groupEnded', {'actor': actor});
     case 'disappearing_changed':
       final secs = int.tryParse(s.value ?? '0') ?? 0;
       return secs > 0
@@ -324,6 +334,8 @@ String systemText(SystemEvent s, String lang) {
       return s.value == 'off'
           ? t(you ? 'system.screenshotNoticesOffYou' : 'system.screenshotNoticesOff', {'actor': actor})
           : t(you ? 'system.screenshotNoticesOnYou' : 'system.screenshotNoticesOn', {'actor': actor});
+    case 'message_pinned':
+      return t(you ? 'system.messagePinnedYou' : 'system.messagePinned', {'actor': actor});
     case 'identity_changed':
       return t('system.identityChanged', {'actor': actor});
     case 'contact_joined':
@@ -383,10 +395,13 @@ String _callText(String? value, bool outgoing, String lang) {
     if (v is Map) {
       status = v['status'] is String ? v['status'] as String : status;
       duration = v['duration_ms'] is num ? (v['duration_ms'] as num).toInt() : 0;
+      // An answered call whose connection was lost: "Call dropped · 1:05".
+      if (status == 'answered' && v['dropped'] == true) status = 'dropped';
     }
   } catch (_) {}
-  if (status == 'answered') {
+  if (status == 'answered' || status == 'dropped') {
     final length = '${duration ~/ 60000}:${((duration % 60000) ~/ 1000).toString().padLeft(2, '0')}';
+    if (status == 'dropped') return t('call.history.dropped', {'duration': length});
     return t(outgoing ? 'call.history.outgoing' : 'call.history.incoming', {'duration': length});
   }
   if (outgoing) {

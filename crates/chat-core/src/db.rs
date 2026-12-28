@@ -443,6 +443,89 @@ END;
 -- 32: public groups (engine/invites.rs): the name (@name) under which the group's admins
 -- published its invite link, as the server reports it; NULL for a private group.
 ALTER TABLE groups ADD COLUMN public_name TEXT;
+"#, r#"
+-- 33: scheduled messages (engine/scheduled.rs), kept on the device that scheduled them until
+-- they are sent. `payload_json`: the request without its attachments; `attachments_json`: the
+-- attachments already stored (StoredAttachment list) under the id the message will have.
+-- `error`: why it could not go when due (it then waits for the user).
+CREATE TABLE scheduled_messages (
+    id               TEXT PRIMARY KEY,
+    conversation_id  TEXT NOT NULL,
+    send_at          INTEGER NOT NULL,
+    payload_json     TEXT NOT NULL,
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    error            TEXT,
+    created_at       INTEGER NOT NULL
+);
+CREATE INDEX scheduled_messages_conversation ON scheduled_messages (conversation_id, send_at);
+"#, r#"
+-- 34: the call log (engine/call_log.rs) is read from the call entries of every chat, newest
+-- first; the expression is the one of its query.
+CREATE INDEX messages_calls ON messages(sent_at)
+ WHERE kind = 'system' AND json_extract(system_json, '$.type') IN ('call', 'group_call');
+"#, r#"
+-- 35: group admin tools (engine/group_admin.rs). Member labels: one row per member that has
+-- (or had) one; an empty label is a removal kept for ordering (`set_at`, the setter's clock).
+-- `labels_admins_only`: only admins set labels (else every member sets their own), as of
+-- `labels_rule_at`. `ended_by` / `ended_at`: an admin ended the group for good.
+CREATE TABLE group_labels (
+    group_id   TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    label      TEXT NOT NULL,
+    set_by     TEXT NOT NULL,
+    set_at     INTEGER NOT NULL,
+    PRIMARY KEY (group_id, account_id)
+);
+ALTER TABLE groups ADD COLUMN labels_admins_only INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE groups ADD COLUMN labels_rule_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE groups ADD COLUMN ended_by TEXT;
+ALTER TABLE groups ADD COLUMN ended_at INTEGER;
+"#, r#"
+-- 36: private replies (engine/private_replies.rs): the group of the message a direct message
+-- quotes, and the quoted text it carried (shown when that message is not here).
+CREATE TABLE private_quotes (
+    message_id TEXT PRIMARY KEY,
+    group_id   TEXT NOT NULL,
+    quote_text TEXT
+);
+CREATE TRIGGER private_quotes_message_gone AFTER DELETE ON messages BEGIN
+    DELETE FROM private_quotes WHERE message_id = OLD.id;
+END;
+"#, r#"
+-- 37: the video of an operator notice (engine/operator.rs), verified like its text: what the
+-- operator signed about the file. All NULL without one. Where the file is follows from the id.
+ALTER TABLE notices ADD COLUMN media_sha256 TEXT;
+ALTER TABLE notices ADD COLUMN media_size INTEGER;
+ALTER TABLE notices ADD COLUMN media_mime TEXT;
+"#, r#"
+-- 38: whether the server was told that a notice was read here (engine/operator.rs). Notices read
+-- before this version are reported once.
+ALTER TABLE notices ADD COLUMN read_reported INTEGER NOT NULL DEFAULT 0;
+"#, r#"
+-- 39: chats marked as unread by hand (engine/mark_unread.rs) and when that last changed (0:
+-- never), so that the latest change of any of our devices wins.
+ALTER TABLE conversations ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN marked_unread_at INTEGER NOT NULL DEFAULT 0;
+"#, r#"
+-- 40: messages sent without sound (content.rs `DataMessage::silent`).
+ALTER TABLE messages ADD COLUMN silent INTEGER NOT NULL DEFAULT 0;
+"#, r#"
+-- 41: messages straight between phones (engine/nearby.rs). `messages.nearby`: it came or went
+-- that way. `outbox.nearby`: 0 not yet, 1 the recipient's device has it, 2 left to the server.
+-- `nearby_seen`: what came over a link, to drop the server's copy; `change` and `target` say
+-- what an edit, a reaction... changed. The rows outlive the messages (deleted, disappeared):
+-- `id` and `target` are hashes of the messages' ids.
+ALTER TABLE messages ADD COLUMN nearby INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN nearby INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE nearby_seen (
+    sender TEXT NOT NULL,
+    id BLOB NOT NULL,
+    change TEXT,
+    target BLOB,
+    sent_at INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (sender, id)
+);
 "#];
 
 pub struct Db {
@@ -453,11 +536,50 @@ impl Db {
     /// Opens (or creates) the encrypted database with a 32-byte key.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self> {
+        Self::owner_only(path);
         let conn = Connection::open(path)?;
         // Wipe SQLCipher's buffers on free and keep key material out of swap.
         conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
         conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(key)))?;
         Self::init(conn)
+    }
+
+    /// The database file belongs to its owner only: created so when it is not there (SQLite
+    /// gives the WAL and its index the modes of the database), tightened when an older version
+    /// left it readable by others. An existing file is never opened here: closing a descriptor
+    /// on it would drop the locks of a connection this process already has.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn owner_only(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+        }
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = path.as_os_str().to_os_string();
+            p.push(suffix);
+            crate::platform::restrict_to_owner(Path::new(&p));
+        }
+    }
+
+    /// Tests of upgrades: a database as an older version of the app left it, with only the
+    /// first `version` migrations applied (version 32 is the app 0.2.23).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn create_at_version(path: &Path, key: &[u8; 32], version: usize) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(key)))?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; CREATE TABLE schema_version (v INTEGER NOT NULL);")?;
+        for m in &MIGRATIONS[..version] {
+            conn.execute_batch(m)?;
+        }
+        conn.execute("INSERT INTO schema_version (v) VALUES (?1)", params![version as i64])?;
+        Ok(Self { conn })
+    }
+
+    /// The schema version this build migrates to.
+    #[cfg(test)]
+    pub(crate) fn latest_version() -> usize {
+        MIGRATIONS.len()
     }
 
     /// Whether this database lives only in memory (nothing on disk).
@@ -469,6 +591,7 @@ impl Db {
     /// nothing is ever stored unencrypted or under another key.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_to(&self, path: &Path, key: &[u8; 32]) -> Result<()> {
+        Self::owner_only(path);
         let p = path.to_string_lossy().replace('\'', "''");
         self.conn.execute_batch(&format!(
             "ATTACH DATABASE '{p}' AS enc KEY \"x'{}'\"; SELECT sqlcipher_export('enc'); DETACH DATABASE enc;",
@@ -485,6 +608,32 @@ impl Db {
         self.conn.execute_batch(&format!("PRAGMA rekey = \"x'{}'\";", hex::encode(key)))?;
         self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
+    }
+
+    /// Re-encrypts the open database with `new`, for a caller that keeps both keys on disk
+    /// until this returns Ok (engine/local_lock.rs). The rewrite is one SQLite transaction: a
+    /// crash leaves the file entirely under `old` or, once committed, entirely under `new`.
+    ///
+    /// Ok: every page is under `new` in the database file itself, flushed, and `new` was tried.
+    /// Err(true): under `new` too, but part of it may still sit in the WAL (both keys must be
+    /// kept). Err(false): nothing changed, still under `old`; this connection must not be used
+    /// any more (SQLCipher may keep the new key for writing after a failed rekey).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn rekey_checked(&self, path: &Path, new: &[u8; 32]) -> std::result::Result<(), bool> {
+        // A commit must be on the disk before the old key can be dropped.
+        let _ = self.conn.execute_batch("PRAGMA synchronous = FULL;");
+        // The pragma does not report a failed rewrite: what counts is what opens the file.
+        let _ = self.rekey(new);
+        if Self::open(path, new).is_err() {
+            return Err(false);
+        }
+        let busy = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
+        let _ = self.conn.execute_batch("PRAGMA synchronous = NORMAL;");
+        if matches!(busy, Ok(0)) {
+            Ok(())
+        } else {
+            Err(true)
+        }
     }
 
     /// In-memory database: before the local data is locked with the password (nothing is

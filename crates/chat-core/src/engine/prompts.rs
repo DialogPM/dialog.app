@@ -305,6 +305,9 @@ impl Inner {
             session_id,
         })?;
         self.store_prompt(&id, &prompt)?;
+        if req.silent {
+            self.mark_silent(&id)?;
+        }
         self.enqueue(&Job::Message { message_id: id.clone() })?;
         self.emit_conversation(&conv.id);
         self.get_message(&id)

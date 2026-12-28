@@ -33,6 +33,15 @@ const CERT_REFRESH_MARGIN_MS: i64 = 2 * 3600 * 1000;
 /// message lifetime). The server's receive timestamp tells when the sender's certificate had
 /// to be valid, but the server chooses it: it may not move that moment further back than this.
 const MAX_QUEUE_MS: i64 = 30 * 24 * 3600 * 1000;
+/// How long after it expired a certificate still proves, on a link between two phones
+/// (engine/nearby.rs), that a device belongs to its account. The server signs them for 24 hours
+/// and gives none to a device that was removed, so such a device can pass for one of the
+/// account's for at most 7 days after it last got one: that is the price of phones that find
+/// each other after most of a week without a server ([`NEARBY_REFRESH_MARGIN_MS`]).
+const NEARBY_GRACE_MS: i64 = 6 * 24 * 3600 * 1000;
+/// With nearby mode on, our certificate is renewed when it is more than 4 hours old, not only
+/// before it expires: when the server goes away it has as much time ahead as possible.
+const NEARBY_REFRESH_MARGIN_MS: i64 = 20 * 3600 * 1000;
 const TRUST_ROOT_KEY: &str = "sealed_trust_root";
 
 /// The moment a sealed message's sender certificate must still be valid at: when the server
@@ -77,6 +86,7 @@ impl Inner {
         let s = self.session()?;
         let info = s.api.info().await?;
         self.db.borrow().kv_set_json("max_attachment_bytes", &info.max_attachment_bytes)?;
+        self.db.borrow().kv_set_json("attachment_resumable", &info.attachment_resumable)?;
         if let Some(root) = info.sealed_sender_trust_root {
             let key = unb64(&root)?;
             PublicKey::deserialize(&key)?;
@@ -106,8 +116,13 @@ impl Inner {
 
     /// Our sender certificate (cached, renewed before it expires). None: send identified.
     pub(super) async fn sender_certificate(&self) -> Option<SenderCertificate> {
+        self.sender_certificate_with(CERT_REFRESH_MARGIN_MS).await
+    }
+
+    /// [`Self::sender_certificate`], renewed when it has less than `margin` left.
+    async fn sender_certificate_with(&self, margin: i64) -> Option<SenderCertificate> {
         let cached: Option<CachedCertificate> = self.db.borrow().kv_get_json("sender_certificate").ok().flatten();
-        if let Some(c) = cached.filter(|c| c.expires - now_ms() > CERT_REFRESH_MARGIN_MS) {
+        if let Some(c) = cached.filter(|c| c.expires - now_ms() > margin) {
             if let Some(cert) = unb64(&c.certificate).ok().and_then(|b| SenderCertificate::deserialize(&b).ok()) {
                 return Some(cert);
             }
@@ -130,6 +145,47 @@ impl Inner {
                 None
             }
         }
+    }
+
+    /// Keeps a recent certificate at hand for links without a server (engine/nearby.rs).
+    pub(super) async fn nearby_refresh_certificate(&self) {
+        if self.trust_root().is_none() {
+            if let Err(e) = self.sealed_setup().await {
+                log::warn!("sealed sender setup: {e}");
+            }
+        }
+        self.sender_certificate_with(NEARBY_REFRESH_MARGIN_MS).await;
+    }
+
+    /// Our own certificate, if the other side of a link would still take it.
+    pub(super) fn nearby_certificate(&self) -> Option<Vec<u8>> {
+        let s = self.session().ok()?;
+        let cached: CachedCertificate = self.db.borrow().kv_get_json("sender_certificate").ok().flatten()?;
+        let bytes = unb64(&cached.certificate).ok()?;
+        let key = *s.keys.identity.public_key();
+        self.nearby_vouched(&bytes, &s.account.account_id, &key, s.account.device_id).ok()?;
+        Some(bytes)
+    }
+
+    /// Checks that the server certified `device` as one of `account`, whose identity is `key`,
+    /// lately enough ([`NEARBY_GRACE_MS`]). Returns until when that holds.
+    pub(super) fn nearby_vouched(&self, certificate: &[u8], account: &str, key: &PublicKey, device: u32) -> Result<i64> {
+        let root = self.trust_root().ok_or_else(|| CoreError::internal("no sealed sender trust root"))?;
+        let refused = |what: &str| CoreError::invalid(format!("a device certificate {what}"));
+        let cert = SenderCertificate::deserialize(certificate)?;
+        let expires = i64::try_from(cert.expiration()?.epoch_millis()).map_err(|_| refused("without an end"))?;
+        let (now, until) = (now_ms(), expires.saturating_add(NEARBY_GRACE_MS));
+        if now > until {
+            return Err(refused("too old"));
+        }
+        // The signatures; the time was judged above.
+        if !cert.validate(&root, Timestamp::from_epoch_millis(now.min(expires).max(0) as u64))? {
+            return Err(refused("not signed by the server"));
+        }
+        if !same_account(cert.sender_uuid()?, account) || cert.key()? != *key || u32::from(cert.sender_device_id()?) != device {
+            return Err(refused("of someone else"));
+        }
+        Ok(until)
     }
 
     /// The access key of a contact, known once we have their profile key.

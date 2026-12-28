@@ -3,12 +3,16 @@
 //! "For both" sends an end-to-end encrypted command to the other side; the server stores it
 //! like any message, so a peer that is offline applies it as soon as it comes online. Our own
 //! other devices follow through the vault tombstones of the deleted messages.
+//!
+//! "For me" (a message, or a whole chat cleared or deleted) goes to our own other devices
+//! too, as a sync message (`SyncMessage::DeletedForMe` / `ClearedForMe`), with or without the
+//! vault's message history. Apps from before it cannot decode it and drop it.
 
 use rusqlite::params;
 
 use super::send::Job;
 use super::Inner;
-use crate::content::Content;
+use crate::content::{Content, SyncMessage};
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::util::now_ms;
 
@@ -27,6 +31,9 @@ impl Inner {
     pub async fn reset_local_data_checked(&self, password: Option<&str>) -> Result<()> {
         if !self.locked.get() {
             self.require_password(password.unwrap_or_default()).await?;
+            // Unlocked, so there is a token to unlink the device with. (While locked there is
+            // none: the device stays in the account's list, as the dialogs say.)
+            self.unlink_this_device().await;
         }
         self.reset_local_data()
     }
@@ -62,6 +69,72 @@ impl Inner {
         self.delete_conversation(conv_id)
     }
 
+    /// Deletes a message here and on our other devices (not for the other people).
+    pub fn delete_message_for_me(&self, id: &str) -> Result<()> {
+        let Some(row) = self.message_row(id)? else { return Ok(()) };
+        self.delete_message_local(id)?;
+        if !self.temporary_mode() && crate::sanitize::is_message_ref(id) {
+            let entries = vec![(row.sender_account_id, id.to_string())];
+            self.enqueue(&Job::OwnDevices { content: Content::Sync(SyncMessage::DeletedForMe { entries }) })?;
+        }
+        Ok(())
+    }
+
+    /// Clears a conversation (`remove`: deletes it) here and on our other devices; the other
+    /// people keep theirs.
+    pub fn clear_conversation_for_me(&self, conv_id: &str, remove: bool) -> Result<()> {
+        let row = self.conversation_row(conv_id)?;
+        let before = now_ms();
+        if remove {
+            self.delete_conversation(conv_id)?;
+        } else {
+            self.clear_conversation(conv_id)?;
+        }
+        if !self.temporary_mode() && (row.peer_account_id.is_some() || row.group_id.is_some()) {
+            let sync = SyncMessage::ClearedForMe { peer: row.peer_account_id, group_id: row.group_id, before, remove };
+            self.enqueue(&Job::OwnDevices { content: Content::Sync(sync) })?;
+        }
+        Ok(())
+    }
+
+    /// We deleted messages "for me" on another device: (sender, message id).
+    pub(super) fn apply_deleted_for_me_sync(&self, entries: &[(String, String)]) -> Result<()> {
+        if !crate::sanitize::is_valid_deleted_for_me(entries) {
+            log::warn!("dropping a malformed delete sync");
+            return Ok(());
+        }
+        let mut ids = Vec::new();
+        for (sender, id) in entries {
+            if self.message_row(id)?.is_some_and(|m| m.sender_account_id == *sender) {
+                ids.push(id.clone());
+            }
+        }
+        self.delete_messages_local(&ids)
+    }
+
+    /// We cleared (or deleted, `remove`) a conversation "for me" on another device: what was
+    /// sent up to `before` goes; messages that came after it stay, and so does the chat then.
+    pub(super) fn apply_cleared_for_me_sync(&self, peer: Option<&str>, group_id: Option<&str>, before: i64, remove: bool) -> Result<()> {
+        let conv = match (peer, group_id) {
+            (Some(p), None) if crate::util::is_id(p) => self.conversation_id_for_peer(p)?,
+            (None, Some(g)) if crate::util::is_id(g) => self.conversation_id_for_group(g)?,
+            _ => {
+                log::warn!("dropping a malformed clear sync");
+                return Ok(());
+            }
+        };
+        let Some(conv) = conv else { return Ok(()) };
+        let before = before.min(now_ms() + 5 * 60_000);
+        self.delete_messages_local(&self.conversation_message_ids(&conv, None, before)?)?;
+        let left: i64 = self.db.borrow().conn.query_row("SELECT COUNT(*) FROM messages WHERE conversation_id = ?1", [&conv], |r| r.get(0))?;
+        if remove && left == 0 {
+            self.delete_conversation(&conv)?;
+        } else {
+            self.emit_conversation(&conv);
+        }
+        Ok(())
+    }
+
     /// Deletes every conversation on this account, here and (queued) on the other side of
     /// each one, then compacts the database so deleted content does not linger in free pages.
     pub fn wipe_all_conversations(&self) -> Result<()> {
@@ -92,7 +165,7 @@ impl Inner {
         if let Ok(entries) = crate::platform::fs::read_dir(self.media_dir()) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
-                if !name.starts_with("avatar-") {
+                if !name.starts_with("avatar-") && !name.starts_with(super::operator::MEDIA_PREFIX) {
                     let _ = crate::platform::fs::remove_file(e.path());
                 }
             }

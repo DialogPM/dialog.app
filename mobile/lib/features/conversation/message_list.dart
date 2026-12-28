@@ -2,7 +2,6 @@
 // the encryption notice, typing indicator, jump-to-message and a scroll-to-bottom button.
 
 import 'dart:async';
-import 'dart:ui' show PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,9 +17,13 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
 import '../sessions/sessions.dart' show SessionEmptyState;
 import 'agent_status.dart';
+import 'chat_backdrop.dart';
 import 'message_bubble.dart';
 
 const _groupGapMs = 10 * 60000;
+
+/// After this long without a message over Bluetooth, the next one says again how it went.
+const _nearbyGapMs = 60 * 60000;
 
 sealed class _Row {
   const _Row(this.key);
@@ -36,6 +39,11 @@ class _DayRow extends _Row {
   final int ts;
 }
 
+/// Where messages that went from phone to phone begin (state/nearby.dart).
+class _NearbyRow extends _Row {
+  const _NearbyRow(super.key);
+}
+
 class _MsgRow extends _Row {
   const _MsgRow(super.key, this.first);
   final bool first;
@@ -45,6 +53,7 @@ List<_Row> _buildRows(List<String> ids, Map<String, Message> messages, bool comp
   final rows = <_Row>[];
   if (complete && ids.isEmpty) rows.add(const _E2eRow());
   Message? prev;
+  int? lastNearby;
   for (final id in ids) {
     final m = messages[id];
     if (m == null) continue;
@@ -52,7 +61,12 @@ List<_Row> _buildRows(List<String> ids, Map<String, Message> messages, bool comp
     if (newDay) rows.add(_DayRow('day-${m.id}', m.sentAt));
     // The encryption notice sits under the first date, at the very start of the history.
     if (prev == null && complete) rows.add(const _E2eRow());
+    // Not on the oldest message loaded: the run may have begun before it.
+    final nearby = m.nearby && (prev != null || complete) && (lastNearby == null || m.sentAt - lastNearby > _nearbyGapMs);
+    if (nearby) rows.add(_NearbyRow('nearby-${m.id}'));
+    if (m.nearby) lastNearby = m.sentAt;
     final first = newDay ||
+        nearby ||
         prev.kind == 'system' ||
         prev.senderAccountId != m.senderAccountId ||
         prev.outgoing != m.outgoing ||
@@ -64,30 +78,6 @@ List<_Row> _buildRows(List<String> ids, Map<String, Message> messages, bool comp
     prev = m;
   }
   return rows;
-}
-
-/// Dotted wallpaper of direction A (radial dots on a 20px grid).
-class _WallPainter extends CustomPainter {
-  const _WallPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = Paint()
-      ..color = color
-      ..strokeWidth = 2.1
-      ..strokeCap = StrokeCap.round;
-    final pts = <Offset>[];
-    for (double y = 10; y < size.height; y += 20) {
-      for (double x = 10; x < size.width; x += 20) {
-        pts.add(Offset(x, y));
-      }
-    }
-    canvas.drawPoints(PointMode.points, pts, p);
-  }
-
-  @override
-  bool shouldRepaint(_WallPainter old) => old.color != color;
 }
 
 class MessageList extends ConsumerStatefulWidget {
@@ -227,6 +217,11 @@ class _MessageListState extends ConsumerState<MessageList> {
                   ),
                 ),
               );
+            case _NearbyRow():
+              return Padding(
+                padding: const EdgeInsets.only(top: 10, bottom: 4),
+                child: SysNote(icon: 'bluetooth', text: context.t('mobile.nearby.strip')),
+              );
             case _MsgRow(:final first):
               return KeyedSubtree(
                 key: _keyFor(row.key),
@@ -246,12 +241,7 @@ class _MessageListState extends ConsumerState<MessageList> {
 
     return Stack(children: [
       Positioned.fill(
-        child: RepaintBoundary(
-          child: CustomPaint(
-            painter: t.wallDot == null ? null : _WallPainter(t.wallDot!),
-            child: ColoredBox(color: Colors.transparent, child: Container()),
-          ),
-        ),
+        child: ChatBackdrop(conversationId: widget.conversationId),
       ),
       Positioned.fill(child: body),
       if (sessionEmpty) const Positioned.fill(child: IgnorePointer(child: SessionEmptyState())),

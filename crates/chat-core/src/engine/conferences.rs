@@ -247,7 +247,7 @@ impl Inner {
         let g = self.group_row(gid)?.ok_or_else(|| CoreError::not_found("group"))?;
         let key = self.group_key(gid)?;
         let avatar = self.current_group_avatar(gid, &key).await;
-        let md = GroupMetadata { name: g.name, description: g.description, avatar, invite, conference };
+        let md = GroupMetadata { name: g.name, description: g.description, avatar, invite, conference, call_link: self.call_link_meta(gid) };
         let _: serde_json::Value = self
             .session()?
             .api

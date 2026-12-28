@@ -1,11 +1,16 @@
 // Message text rendering model: WhatsApp-style formatting (*bold*, _italic_, ~strike~,
-// `code`, ```code block```), @mentions (ranges from the message) and links.
+// `code`, ```code block```), ||spoilers|| (hidden until tapped), @mentions (ranges from the
+// message) and links.
 // Formatting is display-only: the text travels as typed. Same rules as the desktop app
 // (app/src/lib/richText.ts); offsets are UTF-16 code units in both.
 
 import '../core/models.dart';
 
-enum SegKind { text, link, mention, code, pre, bold, italic, strike }
+enum SegKind { text, link, mention, code, pre, bold, italic, strike, spoiler }
+
+/// What previews, notifications and quotes show instead of a spoiler: never its text, and
+/// always the same length, so the length of the hidden text is not told either.
+const kSpoilerMask = '•••';
 
 class Seg {
   final SegKind kind;
@@ -16,7 +21,7 @@ class Seg {
 
   const Seg(this.kind, {this.text = '', this.href, this.accountId, this.children = const []});
 
-  bool get isContainer => kind == SegKind.bold || kind == SegKind.italic || kind == SegKind.strike;
+  bool get isContainer => kind == SegKind.bold || kind == SegKind.italic || kind == SegKind.strike || kind == SegKind.spoiler;
 }
 
 // Mentions and links are replaced by private-use characters before parsing, so formatting
@@ -63,13 +68,16 @@ bool _isSpace(String? c) => c != null && _spaceRe.hasMatch(c);
     ranges.add(_Range(m.start, m.end, Seg(SegKind.link, text: m.group(0)!, href: m.group(0))));
   }
   for (final m in _urlRe.allMatches(text)) {
-    if (ranges.any((r) => m.start < r.end && m.end > r.start)) continue;
-    final raw = m.group(0)!;
+    // A link ends before "||" (the end of a spoiler around it: "||https://...||").
+    final cut = m.group(0)!.indexOf('||');
+    final raw = cut > 0 ? m.group(0)!.substring(0, cut) : m.group(0)!;
+    final end = m.start + raw.length;
+    if (ranges.any((r) => m.start < r.end && end > r.start)) continue;
     // Homograph links ("аpple.com" with a Cyrillic "а"): the host is shown and opened in
     // punycode (xn--...) as soon as it has a non-ASCII character.
     final shown = asciiLink(raw);
     final href = RegExp(r'^https?:', caseSensitive: false).hasMatch(shown) ? shown : 'https://$shown';
-    ranges.add(_Range(m.start, m.end, Seg(SegKind.link, text: shown, href: href)));
+    ranges.add(_Range(m.start, end, Seg(SegKind.link, text: shown, href: href)));
   }
   ranges.sort((a, b) => a.start.compareTo(b.start));
   final tokens = <_Token>[];
@@ -119,9 +127,11 @@ List<Seg> _leaves(String s, List<_Token> tokens) {
   return out;
 }
 
-/// Inline formatting of one piece without code spans.
+/// Inline formatting of one piece without code spans. Past the nesting bound the piece is
+/// plain text, except its spoilers: a text someone hid must never show because of a bound
+/// (the same on the desktop, app/src/lib/richText.ts).
 List<Seg> _inline(String s, List<_Token> tokens, int depth) {
-  if (depth > 4) return _leaves(s, tokens);
+  final spoilersOnly = depth > 4;
   final out = <Seg>[];
   // Start of the text not yet emitted. The spans of one piece are found in a loop: only the
   // nesting recurses (bounded by `depth`), so a long message cannot exhaust the stack.
@@ -129,6 +139,30 @@ List<Seg> _inline(String s, List<_Token> tokens, int depth) {
   // Per marker: up to where no closing marker exists (found by an earlier, failed search).
   final noCloseBefore = <String, int>{};
   for (var i = 0; i < s.length; i++) {
+    // ||spoiler||: the same rules as the other marks, with a two-character marker.
+    if (s[i] == '|' && _at(s, i + 1) == '|' && _at(s, i - 1) != '|' && i + 2 < s.length && s[i + 2] != '|' && !_isSpace(s[i + 2]) &&
+        i + 3 >= (noCloseBefore['||'] ?? 0)) {
+      var j = i + 3;
+      var close = -1;
+      for (; j + 1 < s.length; j++) {
+        if (s[j] == '\n') break;
+        if (s[j] == '|' && s[j + 1] == '|' && !_isSpace(s[j - 1])) {
+          close = j;
+          break;
+        }
+      }
+      if (close < 0) {
+        noCloseBefore['||'] = j;
+      } else {
+        out
+          ..addAll(_leaves(s.substring(from, i), tokens))
+          ..add(Seg(SegKind.spoiler, children: _inline(s.substring(i + 2, close), tokens, depth + 1)));
+        from = close + 2;
+        i = close + 1;
+        continue;
+      }
+    }
+    if (spoilersOnly) continue;
     final kind = _marks[s[i]];
     if (kind == null) continue;
     // Opening marker: at the start or after a non-word character, followed by a non-space.
@@ -177,9 +211,9 @@ List<Seg> parseRich(String text, [List<Mention> mentions = const []]) {
   return out;
 }
 
-/// Text without formatting markers (previews, notifications, copying).
+/// Text without formatting markers (previews, notifications, quotes); spoilers stay hidden.
 String plainText(String text, [List<Mention> mentions = const []]) {
-  String flat(List<Seg> segs) => segs.map((g) => g.isContainer ? flat(g.children) : g.text).join();
+  String flat(List<Seg> segs) => segs.map((g) => g.kind == SegKind.spoiler ? kSpoilerMask : g.isContainer ? flat(g.children) : g.text).join();
   return flat(parseRich(text, mentions));
 }
 

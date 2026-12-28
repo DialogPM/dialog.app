@@ -14,11 +14,12 @@ import '../prompts/prompt_card.dart';
 import '../polls/poll_card.dart';
 import 'transfer_card.dart';
 import '../../app/globals.dart';
+import '../../app/nav.dart' show canReplyPrivately, replyPrivately;
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../services/media.dart';
 import '../../state/calls.dart' show startCall;
-import '../../state/group_calls.dart' show startGroupCall;
+import '../calls/pre_join.dart' show openPreJoin;
 import '../../state/actions.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
@@ -41,6 +42,7 @@ import 'live_location.dart' show LiveLocationMapNote, LiveLocationStatus;
 import 'message_dialogs.dart';
 import 'message_list.dart';
 import 'share_contacts.dart';
+import 'video_note.dart';
 import 'view_once_bubble.dart';
 import 'voice.dart';
 
@@ -81,7 +83,9 @@ class QuoteBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final lang = context.lang;
     final you = q.senderName == 'You';
-    final text = (q.text?.isNotEmpty ?? false) ? q.text! : kindLabel(q.kind, lang);
+    // Without formatting markers, and never the text of a spoiler.
+    final plain = (q.text?.isNotEmpty ?? false) ? plainText(q.text!) : '';
+    final text = plain.isNotEmpty ? plain : kindLabel(q.kind, lang, note: q.note);
     final thumb = thumbBytes(q.thumbnail);
     return GestureDetector(
       onTap: onTap,
@@ -96,7 +100,20 @@ class QuoteBlock extends StatelessWidget {
         child: Row(children: [
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(you ? context.t('common.you') : q.senderName, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, weight: 700, color: bar)),
+              // Reply privately: where the quoted message was written (only while we are in that group).
+              if (q.groupName != null)
+                Opacity(
+                  opacity: .75,
+                  child: Text(
+                    context.t(you ? 'message.privateReplyYours' : 'message.privateReplyTo', args: {'group': q.groupName!}),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: ts(11.5),
+                  ),
+                ),
+              // No author: a private quote of a message that is not on this device.
+              if (you || q.senderName.isNotEmpty)
+                Text(you ? context.t('common.you') : q.senderName, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, weight: 700, color: bar)),
               Opacity(opacity: .82, child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, style: ts(13, height: 1.35))),
             ]),
           ),
@@ -122,8 +139,10 @@ class _Meta extends StatelessWidget {
     final failed = m.outgoing && m.status == 'failed';
     final color = overlay ? Colors.white : c.meta;
     final row = Row(mainAxisSize: MainAxisSize.min, children: [
+      if (m.nearby) ...[AppIcon('bluetooth', size: 12, color: color, semanticLabel: context.t('mobile.call.bluetooth')), const SizedBox(width: 4)],
       if (m.starred) ...[AppIcon('star', size: 12, color: color, semanticLabel: context.t('star.starred')), const SizedBox(width: 4)],
       if (m.pinnedUntil != null) ...[AppIcon('pin', size: 12, color: color, semanticLabel: context.t('pin.pinned')), const SizedBox(width: 4)],
+      if (m.silent && !m.deleted) ...[AppIcon('mute', size: 12, color: color, semanticLabel: context.t('mobile.silent.sent')), const SizedBox(width: 4)],
       if (m.expiresAt != null) ...[AppIcon('clock', size: 12, color: color), const SizedBox(width: 4)],
       if (m.editedAt != null && !m.deleted) ...[Text(context.t('message.edited'), style: ts(11.5, color: color)), const SizedBox(width: 4)],
       Text(formatTime(m.sentAt, context.lang), style: ts(11.5, color: color)),
@@ -142,21 +161,69 @@ class _Meta extends StatelessWidget {
   }
 }
 
-class _RichText extends StatefulWidget {
-  const _RichText({required this.text, required this.style, required this.link, this.mentions = const [], required this.codeBg});
+/// Message text with formatting, @mentions, links and ||spoilers|| (hidden until tapped): in a
+/// bubble, and wherever else a message's text is shown in full (a photo's caption in the
+/// viewer, the edit history).
+class RichMessageText extends StatefulWidget {
+  const RichMessageText({super.key, required this.text, required this.style, required this.link, this.mentions = const [], required this.codeBg, this.textAlign, this.selectable = false});
   final String text;
   final TextStyle style;
   final Color link;
   final List<Mention> mentions;
   final Color codeBg;
+  final TextAlign? textAlign;
+
+  /// With the system's selection handles and menu ("Select text"). A hidden spoiler is not part
+  /// of the text drawn, so it cannot be selected or copied before it is revealed.
+  final bool selectable;
 
   @override
-  State<_RichText> createState() => _RichTextState();
+  State<RichMessageText> createState() => _RichMessageTextState();
+}
+
+/// A web address in a text was tapped: the browser opens it, except our own invite links.
+/// One that is no valid address, or that nothing on the phone opens, does nothing.
+void openTextLink(BuildContext context, String href) {
+  if (isInviteLink(href)) return openJoinLink(context, href);
+  final uri = Uri.tryParse(href);
+  if (uri == null) return;
+  unawaited(launchUrl(uri, mode: LaunchMode.externalApplication).catchError((Object e) {
+    debugPrint('cannot open a link: $e');
+    return false;
+  }));
 }
 
 /// Message text with formatting, @mentions and links (see util/rich_text.dart).
-class _RichTextState extends State<_RichText> {
+class _RichMessageTextState extends State<RichMessageText> {
   final _recognizers = <TapGestureRecognizer>[];
+
+  /// Spoilers revealed by a tap (by their order in the message), for as long as the bubble is
+  /// shown; never remembered.
+  final _revealed = <int>{};
+  int _spoilers = 0;
+
+  @override
+  void didUpdateWidget(RichMessageText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) _revealed.clear();
+  }
+
+  /// A hidden spoiler: a patch of blocks instead of its text (the text itself is not drawn, so
+  /// colored emoji and links cannot show through); a tap reveals it.
+  InlineSpan _hiddenSpoiler(List<Seg> children, int index) {
+    String flat(List<Seg> segs) => segs.map((g) => g.isContainer ? flat(g.children) : g.text).join();
+    final patch = flat(children).replaceAll(RegExp(r'\S', unicode: true), '█');
+    // Spoilers inside it keep their numbers, whether this one is open or not.
+    int nested(List<Seg> segs) => segs.fold(0, (n, g) => n + (g.kind == SegKind.spoiler ? 1 : 0) + (g.isContainer ? nested(g.children) : 0));
+    _spoilers += nested(children);
+    final ink = widget.style.color ?? const Color(0xFF808080);
+    return TextSpan(
+      text: patch,
+      semanticsLabel: context.t('message.showSpoiler'),
+      style: TextStyle(color: ink.withValues(alpha: .28), letterSpacing: -1),
+      recognizer: (TapGestureRecognizer()..onTap = () => setState(() => _revealed.add(index))).also(_recognizers.add),
+    );
+  }
 
   @override
   void dispose() {
@@ -174,9 +241,7 @@ class _RichTextState extends State<_RichText> {
                 text: g.text,
                 style: TextStyle(color: widget.link, decoration: TextDecoration.underline, decorationColor: widget.link),
                 recognizer: (TapGestureRecognizer()
-                      ..onTap = () => isInviteLink(g.href!)
-                          ? openJoinLink(context, g.href!)
-                          : launchUrl(Uri.parse(g.href!), mode: LaunchMode.externalApplication))
+                      ..onTap = () => openTextLink(context, g.href!))
                     .also(_recognizers.add),
               ),
             SegKind.mention => TextSpan(
@@ -201,6 +266,10 @@ class _RichTextState extends State<_RichText> {
                 style: TextStyle(decoration: TextDecoration.lineThrough, decorationColor: widget.style.color),
                 children: _spans(g.children, me),
               ),
+            SegKind.spoiler => switch (_spoilers++) {
+                final i when _revealed.contains(i) => TextSpan(children: _spans(g.children, me)),
+                final i => _hiddenSpoiler(g.children, i),
+              },
           },
       ];
 
@@ -210,10 +279,15 @@ class _RichTextState extends State<_RichText> {
       r.dispose();
     }
     _recognizers.clear();
+    _spoilers = 0;
     final segs = parseRich(widget.text, widget.mentions);
-    if (segs.length == 1 && segs.first.kind == SegKind.text) return Text(widget.text, style: widget.style);
+    if (widget.selectable) {
+      final me = appData.appState?.account?.accountId;
+      return SelectableText.rich(TextSpan(children: _spans(segs, me)), style: widget.style, textAlign: widget.textAlign);
+    }
+    if (segs.length == 1 && segs.first.kind == SegKind.text) return Text(widget.text, style: widget.style, textAlign: widget.textAlign);
     final me = appData.appState?.account?.accountId;
-    return Text.rich(TextSpan(children: _spans(segs, me)), style: widget.style);
+    return Text.rich(TextSpan(children: _spans(segs, me)), style: widget.style, textAlign: widget.textAlign);
   }
 }
 
@@ -261,7 +335,7 @@ class MessageRow extends ConsumerWidget {
         padding: const EdgeInsets.only(top: 10, bottom: 6),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () => unawaited(startGroupCall(m.conversationId)),
+          onTap: () => openPreJoin(m.conversationId),
           child: SysNote(icon: 'users', text: systemText(m.system!, context.lang)),
         ),
       );
@@ -284,6 +358,18 @@ class MessageRow extends ConsumerWidget {
       final text = systemText(m.system!, context.lang);
       // An event this version does not know: nothing rather than an empty note.
       if (text.isEmpty) return const SizedBox.shrink();
+      // "Ana pinned a message": tap to go to it.
+      final pinned = m.system!.type == 'message_pinned' ? m.system!.value : null;
+      if (pinned != null && pinned.isNotEmpty) {
+        return Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 6),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => store.set((d) => d.copyWith(highlightId: pinned)),
+            child: SysNote(icon: 'pin', text: text),
+          ),
+        );
+      }
       return Padding(
         padding: const EdgeInsets.only(top: 10, bottom: 6),
         child: SysNote(
@@ -306,12 +392,15 @@ class MessageRow extends ConsumerWidget {
     // Media erased by the retention period: one placeholder, no media and no actions.
     final expired = viewOnce ? const <Attachment>[] : m.attachments.where((a) => a.isExpired).toList();
     final live = viewOnce ? const <Attachment>[] : m.attachments.where((a) => !a.isExpired).toList();
+    // A video message: a circle on the chat itself, without a bubble (video_note.dart).
+    final note = !m.deleted && m.isVideoNote && live.isNotEmpty && live.first.isVideo ? live.first : null;
+    final bare = note != null && live.length == 1 && (m.text?.isEmpty ?? true) && m.buttons.isEmpty;
     final images = live.where((a) => a.isImage).toList();
-    final videos = live.where((a) => a.isVideo).toList();
+    final videos = live.where((a) => a.isVideo && a != note).toList();
     final voice = m.kind == 'voice' && live.isNotEmpty ? live.first : null;
     final files = live.where((a) => !a.isImage && !a.isVideo && a != voice).toList();
     final emojiOnly = m.kind == 'text' && !m.deleted && m.replyTo == null && (m.text?.isNotEmpty ?? false) && isEmojiOnly(m.text!);
-    final media = !m.deleted && (images.isNotEmpty || videos.isNotEmpty || m.kind == 'location');
+    final media = !m.deleted && (images.isNotEmpty || videos.isNotEmpty || note != null || m.kind == 'location');
     final showName = group && !out && first;
     final overlayMeta = media && (m.text?.isEmpty ?? true) && m.kind != 'location';
     final hasReactions = !m.deleted && m.reactions.isNotEmpty;
@@ -322,11 +411,23 @@ class MessageRow extends ConsumerWidget {
       // Group senders who are our contacts carry their official badge here too: a member who
       // only names themselves "Support" gets none.
       final senderOfficial = ref.watch(storeProvider.select((s) => s.contacts[m.senderAccountId]?.official));
+      // The member label: the group's current list when loaded (labels change), else the one
+      // that came with the message.
+      final liveLabel = ref.watch(storeProvider.select((s) {
+        final g = s.groups[m.conversationId];
+        if (g == null) return (false, null);
+        for (final x in g.members) {
+          if (x.accountId == m.senderAccountId) return (true, x.label);
+        }
+        return (false, null);
+      }));
+      final senderLabel = liveLabel.$1 ? liveLabel.$2 : m.senderLabel;
       children.add(Padding(
         padding: innerPad.add(const EdgeInsets.only(bottom: 3)),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Flexible(child: Text(m.senderName, style: ts(13, weight: 700, color: nameColor(hueFor(m.senderAccountId), dark: t.dark)))),
           OfficialBadge(senderOfficial, size: 13, gap: 4),
+          if (senderLabel != null && senderLabel.isNotEmpty) ...[const SizedBox(width: 6), Flexible(child: MemberLabelChip(senderLabel))],
         ]),
       ));
     }
@@ -362,10 +463,26 @@ class MessageRow extends ConsumerWidget {
           q: m.replyTo!,
           bg: c.replyBg,
           bar: c.replyBar,
-          onTap: selecting ? null : () => store.set((d) => d.copyWith(highlightId: m.replyTo!.id)),
+          onTap: selecting || m.replyTo!.groupId != null ? null : () => store.set((d) => d.copyWith(highlightId: m.replyTo!.id)),
         ));
       }
       if (viewOnce) children.add(ViewOnceBody(m: m, fg: c.fg, meta: c.meta, accent: t.accent, enabled: !selecting));
+      if (note != null) {
+        // Who wrote it and what it answers keep a bubble of their own above the circle.
+        if (bare && children.isNotEmpty) {
+          final head = [...children];
+          children
+            ..clear()
+            ..add(Container(
+              width: noteCircleSize(context),
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.fromLTRB(4, 6, 4, 1),
+              decoration: BoxDecoration(color: c.gradient == null ? c.bg : null, gradient: c.gradient, borderRadius: BorderRadius.circular(t.rBubble), boxShadow: t.bubbleShadow),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: head),
+            ));
+        }
+        children.add(VideoNoteBubble(key: ValueKey(note.id), message: m, a: note));
+      }
       if (images.isNotEmpty) children.add(ImageGrid(message: m, attachments: images));
       for (final a in videos) {
         children.add(Padding(padding: const EdgeInsets.only(bottom: 2), child: VideoAttachment(message: m, a: a)));
@@ -377,6 +494,9 @@ class MessageRow extends ConsumerWidget {
         children.add(FileCard(message: m, a: a, metaColor: c.meta, iconBg: c.replyBg));
       }
       if (expired.isNotEmpty) children.add(ExpiredMediaCard(attachments: expired, voice: m.kind == 'voice', metaColor: c.meta));
+      for (final a in m.attachments.where((a) => a.backfill != null && a.localPath == null)) {
+        children.add(BackfillNote(message: m, a: a, metaColor: c.meta));
+      }
       if (m.kind == 'location' && (m.location != null || m.liveLocation != null)) children.add(_LocationBody(m: m, c: c));
       if (m.contacts.isNotEmpty) {
         children.add(Padding(
@@ -397,7 +517,7 @@ class MessageRow extends ConsumerWidget {
       } else if (m.text?.isNotEmpty ?? false) {
         children.add(Padding(
           padding: innerPad.add(EdgeInsets.only(top: media ? 7 : 0)),
-          child: _RichText(
+          child: RichMessageText(
             text: m.text!,
             mentions: m.mentions,
             codeBg: c.replyBg,
@@ -425,8 +545,10 @@ class MessageRow extends ConsumerWidget {
     }
 
     Widget bubble = Container(
-      padding: emojiOnly ? const EdgeInsets.symmetric(horizontal: 2) : media ? const EdgeInsets.fromLTRB(4, 4, 4, 6) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
-      decoration: emojiOnly
+      padding: bare ? EdgeInsets.zero : emojiOnly ? const EdgeInsets.symmetric(horizontal: 2) : media ? const EdgeInsets.fromLTRB(4, 4, 4, 6) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
+      decoration: bare
+          ? (highlighted ? BoxDecoration(borderRadius: BorderRadius.circular(noteCircleSize(context) / 2), color: t.accent.withValues(alpha: .35)) : null)
+          : emojiOnly
           ? null
           : BoxDecoration(
               color: c.gradient == null ? c.bg : null,
@@ -447,7 +569,7 @@ class MessageRow extends ConsumerWidget {
       ),
     );
     if (overlayMeta) {
-      bubble = Stack(children: [bubble, Positioned(right: 10, bottom: 12, child: _Meta(m: m, c: c, overlay: true))]);
+      bubble = Stack(children: [bubble, Positioned(right: bare ? 0 : 10, bottom: bare ? 4 : 12, child: _Meta(m: m, c: c, overlay: true))]);
     }
     if (hasReactions) {
       bubble = Stack(clipBehavior: Clip.none, children: [
@@ -676,7 +798,7 @@ void _showReactions(BuildContext context, Message m) {
 }
 
 bool _canEdit(Message m) =>
-    m.outgoing && !m.deleted && !m.isViewOnce && m.poll == null && m.prompt == null && m.kind != 'system' && m.kind != 'voice' && m.kind != 'location' && m.status != 'failed';
+    m.outgoing && !m.deleted && !m.isViewOnce && m.poll == null && m.prompt == null && m.kind != 'system' && m.kind != 'voice' && !m.isVideoNote && m.kind != 'location' && m.status != 'failed';
 
 /// Long-press sheet: quick reactions + message actions.
 void showMessageActions(BuildContext context, Message m) {
@@ -734,6 +856,13 @@ void showMessageActions(BuildContext context, Message m) {
       onTap: () => store.setComposing(m.conversationId, replyTo: m, editing: null),
     ),
     SheetAction(
+      label: context.t('message.replyPrivately'),
+      icon: 'lock',
+      // Someone else's group message, answered in the direct chat with them.
+      hidden: !canReplyPrivately(m, appData.conversations[m.conversationId]),
+      onTap: () => unawaited(replyPrivately(m)),
+    ),
+    SheetAction(
       label: context.t('message.copy'),
       icon: 'copy',
       hidden: m.deleted || m.isViewOnce || (m.text?.isEmpty ?? true),
@@ -741,6 +870,12 @@ void showMessageActions(BuildContext context, Message m) {
         await Clipboard.setData(ClipboardData(text: m.text ?? ''));
         notifyOk(tr('common.copied'));
       },
+    ),
+    SheetAction(
+      label: context.t('mobile.selectText'),
+      icon: 'edit',
+      hidden: m.deleted || m.isViewOnce || (m.text?.isEmpty ?? true),
+      onTap: () => unawaited(showSelectText(context, m)),
     ),
     SheetAction(label: context.t('message.forward'), icon: 'forward', hidden: m.deleted || m.isViewOnce || mediaExpired, onTap: () => showForwardSheet(context, [m.id])),
     SheetAction(
@@ -770,7 +905,8 @@ void showMessageActions(BuildContext context, Message m) {
     SheetAction(
       label: context.t(m.pinnedUntil != null ? 'pin.unpin' : 'pin.action'),
       icon: m.pinnedUntil != null ? 'pinoff' : 'pin',
-      hidden: m.deleted || m.kind == 'system',
+      // Pins are for everyone in the chat: hidden where we may not pin.
+      hidden: m.deleted || m.kind == 'system' || appData.conversations[m.conversationId]?.canPin == false,
       onTap: () => m.pinnedUntil != null ? pinMessage(m, null) : openPinDialog(context, m),
     ),
     SheetAction(
@@ -790,8 +926,27 @@ void showMessageActions(BuildContext context, Message m) {
   ]);
 }
 
-/// Pin durations offered (seconds): 24 hours, 7 days, 30 days.
-const pinDurations = [86400, 604800, 2592000];
+/// "Select text": the message's text by itself, with the system's selection handles (copy a part,
+/// select all, share). In its own sheet, so the long press on a bubble keeps opening the menu.
+Future<void> showSelectText(BuildContext context, Message m) => showAppDialog<void>(
+      context,
+      title: context.t('mobile.selectText'),
+      builder: (ctx) {
+        final t = ctx.tk;
+        return RichMessageText(
+          key: const ValueKey('select-text'),
+          text: m.text ?? '',
+          mentions: m.mentions,
+          link: t.accentText,
+          codeBg: t.sunk,
+          style: ts(16, color: t.ink, height: 1.45),
+          selectable: true,
+        );
+      },
+    );
+
+/// Pin durations offered (seconds): 24 hours, 7 days, 30 days, until unpinned (0).
+const pinDurations = [86400, 604800, 2592000, 0];
 
 Future<void> openPinDialog(BuildContext context, Message m) async {
   final v = await showOptions(
@@ -803,6 +958,7 @@ Future<void> openPinDialog(BuildContext context, Message m) async {
       ('${pinDurations[0]}', context.t('pin.h24')),
       ('${pinDurations[1]}', context.t('pin.d7')),
       ('${pinDurations[2]}', context.t('pin.d30')),
+      ('${pinDurations[3]}', context.t('pin.forever')),
     ],
   );
   if (v != null) await pinMessage(m, int.parse(v));

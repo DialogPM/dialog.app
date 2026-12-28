@@ -12,6 +12,7 @@ import '../features/info/info_page.dart';
 import '../features/notices/notices_page.dart';
 import '../features/settings/settings_pages.dart';
 import '../services/notifications.dart' show kNoticesPayload;
+import '../core/models.dart';
 import '../state/actions.dart';
 import 'globals.dart';
 
@@ -89,6 +90,26 @@ void openNotices() {
 /// Opens (or creates) the direct chat with an account.
 Future<void> openDirect(String accountId) async {
   final c = await openDirectConversation(accountId);
+  if (c != null) openChat(c.id);
+}
+
+/// Reply privately: opens the direct chat with the author of a group message, quoting it (as a
+/// message request if they do not have us as a contact).
+Future<void> replyPrivately(Message m) async {
+  final c = await openDirectConversation(m.senderAccountId);
+  if (c == null) return;
+  store.setComposing(c.id, replyTo: m, editing: null);
+  openChat(c.id);
+}
+
+/// Reply privately is offered on someone else's message in a group (never a view-once one, a
+/// deleted one or a notice).
+bool canReplyPrivately(Message m, Conversation? conv) =>
+    (conv?.isGroup ?? false) && !m.outgoing && !m.deleted && !m.isViewOnce && m.kind != 'system';
+
+/// Opens (or creates) "Note to Self".
+Future<void> openNoteToSelf() async {
+  final c = await openNoteToSelfConversation();
   if (c != null) openChat(c.id);
 }
 

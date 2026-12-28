@@ -12,7 +12,9 @@
 //! * a device that links another one writes a manifest (the versions of every record except
 //!   messages) and sends its hash inside the link payload, end to end. The new device takes
 //!   those versions as the minimum before it applies anything, and asks for a new upload
-//!   when the server's vault falls short.
+//!   when the server's vault falls short. Without that manifest it applies nothing, however
+//!   long the server withholds it: it keeps asking for it and shows the restore as still
+//!   under way. A linking device that cannot store the manifest does not link the device.
 //! * signing in with the password or the recovery phrase has no such anchor: the profile key
 //!   is rotated once the restore is done, so a key the server brought back is not kept.
 //! Two devices changing the same record: the higher version wins (the device id breaks a tie)
@@ -22,6 +24,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use libsignal_protocol::IdentityKey;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -31,7 +34,7 @@ use super::Inner;
 use crate::api::{VaultPageDto, VaultRecordDto};
 use crate::content::{Content, SyncMessage};
 use crate::crypto::{self, b64, unb64};
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::model::*;
 
 /// Pages of 500 records one pull applies before yielding to the next sync.
@@ -46,8 +49,12 @@ const HEADER_LEN: usize = 13;
 const BATCH: usize = 200;
 /// Entries per manifest record (a record holds at most 256 KiB).
 const MANIFEST_PART: usize = 2000;
-/// How long a newly linked device waits for the manifest before it goes on without one.
+/// How long a newly linked device waits for the manifest before it reports it as late (it
+/// keeps waiting: going on without it would let the server pick which copies it applies).
 const FLOOR_WAIT_MS: i64 = 120_000;
+/// Seconds between pulls of a device whose manifest is late (an upload of our other devices
+/// still wakes it at once).
+const LATE_FLOOR_PULL_SECS: u64 = 60;
 /// Pulls, 10 s apart, before a started engine settles for the slow rhythm.
 const SETTLING_PULLS: u32 = 6;
 /// A record the server returned older than known is uploaded again at most this often.
@@ -130,6 +137,23 @@ enum Record {
         /// Default disappearing timer (engine/default_timer.rs); absent in records from older versions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default_timer: Option<super::default_timer::DefaultTimerRecord>,
+        /// Media quality and auto-download rules (engine/media_settings.rs); absent in records
+        /// from older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        media: Option<super::media_settings::MediaSettingsRecord>,
+        /// Chat folders (engine/chat_folders.rs); absent in records from older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_folders: Option<super::chat_folders::ChatFoldersRecord>,
+        /// Notification profiles and the one turned on by hand (engine/notification_profiles.rs);
+        /// absent in records from older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notification_profiles: Option<super::notification_profiles::NotificationProfilesRecord>,
+        /// When `privacy.messages_from` last changed (engine/requests.rs). The privacy settings
+        /// carry no time of their own and an older version writes them without that field, so
+        /// it is taken from a record only when this is newer than ours; absent in records from
+        /// older versions (ours then stays).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messages_from_at: Option<i64>,
     },
     Contact {
         account_id: String,
@@ -166,6 +190,17 @@ enum Record {
         /// not have to take the server's list.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attested: Option<super::attest::Attested>,
+        /// An admin ended the group for good (engine/group_admin.rs). Absent in records from
+        /// older versions and for a group that goes on; an end never goes away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended: Option<GroupEnded>,
+        /// The members' labels, removals included, each with the time it was set (the latest
+        /// one wins, as between members). Absent in records from older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        labels: Option<Vec<VaultLabel>>,
+        /// Who sets labels, once the admins chose. Absent otherwise and in older records.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        labels_rule: Option<LabelsRule>,
     },
     Conversation {
         target: Target,
@@ -179,6 +214,15 @@ enum Record {
         /// Screenshot notices (engine/screen_capture.rs; older records: on).
         #[serde(default = "accepted_default")]
         screenshot_notices: bool,
+        /// Exceptions while muted (engine/chat_alerts.rs). Absent in records from older
+        /// versions, which then leave this device's exceptions as they are; this version
+        /// always writes them (a chat without any: the default), so removing them syncs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notify: Option<super::chat_alerts::ChatNotify>,
+        /// Marked as unread by hand, or no longer (engine/mark_unread.rs), with the time of the
+        /// change. Absent when it never changed and in records from older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unread_mark: Option<super::mark_unread::UnreadMark>,
     },
     Message(Box<VaultMessage>),
     /// Versions of the records (messages aside) as a device knew them when it linked another.
@@ -186,6 +230,66 @@ enum Record {
         part: u32,
         entries: Vec<ManifestEntry>,
     },
+}
+
+/// The end of a group, as its record keeps it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct GroupEnded {
+    by: String,
+    #[serde(default)]
+    at: i64,
+}
+
+/// A member's label, as the group's record keeps it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct VaultLabel {
+    account: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    at: i64,
+    /// Who set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct LabelsRule {
+    admins_only: bool,
+    at: i64,
+}
+
+/// Most labels of one group record (a group has a few hundred members at most).
+const MAX_LABELS: usize = 1024;
+
+/// The parts of each kind of record that came after the first published versions: an app
+/// from before one of them writes the record without it (it does not know what it read).
+/// A part added to a record later belongs here too.
+const LATER_SECTIONS: &[(&str, &[&str])] = &[
+    ("settings", &["media", "chat_folders", "notification_profiles"]),
+    ("group", &["ended", "labels", "labels_rule"]),
+    ("conversation", &["notify", "unread_mark"]),
+    ("message", &["private_quote"]),
+];
+
+/// Whether a received record lacks a part that ours (what this device would write) has.
+fn lost_sections(received: &serde_json::Value, ours: &Record) -> bool {
+    let Ok(ours) = serde_json::to_value(ours) else { return false };
+    let kind = ours.get("r").and_then(|r| r.as_str()).unwrap_or_default();
+    if received.get("r").and_then(|r| r.as_str()) != Some(kind) {
+        return false; // a deletion, or ours is one
+    }
+    let absent = |v: Option<&serde_json::Value>| v.is_none_or(|v| v.is_null());
+    // No exceptions while muted is what a record without them means already, and so is a chat
+    // that is not marked as unread.
+    let nothing = |section: &str, v: &serde_json::Value| match section {
+        "notify" => serde_json::to_value(super::chat_alerts::ChatNotify::default()).is_ok_and(|d| d == *v),
+        "unread_mark" => v["unread"] == false,
+        _ => false,
+    };
+    LATER_SECTIONS.iter().filter(|(k, _)| *k == kind).flat_map(|(_, s)| s.iter()).any(|s| {
+        absent(received.get(*s)) && ours.get(*s).is_some_and(|v| !v.is_null() && !nothing(s, v))
+    })
 }
 
 /// The logical id a record belongs under (its record id is derived from it).
@@ -242,6 +346,9 @@ struct VaultMessage {
     /// its sender left in the chat when stopping it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     live: Option<super::live_location::VaultLive>,
+    /// Reply privately (engine/private_replies.rs): the group of the quoted message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_quote: Option<crate::content::PrivateQuote>,
 }
 
 impl Inner {
@@ -338,6 +445,10 @@ impl Inner {
                 calls: Some(self.call_settings_record()).filter(|c| c.updated_at > 0),
                 media_retention: Some(self.media_retention_record()).filter(|r| r.updated_at > 0),
                 default_timer: Some(self.default_timer_record()).filter(|r| r.updated_at > 0),
+                media: Some(self.media_settings_record()).filter(|r| r.updated_at > 0),
+                chat_folders: Some(self.chat_folders_record()).filter(|r| r.updated_at > 0),
+                notification_profiles: Some(self.notification_profiles_record()).filter(|r| r.updated_at > 0 || r.manual.updated_at > 0),
+                messages_from_at: Some(self.messages_from_at()).filter(|t| *t > 0),
             }));
         }
         if let Some(id) = lid.strip_prefix("contact:") {
@@ -383,7 +494,29 @@ impl Inner {
                 .query_row("SELECT group_key FROM groups WHERE group_id = ?1", [gid], |r| r.get(0))
                 .optional()?;
             let attested = db.kv_get_json::<super::attest::Attested>(&format!("group_attested:{gid}")).ok().flatten();
-            return Ok(key.flatten().map(|k| Record::Group { group_id: gid.to_string(), group_key: b64(k), attested }));
+            let Some(k) = key.flatten() else { return Ok(None) };
+            let (ended, labels_rule) = db.conn.query_row(
+                "SELECT ended_by, ended_at, labels_admins_only, labels_rule_at FROM groups WHERE group_id = ?1",
+                [gid],
+                |r| {
+                    let ended = r.get::<_, Option<String>>(0)?.map(|by| Ok::<_, rusqlite::Error>(GroupEnded { by, at: r.get::<_, Option<i64>>(1)?.unwrap_or(0) })).transpose()?;
+                    let rule_at: i64 = r.get(3)?;
+                    Ok((ended, (rule_at > 0).then_some(LabelsRule { admins_only: r.get(2)?, at: rule_at })))
+                },
+            )?;
+            let labels: Vec<VaultLabel> = db
+                .conn
+                .prepare("SELECT account_id, label, set_at, set_by FROM group_labels WHERE group_id = ?1 ORDER BY account_id LIMIT ?2")?
+                .query_map(params![gid, MAX_LABELS as i64], |r| Ok(VaultLabel { account: r.get(0)?, label: r.get(1)?, at: r.get(2)?, by: r.get(3)? }))?
+                .collect::<rusqlite::Result<_>>()?;
+            return Ok(Some(Record::Group {
+                group_id: gid.to_string(),
+                group_key: b64(k),
+                attested,
+                ended,
+                labels: Some(labels).filter(|l| !l.is_empty()),
+                labels_rule,
+            }));
         }
         if let Some(rest) = lid.strip_prefix("conv:") {
             let (col, target) = if let Some(p) = rest.strip_prefix("peer:") {
@@ -397,7 +530,7 @@ impl Inner {
             let r = db
                 .conn
                 .query_row(
-                    &format!("SELECT muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices FROM conversations WHERE {col} = ?1"),
+                    &format!("SELECT muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices, id, marked_unread, marked_unread_at FROM conversations WHERE {col} = ?1"),
                     [key],
                     |r| {
                         Ok(Record::Conversation {
@@ -408,6 +541,8 @@ impl Inner {
                             disappearing_seconds: r.get(3)?,
                             accepted: r.get(4)?,
                             screenshot_notices: r.get(5)?,
+                            notify: Some(self.chat_notify(&r.get::<_, String>(6)?)),
+                            unread_mark: Some(super::mark_unread::UnreadMark { unread: r.get(7)?, at: r.get(8)? }).filter(|m| m.at > 0),
                         })
                     },
                 )
@@ -435,8 +570,10 @@ impl Inner {
                 .query_row("SELECT read_local FROM messages WHERE id = ?1", [id], |r| r.get(0))?;
             let poll = if m.deleted { None } else { self.vault_poll(id) };
             let live = if m.deleted { None } else { self.vault_live(id) };
+            let private_quote = if m.deleted { None } else { self.private_quote_of(id) };
             let mut vm = vault_message(m, target, reactions, read);
             vm.poll = poll;
+            vm.private_quote = private_quote;
             if let Some((live, keep_position)) = live {
                 if !keep_position {
                     vm.location = None;
@@ -578,13 +715,56 @@ impl Inner {
             log::warn!("vault apply: {e}");
         }
         self.vault_set_version(record_id, version, Some(&lid), true)?;
+        // Written by a device of ours whose app is older than a part of the record: that part
+        // is still here (a record without it changes nothing), but no longer in the vault,
+        // where a device linked later would not find it. Ours goes up again.
+        let received: serde_json::Value = serde_json::from_slice(&plain)?;
+        // (Nearly every message has no such part: those are not read back for this.)
+        let may_hold = match lid.split(':').next() {
+            Some("msg") => self.private_quote_of(&lid["msg:".len()..]).is_some(),
+            Some(kind) => LATER_SECTIONS.iter().any(|(k, _)| *k == kind || (*k == "conversation" && kind == "conv")),
+            None => false,
+        };
+        if may_hold && matches!(self.build_record(&lid), Ok(Some(ours)) if lost_sections(&received, &ours)) {
+            self.vault_restore_sections(record_id, &lid);
+        }
         Ok(true)
     }
 
+    /// Uploads our copy of a record that came without a part we hold, once per period for a
+    /// record: an older app that keeps writing it gets ours back at that pace and no faster
+    /// (the two must not answer each other without end). Inside the period it waits for it.
+    fn vault_restore_sections(&self, record_id: &str, lid: &str) {
+        let stamp = format!("sections:{record_id}");
+        let last = self.vault_healed.borrow().get(&stamp).copied().unwrap_or(0);
+        if now_ms() - last > HEAL_EVERY_MS {
+            self.vault_healed.borrow_mut().insert(stamp, now_ms());
+            self.vault_healed.borrow_mut().remove(&format!("later:{lid}"));
+            self.mark_dirty(lid);
+        } else {
+            self.vault_healed.borrow_mut().insert(format!("later:{lid}"), last + HEAL_EVERY_MS);
+        }
+    }
+
+    /// The uploads `vault_restore_sections` put off, once their time has come.
+    fn vault_restore_due(&self) {
+        let now = now_ms();
+        let due: Vec<String> = self.vault_healed.borrow().iter().filter(|(k, at)| k.starts_with("later:") && **at < now).map(|(k, _)| k.clone()).collect();
+        for k in due {
+            self.vault_healed.borrow_mut().remove(&k);
+            let lid = &k["later:".len()..];
+            if let Ok(s) = self.session() {
+                self.vault_healed.borrow_mut().insert(format!("sections:{}", crypto::vault_record_id(&s.keys.vault_key, lid)), now);
+            }
+            self.mark_dirty(lid);
+        }
+    }
+
     /// Existing device, when it links another: writes the manifest of the vault as it knows it
-    /// and returns what the new device must find. None: no anchor could be written (the new
-    /// device then restores as after a sign-in with the password).
-    pub(super) async fn vault_write_manifest(&self) -> Option<VaultFloor> {
+    /// and returns what the new device must find. An error (the server did not store it) fails
+    /// the link: a device linked without an anchor would take whatever copies the server
+    /// chooses to return.
+    pub(super) async fn vault_write_manifest(&self) -> Result<VaultFloor> {
         let write = async {
             self.vault_flush().await?; // everything pending first, so the manifest covers it
             let entries: Vec<ManifestEntry> = {
@@ -609,13 +789,7 @@ impl Inner {
             self.vault_flush().await?;
             Ok::<_, crate::error::CoreError>(VaultFloor { parts: parts.len() as u32, hash: b64(crypto::sha256(&content)) })
         };
-        match write.await {
-            Ok(floor) => Some(floor),
-            Err(e) => {
-                log::warn!("vault manifest: {e}");
-                None
-            }
-        }
+        write.await.inspect_err(|e| log::warn!("vault manifest: {e}"))
     }
 
     /// Newly linked device: loads the manifest the linking device vouched for and takes its
@@ -676,18 +850,24 @@ impl Inner {
             log::info!("vault: {} record versions vouched for by the linking device", entries.len());
             return Ok(true);
         }
-        // The server does not have the manifest we were told about (yet, or any more).
+        // The server does not have the manifest we were told about (yet, or any more). Nothing
+        // is applied without it, however long that takes: restoring without it would let the
+        // server serve any older copy of each record (a contact unblocked again, an old group
+        // member list). Our other devices are asked to upload it again.
         self.vault_request_resend()?;
-        let since_login = now_ms() - self.db.borrow().kv_get_json::<i64>("vault_floor_at")?.unwrap_or(0);
-        if since_login < FLOOR_WAIT_MS {
-            return Ok(false);
+        if self.vault_floor_late() {
+            log::warn!("vault: the manifest of the linking device has not arrived; still waiting for it");
+            self.emit("vault_incomplete", &json!({ "reason": "manifest" }));
         }
-        log::warn!("vault: the manifest of the linking device never arrived; restoring without it");
-        self.emit("vault_incomplete", &json!({ "reason": "manifest" }));
+        Ok(false)
+    }
+
+    /// A newly linked device that has waited longer than it should for the manifest.
+    fn vault_floor_late(&self) -> bool {
         let db = self.db.borrow();
-        db.kv_delete("vault_floor")?;
-        db.kv_set_json("restore_unanchored", &true)?;
-        Ok(true)
+        let waiting = matches!(db.kv_get("vault_floor"), Ok(Some(_)))
+            && !db.kv_get_json::<bool>("vault_floor_seeded").ok().flatten().unwrap_or(false);
+        waiting && now_ms() - db.kv_get_json::<i64>("vault_floor_at").ok().flatten().unwrap_or(0) >= FLOOR_WAIT_MS
     }
 
     /// After a complete pull on a newly linked device: is everything vouched for there?
@@ -770,10 +950,14 @@ impl Inner {
     /// manifest (nothing was applied, and nothing must be written yet).
     async fn vault_pull(&self) -> Result<bool> {
         let s = self.session()?;
+        let restoring: bool = self.db.borrow().kv_get_json("restore_pending")?.unwrap_or(false);
         if !self.vault_floor_ready().await? {
+            if restoring {
+                // The interface keeps showing the restore as under way (not as done).
+                self.emit("history_sync", &json!({ "done": false, "records": 0, "waiting": "manifest" }));
+            }
             return Ok(false);
         }
-        let restoring: bool = self.db.borrow().kv_get_json("restore_pending")?.unwrap_or(false);
         let mut applied = 0usize;
         let mut complete = false;
         // A server answering `more: true` forever must not keep this loop (and the device)
@@ -850,7 +1034,21 @@ impl Inner {
                     }
                 }
             }
-            Record::Settings { privacy, profile_key, dnd, calls, media_retention, default_timer } => {
+            Record::Settings { mut privacy, profile_key, dnd, calls, media_retention, default_timer, media, chat_folders, notification_profiles, messages_from_at } => {
+                // "Messages from new people": the newest change wins; otherwise ours stays.
+                match messages_from_at {
+                    Some(at) if at > self.messages_from_at() => self.set_messages_from_at(at)?,
+                    _ => privacy.messages_from = self.privacy()?.messages_from,
+                }
+                if let Some(p) = notification_profiles {
+                    self.apply_synced_notification_profiles(p)?;
+                }
+                if let Some(m) = media {
+                    self.apply_synced_media_settings(m)?;
+                }
+                if let Some(f) = chat_folders {
+                    self.apply_synced_chat_folders(f)?;
+                }
                 if let Some(t) = default_timer {
                     self.apply_synced_default_timer(t)?;
                 }
@@ -870,7 +1068,10 @@ impl Inner {
             }
             Record::Contact { account_id, number, local_name, phone, blocked, verified, is_contact, profile_key, updated_at, identity_key, via_alias, found_alias, found_alias_name, trust_origin } => {
                 if let Some(key) = identity_key.as_deref().and_then(|k| unb64(k).ok()) {
-                    self.pin_identity(&account_id, &key)?;
+                    // The rest of the record is still good.
+                    if let Err(e) = self.pin_identity(&account_id, &key) {
+                        log::error!("vault identity for {account_id}: {e}");
+                    }
                 }
                 let local_updated: Option<i64> = self
                     .db
@@ -901,6 +1102,7 @@ impl Inner {
                 )?;
                 if let Ok(c) = self.contact_model(&account_id) {
                     self.emit("contact_updated", &c);
+                    self.nearby_check_contact(&account_id);
                 }
                 // The chat with them shows the saved name and whether they are a contact:
                 // the interface is told, as on the device where the contact was saved.
@@ -908,22 +1110,56 @@ impl Inner {
                     self.emit_conversation(&conv);
                 }
             }
-            Record::Group { group_id, group_key, attested } => {
+            Record::Group { group_id, group_key, attested, ended, labels, labels_rule } => {
                 // Our own devices' list wins over a TOFU one, never over a newer snapshot.
-                if let Some(a) = attested {
+                if let Some(mut a) = attested {
                     let take = match self.attested(&group_id) {
                         None => true,
-                        Some(cur) => cur.tofu || a.revision >= cur.revision,
+                        Some(cur) => {
+                            // A device of ours that does not keep removals leaves them out.
+                            a.keep_removals(&cur.removed, &self.me()?);
+                            cur.tofu || a.revision >= cur.revision
+                        }
                     };
                     if take {
+                        // Written before that device heard of a join by link that we know of.
+                        self.keep_link_joins(&group_id, &mut a, &self.me()?, &group_key)?;
                         self.set_attested(&group_id, &a)?;
                     }
                 }
                 if self.store_group_key(&group_id, &unb64(&group_key)?)? {
                     let _ = self.sync_group(&group_id, None).await;
                 }
+                // What our own devices hold of the group's labels and of its end (they checked
+                // who sent them, engine/group_admin.rs). Each merges as between members: the
+                // latest label and rule win, an end stays. A record without them changes nothing.
+                let mut changed = false;
+                if let Some(rule) = labels_rule.filter(|r| r.at > 0) {
+                    changed |= self.store_labels_rule(&group_id, rule.admins_only, rule.at)?;
+                }
+                for l in labels.unwrap_or_default().into_iter().take(MAX_LABELS).filter(|l| crate::util::is_id(&l.account)) {
+                    let by = l.by.filter(|b| crate::util::is_id(b)).unwrap_or_else(|| l.account.clone());
+                    changed |= self.store_label(&group_id, &crate::content::MemberLabel { account: l.account, label: l.label, at: l.at.max(0) }, &by)?;
+                }
+                if changed {
+                    self.emit_group(&group_id);
+                }
+                if let Some(end) = ended.filter(|e| crate::util::is_id(&e.by)) {
+                    let at = end.at.max(0);
+                    let n = self.db.borrow().conn.execute(
+                        "UPDATE groups SET ended_by = ?2, ended_at = ?3 WHERE group_id = ?1 AND ended_by IS NULL",
+                        params![group_id, end.by, at],
+                    )?;
+                    if n > 0 {
+                        // The notice in the chat, as on the device that saw the group end.
+                        if let Some(conv) = self.conversation_id_for_group(&group_id)? {
+                            self.insert_system_message(&conv, "group_ended", Some(end.by.clone()), vec![], None, Some(format!("end-{group_id}")), at)?;
+                        }
+                        self.emit_group(&group_id);
+                    }
+                }
             }
-            Record::Conversation { target, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices } => {
+            Record::Conversation { target, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices, notify, unread_mark } => {
                 let conv = self.conv_for_target(&target).await?;
                 // Acceptance only ever goes one way (a stale record must not turn a chat back
                 // into a request).
@@ -932,6 +1168,13 @@ impl Inner {
                         accepted = MAX(accepted, ?6), screenshot_notices = ?7 WHERE id = ?1",
                     params![conv, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices],
                 )?;
+                // A record from a version before the exceptions says nothing about them.
+                if let Some(n) = notify {
+                    self.set_chat_notify(&conv, n)?;
+                }
+                if let Some(m) = unread_mark {
+                    self.merge_unread_mark(&conv, m)?;
+                }
                 self.emit_conversation(&conv);
             }
             Record::Manifest { .. } => {} // read by `vault_floor_ready`
@@ -1025,6 +1268,12 @@ impl Inner {
                 if let Some(vl) = m.live.as_ref().filter(|_| !m.deleted) {
                     self.restore_vault_live(&m.id, &conv, &m.sender_account_id, m.sent_at, vl)?;
                 }
+                let direct = matches!(m.target, Target::Peer { .. });
+                if let Some(mut pq) = m.private_quote.clone().filter(|_| !m.deleted) {
+                    if crate::sanitize::sanitize_private_quote(&mut pq, direct, m.reply_to_id.as_deref()) {
+                        self.store_private_quote(&m.id, &pq)?;
+                    }
+                }
                 {
                     let db = self.db.borrow();
                     db.conn.execute("DELETE FROM reactions WHERE message_id = ?1", [&m.id])?;
@@ -1058,6 +1307,7 @@ impl Inner {
                         pulled_once = ready;
                         if ready {
                             pulls = pulls.saturating_add(1);
+                            self.vault_restore_due();
                             if let Err(e) = self.vault_flush().await {
                                 log::info!("vault flush: {e}");
                             }
@@ -1072,7 +1322,14 @@ impl Inner {
             // So does a device that just started: another device of ours may be uploading
             // records at this very moment, and it tells only the devices it knows about (a
             // device that signed in seconds ago is not one of them yet).
-            let wait = if pulled_once && !incomplete && pulls > SETTLING_PULLS { 300 } else { 10 };
+            // One whose manifest is late looks less often (it reads the whole vault each time).
+            let wait = if self.vault_floor_late() {
+                LATE_FLOOR_PULL_SECS
+            } else if pulled_once && !incomplete && pulls > SETTLING_PULLS {
+                300
+            } else {
+                10
+            };
             tokio::select! {
                 _ = notify.notified() => {
                     // Coalesce bursts of writes.
@@ -1122,6 +1379,126 @@ fn vault_message(m: MessageRow, target: Target, reactions: Vec<(String, String)>
         poll: None,
         deleted_by: m.deleted_by,
         live: None,
+        private_quote: None,
+    }
+}
+
+// --- local backups (engine/backup.rs) -----------------------------------------------------
+// A backup file holds the same records as the vault, so restoring one goes through the same
+// rules as a vault pull: content only, never a session or key of this device.
+
+/// What a restored record was.
+pub(super) enum RestoredRecord {
+    Message,
+    Other,
+    Skipped,
+}
+
+impl Inner {
+    /// The logical ids of a local backup, messages apart: settings, contacts, groups, chats.
+    pub(super) fn backup_lids(&self) -> Result<Vec<String>> {
+        let db = self.db.borrow();
+        let mut lids = vec!["settings".to_string()];
+        let col = |sql: &str| -> Result<Vec<String>> {
+            Ok(db.conn.prepare(sql)?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?)
+        };
+        lids.extend(col("SELECT account_id FROM contacts ORDER BY account_id")?.into_iter().map(|a| format!("contact:{a}")));
+        lids.extend(col("SELECT group_id FROM groups WHERE group_key IS NOT NULL ORDER BY group_id")?.into_iter().map(|g| format!("group:{g}")));
+        lids.extend(col("SELECT peer_account_id FROM conversations WHERE peer_account_id IS NOT NULL")?.into_iter().map(|p| format!("conv:peer:{p}")));
+        lids.extend(col("SELECT group_id FROM conversations WHERE group_id IS NOT NULL")?.into_iter().map(|g| format!("conv:group:{g}")));
+        Ok(lids)
+    }
+
+    /// The messages a local backup holds, oldest first: never disappearing or view-once ones.
+    pub(super) fn backup_message_ids(&self) -> Result<Vec<String>> {
+        let db = self.db.borrow();
+        let ids = db
+            .conn
+            .prepare("SELECT id FROM messages WHERE expires_at IS NULL AND expires_in = 0 AND view_once = 0 ORDER BY sent_at, id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// The record of `lid` as a backup stores it (JSON), `None` when there is none.
+    pub(super) fn backup_record(&self, lid: &str) -> Result<Option<Vec<u8>>> {
+        Ok(match self.build_record(lid)? {
+            Some(r) => Some(serde_json::to_vec(&r)?),
+            None => None,
+        })
+    }
+
+    /// The logical ids of the chats this device has.
+    pub(super) fn conversation_lids(&self) -> Result<std::collections::HashSet<String>> {
+        Ok(self.backup_lids()?.into_iter().filter(|l| l.starts_with("conv:")).collect())
+    }
+
+    /// Applies one record of a backup file. Newer data on this device wins (as for a vault
+    /// record nobody vouched for). The profile key is left to the vault, so an old backup
+    /// cannot bring back a key rotated since.
+    ///
+    /// A backup is older than this device, and two kinds of settings carry no time to tell
+    /// which is newer: those of a chat (mute, archive, pin, timer, screenshot notices, the
+    /// exceptions) and the privacy settings. They are restored only where this device has
+    /// none: a chat that was here before the restore (`existing`, its logical ids when the
+    /// restore began) keeps its own, and so do privacy settings once stored here.
+    ///
+    /// What the restore changed goes to the server vault too, for the other devices; what it
+    /// left as it was does not (the vault has it, or a newer one).
+    pub(super) async fn restore_backup_record(&self, data: &[u8], existing: &std::collections::HashSet<String>) -> Result<RestoredRecord> {
+        let Ok(rec) = serde_json::from_slice::<Record>(data) else { return Ok(RestoredRecord::Skipped) };
+        let mut rec = match rec {
+            Record::Deleted { .. } | Record::Manifest { .. } => return Ok(RestoredRecord::Skipped),
+            Record::Message(m) if !crate::util::is_id(&m.id) => return Ok(RestoredRecord::Skipped),
+            other => other,
+        };
+        if let Record::Settings { profile_key, .. } = &mut rec {
+            *profile_key = None;
+        }
+        let lid = lid_of(&rec);
+        match &mut rec {
+            Record::Settings { privacy, messages_from_at, .. } => {
+                if self.db.borrow().kv_get("privacy")?.is_some() {
+                    *privacy = self.privacy()?;
+                    *messages_from_at = None;
+                }
+            }
+            Record::Conversation { target, accepted, .. } if existing.contains(&lid) => {
+                // Only the acceptance, which ever goes one way.
+                if *accepted {
+                    let conv = self.conv_for_target(target).await?;
+                    let n = self.db.borrow().conn.execute("UPDATE conversations SET accepted = 1 WHERE id = ?1 AND accepted = 0", [&conv])?;
+                    if n > 0 {
+                        self.emit_conversation(&conv);
+                        self.vault_put_conversation(&conv);
+                    }
+                }
+                return Ok(RestoredRecord::Other);
+            }
+            _ => {}
+        }
+        let message = match &rec {
+            Record::Message(m) => Some(m.id.clone()),
+            _ => None,
+        };
+        // Compared as the vault would store it, before and after: only a change goes up.
+        let before = self.backup_record(&lid)?;
+        self.apply_record(rec, false).await?;
+        let changed = self.backup_record(&lid)? != before;
+        Ok(match message {
+            Some(id) => {
+                if changed {
+                    self.vault_put_message(&id);
+                }
+                RestoredRecord::Message
+            }
+            None => {
+                if changed && !self.temporary_mode() {
+                    self.mark_dirty(&lid);
+                }
+                RestoredRecord::Other
+            }
+        })
     }
 }
 
@@ -1129,6 +1506,10 @@ impl Inner {
     /// Pins an identity learned by another of our devices (or checked against the key
     /// transparency log for the safety number); never replaces a pinned one.
     pub(super) fn pin_identity(&self, account_id: &str, key: &[u8]) -> Result<()> {
+        // No honest account has a key that agrees with every other key on the same value.
+        if IdentityKey::decode(key).is_ok_and(|k| !crate::nearby_wire::usable_key(k.public_key())) {
+            return Err(CoreError::invalid("not a usable identity key"));
+        }
         let db = self.db.borrow();
         let existing: Option<Vec<u8>> = db
             .conn
@@ -1255,6 +1636,327 @@ mod tests {
         assert!(!serde_json::to_string(&none).unwrap().contains("trust_origin"));
     }
 
+    /// A newly linked device short of its manifest is "late" after the wait, and stays so
+    /// (nothing turns the wait into a restore without the anchor) until the manifest arrives.
+    #[tokio::test]
+    async fn a_missing_manifest_is_late_but_never_given_up_on() {
+        struct NoEvents;
+        impl crate::EventSink for NoEvents {
+            fn emit(&self, _: &str, _: serde_json::Value) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::Core::start(crate::CoreConfig {
+            data_dir: dir.path().to_path_buf(),
+            db_key: [5u8; 32],
+            default_server_url: String::new(),
+            platform: "test".into(),
+            events: std::sync::Arc::new(NoEvents),
+        })
+        .unwrap();
+        core.run(|i| async move {
+            assert!(!i.vault_floor_late(), "signed in without a link: nothing to wait for");
+            i.db.borrow().kv_set_json("vault_floor", &VaultFloor { parts: 1, hash: "h".into() })?;
+            i.db.borrow().kv_set_json("vault_floor_at", &now_ms())?;
+            assert!(!i.vault_floor_late(), "just linked");
+            i.db.borrow().kv_set_json("vault_floor_at", &(now_ms() - FLOOR_WAIT_MS))?;
+            assert!(i.vault_floor_late());
+            i.db.borrow().kv_set_json("vault_floor_at", &0i64)?;
+            assert!(i.vault_floor_late(), "however long it has been");
+            assert!(i.db.borrow().kv_get("vault_floor")?.is_some(), "the anchor is kept");
+            assert!(i.db.borrow().kv_get("restore_unanchored")?.is_none());
+            i.db.borrow().kv_set_json("vault_floor_seeded", &true)?;
+            assert!(!i.vault_floor_late(), "the manifest arrived");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// "Messages from new people" (`privacy.messages_from`): a settings record from an older
+    /// app (no field, no time) leaves ours; a newer change from another device wins, an older
+    /// one loses; and the record this version writes carries the time.
+    #[tokio::test]
+    async fn messages_from_follows_the_newest_change() {
+        use super::super::backup::test_support::core;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(|i| async move {
+            let mut mine = i.privacy()?;
+            assert_eq!(mine.messages_from, "requests", "the default");
+            mine.messages_from = "everyone".into();
+            i.db.borrow().kv_set_json("privacy", &mine)?;
+            i.set_messages_from_at(1_000)?;
+
+            let old = r#"{"r":"settings","privacy":{"last_seen":"nobody","read_receipts":false,"typing_indicators":true}}"#;
+            i.apply_record(serde_json::from_str(old)?, false).await?;
+            let p = i.privacy()?;
+            assert_eq!(p.messages_from, "everyone", "an older app's record leaves ours");
+            assert_eq!((p.last_seen.as_str(), p.read_receipts), ("nobody", false), "the rest of it applies");
+
+            let older = r#"{"r":"settings","privacy":{"last_seen":"nobody","read_receipts":false,"typing_indicators":true,"messages_from":"requests"},"messages_from_at":999}"#;
+            i.apply_record(serde_json::from_str(older)?, false).await?;
+            assert_eq!(i.privacy()?.messages_from, "everyone", "an older change loses");
+
+            let newer = older.replace("999", "1001");
+            i.apply_record(serde_json::from_str(&newer)?, false).await?;
+            assert_eq!(i.privacy()?.messages_from, "requests", "a newer change wins");
+            assert_eq!(i.messages_from_at(), 1001);
+
+            let written = String::from_utf8(i.backup_record("settings")?.unwrap()).unwrap();
+            assert!(written.contains(r#""messages_from":"requests""#) && written.contains(r#""messages_from_at":1001"#), "{written}");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
+    }
+
+    /// A conversation record from an app older than the exceptions while muted says nothing
+    /// about them: this device's stay. This version always writes them, so that removing
+    /// them on one device removes them on the others.
+    #[tokio::test]
+    async fn a_conversation_record_without_exceptions_leaves_them() {
+        use super::super::backup::test_support::{add_chat, core, uuid};
+        use super::super::chat_alerts::ChatNotify;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(|i| async move {
+            let peer = uuid(1);
+            add_chat(&i, &peer, "a")?;
+            let mine = ChatNotify { mentions: false, replies: true, calls: Some(false) };
+            i.set_chat_notify("a", mine)?;
+            let old = format!(
+                r#"{{"r":"conversation","target":{{"t":"peer","account_id":"{peer}"}},"muted_until":77,"archived":false,"pinned":false,"disappearing_seconds":0}}"#
+            );
+            let rec: Record = serde_json::from_str(&old)?;
+            assert!(matches!(&rec, Record::Conversation { notify: None, .. }));
+            i.apply_record(rec, false).await?;
+            assert_eq!(i.chat_notify("a"), mine, "left as they were");
+            let muted: Option<i64> = i.db.borrow().conn.query_row("SELECT muted_until FROM conversations WHERE id = 'a'", [], |r| r.get(0))?;
+            assert_eq!(muted, Some(77), "the rest of the record is applied");
+
+            // What this version writes names them, also when there are none.
+            let lid = format!("conv:peer:{peer}");
+            let written = String::from_utf8(i.backup_record(&lid)?.unwrap()).unwrap();
+            assert!(written.contains(r#""notify":{"mentions":false,"replies":true,"calls":false}"#), "{written}");
+            i.set_chat_notify("a", ChatNotify::default())?;
+            let cleared = i.backup_record(&lid)?.unwrap();
+            assert!(String::from_utf8_lossy(&cleared).contains(r#""notify":{"mentions":true,"replies":false}"#), "{}", String::from_utf8_lossy(&cleared));
+            // And such a record removes them where they are still set.
+            i.set_chat_notify("a", mine)?;
+            i.apply_record(serde_json::from_slice(&cleared)?, false).await?;
+            assert_eq!(i.chat_notify("a"), ChatNotify::default());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
+    }
+
+    /// The record of a group carries its end, its members' labels and who may set them, so a
+    /// newly linked device or a restore does not show an ended group as open. A record from
+    /// an older app (without them) changes nothing, and an older app reads the new record
+    /// (it ignores the fields it does not know).
+    #[tokio::test]
+    async fn a_group_record_carries_its_end_and_labels() {
+        use super::super::backup::test_support::{core, uuid};
+        let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, _) = core(dir_a.path());
+        let (b, _) = core(dir_b.path());
+        let (gid, admin, member) = (uuid(9), uuid(1), uuid(2));
+        let group = |i: &Inner, gid: &str| -> Result<String> {
+            i.db.borrow().conn.execute(
+                "INSERT INTO groups (group_id, name, members_json, distribution_id, group_key) VALUES (?1, 'Team', '[]', 'd', ?2)",
+                params![gid, vec![4u8; 32]],
+            )?;
+            i.create_group_conversation(gid)
+        };
+        let (g, ad, me) = (gid.clone(), admin.clone(), member.clone());
+        let record = a
+            .run(move |i| async move {
+                group(&i, &g)?;
+                let lid = format!("group:{g}");
+                let plain = String::from_utf8(i.backup_record(&lid)?.unwrap()).unwrap();
+                assert!(!plain.contains("ended") && !plain.contains("labels"), "a group without them writes the record of before: {plain}");
+                {
+                    let db = i.db.borrow();
+                    db.conn.execute("UPDATE groups SET ended_by = ?2, ended_at = 77, labels_admins_only = 1, labels_rule_at = 50 WHERE group_id = ?1", params![g, ad])?;
+                    db.conn.execute(
+                        "INSERT INTO group_labels (group_id, account_id, label, set_by, set_at) VALUES (?1, ?2, 'Host', ?3, 40), (?1, ?3, '', ?3, 41)",
+                        params![g, me, ad],
+                    )?;
+                }
+                let full = i.backup_record(&lid)?.unwrap();
+                // What an app from before these fields makes of it: the group and its key.
+                #[derive(serde::Deserialize)]
+                struct Older {
+                    r: String,
+                    group_id: String,
+                    group_key: String,
+                }
+                let older: Older = serde_json::from_slice(&full)?;
+                assert_eq!((older.r.as_str(), older.group_id.as_str(), older.group_key.is_empty()), ("group", g.as_str(), false));
+                Ok((plain, full))
+            })
+            .await
+            .unwrap();
+        let (g, ad, me) = (gid.clone(), admin.clone(), member.clone());
+        b.run(move |i| async move {
+            let (plain, full) = record;
+            let conv = group(&i, &g)?;
+            let none = std::collections::HashSet::new();
+            // The older record: the group stays open, without labels.
+            i.restore_backup_record(plain.as_bytes(), &none).await?;
+            assert!(i.group_ended(&g).is_none() && !i.labels_admins_only(&g));
+            // The new one.
+            i.restore_backup_record(&full, &none).await?;
+            assert_eq!(i.group_ended(&g), Some((ad.clone(), 77)));
+            assert_eq!(i.member_label(&g, &me).as_deref(), Some("Host"));
+            assert!(i.labels_admins_only(&g));
+            let notices: i64 = i.db.borrow().conn.query_row(
+                "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1 AND kind = 'system' AND json_extract(system_json, '$.type') = 'group_ended'",
+                [&conv],
+                |r| r.get(0),
+            )?;
+            assert_eq!(notices, 1, "the chat says the group ended");
+            // The record this device now writes is the same, and the older one arriving again
+            // takes nothing back.
+            assert_eq!(i.backup_record(&format!("group:{g}"))?.unwrap(), full);
+            i.restore_backup_record(plain.as_bytes(), &none).await?;
+            i.restore_backup_record(&full, &none).await?;
+            assert_eq!(i.group_ended(&g), Some((ad, 77)));
+            assert_eq!(i.member_label(&g, &me).as_deref(), Some("Host"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// A device of ours on an app from before a part of a record rewrites the record without
+    /// it. This device keeps its own (tested above) and uploads the record again, so that the
+    /// vault (what a device linked later reads) has the part back; once per period for a
+    /// record, however often the older app writes it.
+    #[tokio::test]
+    async fn a_record_rewritten_without_a_part_we_hold_goes_up_again() {
+        use super::super::backup::test_support::{add_chat, core, uuid};
+        use super::super::chat_alerts::ChatNotify;
+        use super::super::messages::NewMessage;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(|i| async move {
+            let key = [3u8; 32];
+            let dirty = |i: &Inner| -> Vec<String> {
+                let db = i.db.borrow();
+                let mut st = db.conn.prepare("SELECT logical_id FROM vault_dirty ORDER BY logical_id").unwrap();
+                let v = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+                db.conn.execute("DELETE FROM vault_dirty", []).unwrap();
+                v
+            };
+            // What this device would write for `lid`, as an app from before `parts` writes it.
+            let older = |i: &Inner, lid: &str, parts: &[&str]| -> Vec<u8> {
+                let mut v: serde_json::Value = serde_json::from_slice(&i.backup_record(lid).unwrap().unwrap()).unwrap();
+                for p in parts {
+                    assert!(v.as_object_mut().unwrap().remove(*p).is_some(), "{lid} has no {p}");
+                }
+                serde_json::to_vec(&v).unwrap()
+            };
+            let n = std::cell::Cell::new(10u64);
+            let take = |i: Rc<Inner>, lid: &str, plain: Vec<u8>| {
+                n.set(n.get() + 1);
+                let id = crypto::vault_record_id(&key, lid);
+                let data = b64(seal_record(&key, &id, (n.get(), 2), &plain).unwrap());
+                async move { i.vault_take(&key, &id, &data).await }
+            };
+
+            let (peer, gid) = (uuid(1), uuid(9));
+            add_chat(&i, &peer, "a")?;
+            i.db.borrow().conn.execute(
+                "INSERT INTO groups (group_id, name, members_json, distribution_id, group_key) VALUES (?1, 'Team', '[]', 'd', ?2)",
+                params![gid, vec![4u8; 32]],
+            )?;
+            i.create_group_conversation(&gid)?;
+            let (conv_lid, group_lid) = (format!("conv:peer:{peer}"), format!("group:{gid}"));
+
+            // Nothing of ours is missing from them: nothing goes up.
+            assert!(take(i.clone(), "settings", older(&i, "settings", &[])).await?);
+            assert!(take(i.clone(), &conv_lid, older(&i, &conv_lid, &["notify"])).await?, "no exceptions here either");
+            assert!(take(i.clone(), &group_lid, older(&i, &group_lid, &[])).await?);
+            assert_eq!(dirty(&i), Vec::<String>::new());
+
+            // Settings: the media rules, folders and notification profiles.
+            i.db.borrow().kv_set_json("media_settings", &super::super::media_settings::MediaSettingsRecord { high_quality: true, updated_at: 5, ..Default::default() })?;
+            assert!(take(i.clone(), "settings", older(&i, "settings", &["media"])).await?);
+            assert!(i.media_settings_record().high_quality, "ours stays");
+            assert_eq!(dirty(&i), ["settings"]);
+            // The older app writes again at once: ours waits for the period to pass, and
+            // then goes up.
+            assert!(take(i.clone(), "settings", older(&i, "settings", &["media"])).await?);
+            i.vault_restore_due();
+            assert_eq!(dirty(&i), Vec::<String>::new(), "not twice in a period");
+            for at in i.vault_healed.borrow_mut().values_mut() {
+                *at -= HEAL_EVERY_MS + 1;
+            }
+            i.vault_restore_due();
+            assert_eq!(dirty(&i), ["settings"]);
+            i.vault_restore_due();
+            assert_eq!(dirty(&i), Vec::<String>::new(), "once");
+            // A record that has the part: nothing to restore.
+            assert!(take(i.clone(), "settings", older(&i, "settings", &[])).await?);
+            assert_eq!(dirty(&i), Vec::<String>::new());
+
+            // A chat's exceptions while muted.
+            i.set_chat_notify("a", ChatNotify { mentions: false, replies: true, calls: None })?;
+            assert!(take(i.clone(), &conv_lid, older(&i, &conv_lid, &["notify"])).await?);
+            assert_eq!(dirty(&i), [conv_lid.clone()]);
+
+            // A group's end and labels.
+            i.db.borrow().conn.execute("UPDATE groups SET ended_by = ?2, ended_at = 77 WHERE group_id = ?1", params![gid, peer])?;
+            assert!(take(i.clone(), &group_lid, older(&i, &group_lid, &["ended"])).await?);
+            assert_eq!(i.group_ended(&gid), Some((peer.clone(), 77)));
+            assert_eq!(dirty(&i), [group_lid.clone()]);
+
+            // A message's private quote; a message without one is not uploaded again.
+            for id in [uuid(21), uuid(22)] {
+                i.insert_message(NewMessage {
+                    id,
+                    conversation_id: "a".into(),
+                    sender_account_id: peer.clone(),
+                    sender_device: 1,
+                    outgoing: false,
+                    body: Some("hi".into()),
+                    attachments: vec![],
+                    location: None,
+                    contacts: vec![],
+                    mentions: vec![],
+                    reply_to_id: None,
+                    forwarded: false,
+                    status: "delivered".into(),
+                    sent_at: 1,
+                    received_at: 1,
+                    expires_in: 0,
+                    expires_at: None,
+                    system: None,
+                    assistant: None,
+                    wants_human: false,
+                    assistant_meta: None,
+                    session_id: None,
+                })?;
+            }
+            i.store_private_quote(&uuid(21), &crate::content::PrivateQuote { group_id: gid.clone(), text: Some("quoted".into()) })?;
+            let (with, without) = (format!("msg:{}", uuid(21)), format!("msg:{}", uuid(22)));
+            assert!(take(i.clone(), &with, older(&i, &with, &["private_quote"])).await?);
+            assert!(take(i.clone(), &without, older(&i, &without, &[])).await?);
+            assert_eq!(i.private_quote_of(&uuid(21)).and_then(|q| q.text).as_deref(), Some("quoted"));
+            assert_eq!(dirty(&i), [with]);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
+    }
+
     #[test]
     fn every_record_names_its_logical_id() {
         let peer = Record::Conversation {
@@ -1265,6 +1967,8 @@ mod tests {
             disappearing_seconds: 0,
             accepted: true,
             screenshot_notices: true,
+            notify: None,
+            unread_mark: None,
         };
         assert_eq!(lid_of(&peer), "conv:peer:p");
         assert_eq!(lid_of(&Record::Deleted { lid: "msg:x".into() }), "msg:x");

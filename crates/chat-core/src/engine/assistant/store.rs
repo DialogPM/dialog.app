@@ -147,6 +147,22 @@ pub struct ConnectorTool {
     pub read_only: bool,
     pub destructive: bool,
     pub permission: String,
+    /// The owner chose `permission` (`assistant_connector_set_permission`). An "allow" without
+    /// it is the old default for tools the connector called read-only: see `owner_permissions`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_set: bool,
+}
+
+/// Connectors saved when a read-only mark meant "allow": such a tool asks, like a new one,
+/// until the owner allows it. (What the owner chose before `owner_set` existed cannot be told
+/// from that default, and asks again too.)
+fn owner_permissions(mut all: Vec<StoredConnector>) -> Vec<StoredConnector> {
+    for t in all.iter_mut().flat_map(|c| c.connector.tools.iter_mut()) {
+        if t.permission == "allow" && !t.owner_set {
+            t.permission = "ask".into();
+        }
+    }
+    all
 }
 
 /// An MCP connector (remote HTTP), connected through connectors.rs.
@@ -228,7 +244,7 @@ impl Inner {
     }
 
     pub(crate) fn assistant_connectors(&self) -> Vec<StoredConnector> {
-        self.kv_list(KV_CONNECTORS)
+        owner_permissions(self.kv_list(KV_CONNECTORS))
     }
 
     pub(crate) fn assistant_store_connectors(&self, v: &[StoredConnector]) -> Result<()> {
@@ -249,6 +265,27 @@ mod tests {
         let long = "sk-ant-api03-SECRETSECRETSECRETSECRET-xyz9";
         let m = mask_key(long);
         assert!(!m.contains("SECRET") && m.len() < long.len(), "{m}");
+    }
+
+    /// A stored "allow" counts only when the owner chose it.
+    #[test]
+    fn an_allow_the_owner_did_not_choose_asks() {
+        let stored = serde_json::json!([{
+            "id": "c", "name": "Mail", "url": "https://mcp.example/mcp", "host": "mcp.example", "auth": "none", "created_at": 1,
+            "tools": [
+                { "name": "read", "description": "", "read_only": true, "destructive": false, "permission": "allow" },
+                { "name": "search", "description": "", "read_only": true, "destructive": false, "permission": "allow", "owner_set": true },
+                { "name": "send", "description": "", "read_only": false, "destructive": false, "permission": "ask" },
+                { "name": "wipe", "description": "", "read_only": false, "destructive": true, "permission": "block" }
+            ]
+        }]);
+        let all = owner_permissions(serde_json::from_value(stored).unwrap());
+        let perms: Vec<&str> = all[0].connector.tools.iter().map(|t| t.permission.as_str()).collect();
+        assert_eq!(perms, vec!["ask", "allow", "ask", "block"]);
+        // The UI sees the mark only where there is one.
+        let view = serde_json::to_value(&all[0].connector.tools).unwrap();
+        assert!(view[0].get("owner_set").is_none());
+        assert_eq!(view[1]["owner_set"], true);
     }
 
     #[test]

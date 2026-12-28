@@ -1,5 +1,5 @@
-// Settings > Privacy > App icon: a neutral launcher icon (services/app_icon.dart) and, with it,
-// neutral notifications. What each platform cannot hide is said under the choices.
+// Settings > Privacy > App icon: the launcher icon in another colour or a neutral one
+// (services/app_icon.dart) and, with a neutral one, neutral notifications. What each platform cannot hide is said under the choices.
 
 import 'dart:io';
 
@@ -34,15 +34,25 @@ class _DisguiseCardState extends ConsumerState<DisguiseCard> {
     });
   }
 
-  String _label(BuildContext context, String icon) => context.t('mobile.disguise.$icon');
+  String _label(BuildContext context, String icon) => context.t(appIconLabelKey(icon));
 
   Future<void> _choose(BuildContext context, String current) async {
     final v = await showOptions(
       context,
       title: context.t('mobile.disguise.title'),
-      description: '${context.t('mobile.disguise.hint')} ${context.t(Platform.isIOS ? 'mobile.disguise.iosNote' : 'mobile.disguise.androidNote')}',
+      description: context.t(Platform.isIOS ? 'mobile.disguise.iosNote' : 'mobile.disguise.androidNote'),
       initial: current,
       options: [for (final i in kAppIcons) (i, _label(context, i))],
+      sections: {
+        kColorIcons.first: (context.t('mobile.disguise.colors'), null),
+        kDisguiseIcons.first: (context.t('mobile.disguise.neutralIcons'), context.t('mobile.disguise.hint')),
+      },
+      preview: (icon) => DecoratedBox(
+        // The outline keeps the white icon visible on a light background.
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: context.tk.line)),
+        child: Image.asset('assets/app_icons/$icon.png', width: 36, height: 36, excludeFromSemantics: true),
+      ),
     );
     if (v == null || v == current) return;
     await attempt(() async {
@@ -61,7 +71,7 @@ class _DisguiseCardState extends ConsumerState<DisguiseCard> {
         ListCard(
           children: [
             ListRow(title: context.t('mobile.disguise.title'), sub: _label(context, p.appIcon), onTap: () => _choose(context, p.appIcon)),
-            if (p.appIcon != 'default')
+            if (isDisguiseIcon(p.appIcon))
               ToggleRow(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
                 label: context.t('mobile.disguise.neutralNotif'),

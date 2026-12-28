@@ -1,0 +1,3 @@
+/* Push notification texts (loc-keys set by the server); pushes carry no message content or caller. */
+"NEW_MESSAGE" = "కొత్త సందేశం";
+"INCOMING_CALL" = "ఇన్‌కమింగ్ కాల్";

@@ -29,7 +29,7 @@ const Map<int, double> _avatarFont = {22: 9, 28: 11, 36: 12.5, 38: 13, 40: 13.5,
 
 /// Round avatar: photo when available, otherwise initials on an oklch tint derived from the id.
 class Avatar extends StatelessWidget {
-  const Avatar({super.key, required this.name, this.path, this.seed, this.size = 44, this.group = false, this.bot = false});
+  const Avatar({super.key, required this.name, this.path, this.seed, this.size = 44, this.group = false, this.bot = false, this.note = false});
 
   final String name;
   final String? path;
@@ -40,6 +40,9 @@ class Avatar extends StatelessWidget {
   /// A bot: its sign instead of a letter or photo.
   final bool bot;
 
+  /// "Note to Self": its own sign instead of our photo or initials.
+  final bool note;
+
   @override
   Widget build(BuildContext context) {
     final t = context.tk;
@@ -47,7 +50,9 @@ class Avatar extends StatelessWidget {
     final text = initials(name);
     final p = path;
     Widget child;
-    if (bot) {
+    if (note) {
+      child = Center(child: AppIcon('bookmark', size: (size * 0.45).roundToDouble(), color: colors.fg));
+    } else if (bot) {
       child = Center(child: AppIcon('bot', size: (size * 0.47).roundToDouble(), color: colors.fg));
     } else if (p != null && p.isNotEmpty && File(p).existsSync()) {
       child = MediaImage(p, width: size, height: size, fit: BoxFit.cover, cacheWidth: (size * 3).round());
@@ -1016,5 +1021,21 @@ class PasswordPairFields extends StatelessWidget {
         error: pair.mismatch ? context.t('password.mismatch') : null,
       ),
     ]);
+  }
+}
+
+/// A member's label in a group ("🎤 Host"), next to their name.
+class MemberLabelChip extends StatelessWidget {
+  const MemberLabelChip(this.label, {super.key});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tk;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+      decoration: BoxDecoration(color: t.accentSoft, borderRadius: BorderRadius.circular(999)),
+      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(11.5, weight: 600, color: t.muted)),
+    );
   }
 }

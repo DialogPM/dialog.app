@@ -1,12 +1,22 @@
 // Group voice and video calls (port of app/src/store/groupCalls.ts): full mesh, one WebRTC peer
-// connection per pair of participants, no media server. Signaling and the participant list
+// connection per pair of participants, no media server; large calls (`GroupCallInfo.sfu`) go
+// through the media server instead, with end-to-end encrypted frames (group_calls_sfu.dart).
+// Signaling and the participant list
 // come from the core (crates/chat-core/src/engine/group_calls.rs). Interoperates with the
 // desktop app.
 //
 // The device with the smaller (account_id, device_id) makes the offer of a pair, so late
 // joiners and people already in the call never offer to each other at the same time.
+//
+// In the call (end-to-end encrypted signals through the core, see its module docs): raised
+// hands (part of everyone's presence, so who joins later sees them in order), emoji reactions,
+// asking someone to mute (they mute themselves; nobody unmutes anyone) and, for group admins,
+// taking someone out of the call. Joining a call that already has `auto_mute_from` others in it
+// starts muted. The layout (grid or speaker) is remembered on this device; a pinned tile is not.
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show ContentType, HttpClient;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -17,17 +27,26 @@ import '../core/models.dart';
 import '../l10n/i18n.dart';
 import '../services/call_sounds.dart';
 import '../services/callkit.dart';
+import '../services/network_type.dart';
 import '../services/notifications.dart';
+import '../services/screen_share.dart';
 import '../services/voice_fx.dart';
 import '../util/conference.dart';
 import '../widgets/toast.dart';
+import 'audio_route.dart';
 import 'call_audio.dart';
+import 'call_video.dart';
 import 'call_camera.dart';
 import 'call_checks.dart';
+import 'call_identity.dart';
+import 'call_reactions.dart';
 import 'call_settings.dart';
+import 'group_call_sfu_logic.dart';
 import 'calls.dart'
     show callCandidateAllowed, callHasTurn, callIceServers, callLocalMedia, callMoveLeft, callMovedTo, callRelayUnavailable, callState;
 import 'events.dart' show appInForeground;
+
+part 'group_calls_sfu.dart';
 
 /// Above this many participants the UI suggests audio only (each pair carries its own video).
 const videoSuggestedMax = 4;
@@ -58,7 +77,13 @@ class GroupPeer {
   /// Their video is their screen (a computer shares it), not their camera.
   final bool screenOn;
   final bool connected;
+  /// The pair was connected and went down: being restored ("Reconnecting…" on the tile).
+  final bool reconnecting;
   final bool speaking;
+  /// Large call: their stream tag on the media server (null: they send nothing there).
+  final String? tag;
+  /// Large call: their app is too old to take part ("needs an update" on the tile).
+  final bool outdated;
 
   const GroupPeer({
     required this.key,
@@ -70,7 +95,10 @@ class GroupPeer {
     this.cameraOn = true,
     this.screenOn = false,
     this.connected = false,
+    this.reconnecting = false,
     this.speaking = false,
+    this.tag,
+    this.outdated = false,
   });
 
   bool get _hasVideo => stream?.getVideoTracks().isNotEmpty ?? false;
@@ -78,7 +106,7 @@ class GroupPeer {
   /// Their screen is on the wire and received (also in a voice call).
   bool get showsScreen => screenOn && _hasVideo;
 
-  GroupPeer copyWith({MediaStream? stream, bool clearStream = false, bool? cameraOn, bool? screenOn, bool? connected, bool? speaking}) => GroupPeer(
+  GroupPeer copyWith({MediaStream? stream, bool clearStream = false, bool? cameraOn, bool? screenOn, bool? connected, bool? reconnecting, bool? speaking}) => GroupPeer(
         key: key,
         accountId: accountId,
         deviceId: deviceId,
@@ -88,7 +116,27 @@ class GroupPeer {
         cameraOn: cameraOn ?? this.cameraOn,
         screenOn: screenOn ?? this.screenOn,
         connected: connected ?? this.connected,
+        reconnecting: reconnecting ?? this.reconnecting,
         speaking: speaking ?? this.speaking,
+        tag: tag,
+        outdated: outdated,
+      );
+
+  /// Large call: what the participant list says now (the tag, an old app), what we receive.
+  GroupPeer withTag(String? tag, {required bool outdated, MediaStream? stream, required bool connected}) => GroupPeer(
+        key: key,
+        accountId: accountId,
+        deviceId: deviceId,
+        name: name,
+        avatar: avatar,
+        stream: tag == null ? null : (stream ?? this.stream),
+        cameraOn: cameraOn,
+        screenOn: screenOn,
+        connected: connected,
+        reconnecting: connected ? false : reconnecting,
+        speaking: speaking,
+        tag: tag,
+        outdated: outdated,
       );
 }
 
@@ -104,7 +152,8 @@ class GroupCallUi {
   final bool cameraOn;
   /// Our camera is being turned on (the system may be asking for permission).
   final bool cameraStarting;
-  final bool speaker;
+  /// We share this phone's screen (it replaces our camera on the wire).
+  final bool screenOn;
   final bool speaking;
   final MediaStream? localStream;
   final Map<String, GroupPeer> peers;
@@ -118,6 +167,24 @@ class GroupCallUi {
   final Set<String> recordingKeys;
   /// Names of the people who record, each once (for the banner of the call screen).
   final List<String> recorderNames;
+  /// Raised hands: key ("me" for ours) -> since (the core's clock; orders the queue).
+  final Map<String, int> hands;
+  /// Our own hand is raised.
+  final bool handUp;
+  /// We are a group admin: we may take someone out of the call.
+  final bool canRemove;
+  /// Speaker view (one big tile and a strip) instead of the grid.
+  final bool speakerView;
+  /// The tile pinned as the big one of the speaker view (local only).
+  final String? pinned;
+  /// Who speaks, as the speaker view shows it (state/call_reactions.dart `ActiveSpeaker`).
+  final String? activeSpeaker;
+  /// The video we send to someone is at a lower resolution / frame rate (call_video.dart).
+  final bool videoReduced;
+  /// A large call through the media server (group_calls_sfu.dart).
+  final bool sfu;
+  /// Large call: the recent speakers (participant keys), dominant first.
+  final List<String> speakerOrder;
 
   const GroupCallUi({
     required this.conversationId,
@@ -129,7 +196,7 @@ class GroupCallUi {
     this.muted = false,
     required this.cameraOn,
     this.cameraStarting = false,
-    this.speaker = true,
+    this.screenOn = false,
     this.speaking = false,
     this.localStream,
     this.peers = const {},
@@ -139,6 +206,15 @@ class GroupCallUi {
     this.denoise = false,
     this.recordingKeys = const {},
     this.recorderNames = const [],
+    this.hands = const {},
+    this.handUp = false,
+    this.canRemove = false,
+    this.speakerView = false,
+    this.pinned,
+    this.activeSpeaker,
+    this.videoReduced = false,
+    this.sfu = false,
+    this.speakerOrder = const [],
   });
 
   bool get hasCamera => localStream?.getVideoTracks().isNotEmpty ?? false;
@@ -149,7 +225,7 @@ class GroupCallUi {
     bool? muted,
     bool? cameraOn,
     bool? cameraStarting,
-    bool? speaker,
+    bool? screenOn,
     bool? speaking,
     MediaStream? localStream,
     Map<String, GroupPeer>? peers,
@@ -158,6 +234,17 @@ class GroupCallUi {
     bool? denoise,
     Set<String>? recordingKeys,
     List<String>? recorderNames,
+    Map<String, int>? hands,
+    bool? handUp,
+    bool? canRemove,
+    bool? speakerView,
+    String? pinned,
+    bool clearPinned = false,
+    String? activeSpeaker,
+    bool? videoReduced,
+    bool? sfu,
+    int? maxParticipants,
+    List<String>? speakerOrder,
   }) =>
       GroupCallUi(
         conversationId: conversationId,
@@ -169,16 +256,25 @@ class GroupCallUi {
         muted: muted ?? this.muted,
         cameraOn: cameraOn ?? this.cameraOn,
         cameraStarting: cameraStarting ?? this.cameraStarting,
-        speaker: speaker ?? this.speaker,
+        screenOn: screenOn ?? this.screenOn,
         speaking: speaking ?? this.speaking,
         localStream: localStream ?? this.localStream,
         peers: peers ?? this.peers,
         joinedAt: joinedAt ?? this.joinedAt,
-        maxParticipants: maxParticipants,
+        maxParticipants: maxParticipants ?? this.maxParticipants,
         voiceEffect: voiceEffect ?? this.voiceEffect,
         denoise: denoise ?? this.denoise,
         recordingKeys: recordingKeys ?? this.recordingKeys,
         recorderNames: recorderNames ?? this.recorderNames,
+        hands: hands ?? this.hands,
+        handUp: handUp ?? this.handUp,
+        canRemove: canRemove ?? this.canRemove,
+        speakerView: speakerView ?? this.speakerView,
+        pinned: clearPinned ? null : (pinned ?? this.pinned),
+        activeSpeaker: activeSpeaker ?? this.activeSpeaker,
+        videoReduced: videoReduced ?? this.videoReduced,
+        sfu: sfu ?? this.sfu,
+        speakerOrder: speakerOrder ?? this.speakerOrder,
       );
 }
 
@@ -191,6 +287,9 @@ final groupCallMinimized = ValueNotifier<bool>(false);
 
 /// Calls in progress by conversation (for the "Join" banner).
 final groupCallsOngoing = ValueNotifier<Map<String, GroupCallInfo>>(const {});
+
+/// Reactions floating over the tiles of the group call (sender: a participant's key, or "me").
+final groupCallReactions = CallReactions();
 
 void _set(GroupCallUi Function(GroupCallUi c) update) {
   final c = groupCallState.value;
@@ -245,6 +344,13 @@ class _Pair {
   bool closed = false;
   /// The other side shows a camera turned on during a voice call (its offer / answer said so).
   bool camera = false;
+  final meter = QualityMeter();
+  /// The voice's bitrate to this peer, lowered while the connection is weak.
+  final audioRate = AudioBitrate();
+  /// The step of the video we send to this peer (call_video.dart).
+  final video = VideoAdapter();
+  /// The connection in use goes through the TURN relay (from the stats).
+  bool relayed = false;
 }
 
 class _Session {
@@ -254,16 +360,28 @@ class _Session {
   String? meAccount;
   int? meDevice;
   MediaStream? stream;
+  /// This phone's screen while we share it.
+  MediaStream? screen;
   List<Map<String, dynamic>>? servers;
   final pairs = <String, _Pair>{};
   final retries = <String, int>{};
   Timer? heartbeat;
   Timer? stats;
+  Timer? quality;
+  /// This phone is on mobile data (asked at every quality check).
+  bool cellular = false;
+  /// The network was asked at least once (a later switch to mobile data is told).
+  bool networkKnown = false;
   void Function()? stopSound;
   bool ended = false;
   /// The one-to-one call (its id) that continues here (a person was added to it): on iOS this
   /// call keeps that call's entry on the system call screen instead of making its own.
   String? movedFrom;
+  final reactions = BurstLimit();
+  final speaker = ActiveSpeaker();
+  final lowerHand = LowerHandHint();
+  /// A large call: the connection to the media server and the frame keys.
+  _Sfu? sfu;
 }
 
 _Session? _session;
@@ -284,9 +402,10 @@ String _keyOf(String account, int device) => '$account:$device';
 /// Id of a group call for CallKit (iOS): one call per conversation on this device.
 String groupCallKitId(String conversationId) => 'g:$conversationId';
 
-/// Name of a group call on the system call screen: the group only with notification previews.
-String _callKitName(String conversationId) =>
-    prefs.notifPreview ? (appData.conversations[conversationId]?.title ?? kBrandName) : kBrandName;
+/// Name of a group call on the system call screen: the group only with "Show who is calling"
+/// (state/call_identity.dart). Group calls keep the app's name as their handle: the phone's
+/// call history cannot call a group back.
+String _callKitName(String conversationId) => callScreenName(appData.conversations[conversationId]?.title, show: showCallerOn());
 
 ({String name, String? avatar}) _peerName(String accountId, String conversationId) {
   final d = appData;
@@ -299,15 +418,17 @@ String _callKitName(String conversationId) =>
   return (name: contact?.displayName ?? member?.displayName ?? '', avatar: contact?.avatarPath ?? member?.avatarPath);
 }
 
-Future<void> _signal(_Pair pair, String kind, [Object? data]) async {
+Future<void> _signal(_Pair pair, String kind, [Object? data]) => _signalTo(pair.accountId, pair.deviceId, kind, data);
+
+Future<void> _signalTo(String accountId, int deviceId, String kind, [Object? data]) async {
   final s = _session;
   if (s == null) return;
   try {
     await backend.groupCallSignal(
       conversationId: s.conversationId,
       callId: s.callId,
-      accountId: pair.accountId,
-      deviceId: pair.deviceId,
+      accountId: accountId,
+      deviceId: deviceId,
       kind: kind,
       data: data,
     );
@@ -388,20 +509,20 @@ Future<_Pair?> _newPair(String accountId, int deviceId, bool relay) async {
         pair.disconnectTimer = null;
         pair.restartTimer?.cancel();
         pair.restartTimer = null;
-        _setPeer(key, (p) => p.copyWith(connected: true));
-        unawaited(Helper.setSpeakerphoneOn(groupCallState.value?.speaker ?? true).catchError((_) {}));
-        unawaited(prioritizeAudio(pc));
+        _setPeer(key, (p) => p.copyWith(connected: true, reconnecting: false));
+        unawaited(audioOutput.reapply());
+        unawaited(prioritizeAudio(pc, _capsOf(s, pair), pair.video.step, groupCallState.value?.screenOn ?? false));
         // A one-to-one call with this person that is being moved here is over now.
         _movedHere(s, accountId);
       case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
-        _setPeer(key, (p) => p.copyWith(connected: false));
+        _setPeer(key, (p) => p.copyWith(connected: false, reconnecting: p.connected || p.reconnecting));
         pair.disconnectTimer ??= Timer(_disconnectGrace, () => _rebuildPair(pair));
         if (pair.offerer) {
           pair.restartTimer?.cancel();
           pair.restartTimer = Timer(_restartDelay, () => unawaited(_restartPair(pair)));
         }
       case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
-        _setPeer(key, (p) => p.copyWith(connected: false));
+        _setPeer(key, (p) => p.copyWith(connected: false, reconnecting: p.connected || p.reconnecting));
         // One ICE restart first (the offerer makes it, the other side waits for it); the pair
         // is rebuilt if it is still down after the grace period.
         pair.disconnectTimer ??= Timer(_disconnectGrace, () => _rebuildPair(pair));
@@ -473,6 +594,30 @@ void _announceMedia(_Pair pair) {
   if (call.video && !call.cameraOn) unawaited(_signal(pair, 'media', {'camera': false}));
   // A camera turned on in a voice call, for someone who joined afterwards.
   if (!call.video && call.cameraOn) unawaited(_signal(pair, 'media', {'camera': true}));
+  // Our screen, for someone who joined while we share it.
+  final screen = _session?.screen?.getVideoTracks().firstOrNull;
+  if (screen != null) unawaited(_sendScreen(pair, screen));
+}
+
+/// Large call: what our video is, for someone who just came in (our screen is already on the
+/// media server's stream).
+void _announceMediaTo(String accountId, int deviceId) {
+  final call = groupCallState.value;
+  if (call == null) return;
+  if (call.video && !call.cameraOn) unawaited(_signalTo(accountId, deviceId, 'media', {'camera': false}));
+  if (!call.video && call.cameraOn) unawaited(_signalTo(accountId, deviceId, 'media', {'camera': true}));
+  if (_session?.screen != null) unawaited(_signalTo(accountId, deviceId, 'media', {'screen': true}));
+}
+
+Future<void> _sendScreen(_Pair pair, MediaStreamTrack track) async {
+  final tx = await _videoSection(pair);
+  if (tx == null || pair.closed) return;
+  try {
+    await tx.sender.replaceTrack(track);
+    unawaited(_signal(pair, 'media', {'screen': true}));
+  } catch (e) {
+    debugPrint('group call: screen on a pair: $e');
+  }
 }
 
 /// ICE restart of a pair that went down, on the same peer connection (offerer side): an offer
@@ -492,6 +637,7 @@ Future<void> _restartPair(_Pair pair) async {
   pair.lastRestart = now;
   try {
     await pair.pc.restartIce();
+    await preferVideoCodecs(pair.pc);
     final offer = tuned(await pair.pc.createOffer({'iceRestart': true}));
     if (_session != s || pair.closed) return;
     await pair.pc.setLocalDescription(offer);
@@ -537,6 +683,7 @@ void _reoffer(_Session s, _Pair pair) {
 
 Future<void> _makeOffer(_Pair pair) async {
   final s = _session;
+  await preferVideoCodecs(pair.pc);
   final offer = tuned(await pair.pc.createOffer());
   await pair.pc.setLocalDescription(offer);
   if (_session != s || pair.closed) return;
@@ -557,6 +704,7 @@ Future<bool> _answerRestart(_Session s, _Pair pair, String sdp) async {
   pair.remoteIceCount = 0;
   try {
     await pair.pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+    await preferVideoCodecs(pair.pc);
     final answer = tuned(await pair.pc.createAnswer());
     if (_session != s || pair.closed) return true;
     await pair.pc.setLocalDescription(answer);
@@ -589,6 +737,8 @@ Future<void> _applyRemoteIce(_Pair pair) async {
 Future<void> _syncParticipants(GroupCallInfo info) async {
   final s = _session;
   if (s == null || s.stream == null || info.callId != s.callId) return;
+  final sfu = s.sfu;
+  if (sfu != null) return _syncSfuParticipants(s, sfu, info);
   for (final p in info.participants) {
     if (p.me) {
       s.meAccount = p.accountId;
@@ -644,14 +794,21 @@ void _cleanup({bool local = false}) {
   _stopSound();
   s.heartbeat?.cancel();
   s.stats?.cancel();
+  s.quality?.cancel();
   if (!keep) unawaited(VoiceFxNative.configure('none', false));
   final pairs = s.pairs.values.toList();
   for (final p in pairs) {
     _closePair(p);
   }
+  final sfu = s.sfu;
+  if (sfu != null) _sfuClose(sfu);
   final stream = s.stream;
+  final screen = s.screen;
+  s.screen = null;
+  if (screen != null) unawaited(ScreenShare.stop(screen));
   _session = null;
   _recordingAccounts = const [];
+  groupCallReactions.clear();
   groupCallState.value = null;
   groupCallMinimized.value = false;
   // Released after the call screen has dropped its renderers (next frames).
@@ -699,12 +856,39 @@ GroupCallUi _uiFor(GroupCallInfo info, GroupCallPhase phase) {
     video: info.video,
     phase: phase,
     cameraOn: info.video,
-    speaker: true,
     maxParticipants: info.maxParticipants,
+    speakerView: prefs.groupCallSpeakerView,
+    canRemove: info.canRemove,
+    sfu: info.sfu,
   );
 }
 
-double? _level(Map<dynamic, dynamic> values) {
+/// Raised hands and admin rights from a participant list. [announce]: a hand that goes up now
+/// is also said once in a toast.
+void _syncHands(GroupCallInfo info, {bool announce = false}) {
+  final call = groupCallState.value;
+  if (call == null || call.conversationId != info.conversationId) return;
+  final hands = <String, int>{};
+  var mine = false;
+  for (final p in info.participants) {
+    final h = p.hand;
+    if (h == null) continue;
+    if (p.me) mine = true;
+    hands[p.me ? 'me' : p.key] = h;
+  }
+  if (announce) {
+    for (final k in hands.keys) {
+      if (k == 'me' || call.hands.containsKey(k)) continue;
+      final p = call.peers[k];
+      final name = p?.name ?? _peerName(k.split(':').first, info.conversationId).name;
+      showToast(tr('groupCall.handRaised', args: {'name': name}));
+    }
+  }
+  _set((c) => c.copyWith(hands: hands, handUp: mine, canRemove: info.canRemove));
+}
+
+/// The audio level (0..1, a decaying peak) of one getStats() report.
+double? audioLevelOf(Map<dynamic, dynamic> values) {
   final v = values['audioLevel'];
   if (v is num) return v.toDouble();
   if (v is String) return double.tryParse(v);
@@ -712,15 +896,65 @@ double? _level(Map<dynamic, dynamic> values) {
 }
 
 /// Audio levels from the stats: who is speaking right now.
+const _qualityEvery = Duration(seconds: 2);
+
+/// The bitrate limits towards one peer (each peer gets its own copy of what we send): the voice
+/// under congestion, "use less data for calls" (with this phone's network) and the relay.
+SenderCaps _capsOf(_Session s, _Pair pair) => SenderCaps(
+      audio: pair.audioRate.bitrate,
+      total: peerBitrateCap(lowDataCalls(), cellular: s.cellular, relayed: pair.relay || relayOnlyCalls() || pair.relayed),
+    );
+
+/// Every [_qualityEvery]: each connected peer's quality adjusts the bitrates sent to it, and a
+/// changed setting or a switch between Wi-Fi and mobile data counts too.
+Future<void> _checkQuality(_Session s) async {
+  if (_session != s) return;
+  final cellular = await NetworkType.isCellular();
+  // A switch from Wi-Fi to mobile data during the call is told (the call goes on).
+  if (s.networkKnown && !s.cellular && cellular && _session == s) showToast(tr('call.switchedToMobile'));
+  s.cellular = cellular;
+  s.networkKnown = true;
+  final sfu = s.sfu;
+  if (sfu != null) {
+    // The media server picks the layer each receiver gets; we only keep within the data setting.
+    if (_session == s && !sfu.closed) await _sfuApplyLayers(s, sfu);
+    return;
+  }
+  var reduced = false;
+  for (final pair in s.pairs.values.toList()) {
+    if (_session != s || pair.closed || pair.pc.connectionState != RTCPeerConnectionState.RTCPeerConnectionStateConnected) continue;
+    try {
+      final q = await pair.meter.sample(pair.pc);
+      pair.relayed = q.relayed;
+      pair.audioRate.update(q.level);
+      final caps = _capsOf(s, pair);
+      // Each peer gets its own step: one weak connection does not lower what the others see.
+      final ui = groupCallState.value;
+      final sending = ui != null && (ui.cameraOn || ui.screenOn);
+      if (sending) {
+        pair.video.update(q.level, q.outBitrate, videoBudget(caps));
+      } else {
+        pair.video.idle();
+      }
+      if (sending && pair.video.reduced) reduced = true;
+      await prioritizeAudio(pair.pc, caps, pair.video.step, ui?.screenOn ?? false);
+    } catch (_) {}
+  }
+  final call = groupCallState.value;
+  if (_session == s && call != null && call.videoReduced != reduced) groupCallState.value = call.copyWith(videoReduced: reduced);
+}
+
 Future<void> _pollSpeaking(_Session s) async {
   if (_session != s) return;
-  final speaking = <String, bool>{};
+  var speaking = <String, bool>{};
   var me = false;
+  final sfu = s.sfu;
+  if (sfu != null) speaking = await _sfuSpeaking(sfu, () => me = true);
   for (final pair in s.pairs.values.toList()) {
     try {
       final reports = await pair.pc.getStats();
       for (final r in reports) {
-        final level = _level(r.values);
+        final level = audioLevelOf(r.values);
         if (level == null || r.values['kind'] != 'audio') continue;
         if (r.type == 'inbound-rtp') speaking[pair.key] = level > _speakingLevel;
         if (r.type == 'media-source' && level > _speakingLevel) me = true;
@@ -728,13 +962,21 @@ Future<void> _pollSpeaking(_Session s) async {
     } catch (_) {}
   }
   if (_session != s) return;
+  final now = DateTime.now().millisecondsSinceEpoch;
   _set((c) {
     final peers = {for (final e in c.peers.entries) e.key: e.value.copyWith(speaking: speaking[e.key] ?? false)};
-    return c.copyWith(peers: peers, speaking: me && !c.muted);
+    var active = s.speaker.update([for (final e in speaking.entries) if (e.value) e.key], peers.keys.toList(), now);
+    // Large call: the media server's dominant speaker.
+    if (c.sfu && c.speakerOrder.isNotEmpty && peers.containsKey(c.speakerOrder.first)) active = c.speakerOrder.first;
+    return c.copyWith(peers: peers, speaking: me && !c.muted, activeSpeaker: active);
   });
+  final call = groupCallState.value;
+  if (call != null && s.lowerHand.update(handUp: call.handUp, speaking: call.speaking, now: now)) {
+    showToast(tr('groupCall.lowerHandAsk'), action: tr('groupCall.lowerHand'), onAction: () => unawaited(setGroupHand(false)), duration: const Duration(seconds: 8));
+  }
 }
 
-Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() join) async {
+Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() join, {bool muted = false}) async {
   final servers = await callIceServers();
   if (_session != s) return;
   if (callRelayUnavailable(servers)) {
@@ -756,6 +998,8 @@ Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() joi
   }
   s.stream = stream;
   _set((c) => c.copyWith(localStream: stream, cameraOn: stream.getVideoTracks().isNotEmpty));
+  // Muted on the pre-join screen (features/calls/pre_join.dart): we come in muted.
+  if (muted) setGroupMuted(true);
   // A fresh effect processor for this call, with the noise reduction setting applied. A
   // one-to-one call that continues here keeps the processor and what it was set to.
   final from = s.movedFrom != null ? callState.value : null;
@@ -767,7 +1011,9 @@ Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() joi
     if (!prefs.callDenoise) await VoiceFxNative.configure('none', false);
     _set((c) => c.copyWith(voiceEffect: 'none', denoise: denoise));
   }
-  unawaited(Helper.setSpeakerphoneOn(groupCallState.value?.speaker ?? true).catchError((_) {}));
+  // Group calls start on the loudspeaker (a headset takes it if connected); a one-to-one call
+  // that continues here keeps its route (begin is a no-op then).
+  unawaited(audioOutput.begin(speaker: true));
   GroupCallInfo info;
   try {
     info = await join();
@@ -782,14 +1028,38 @@ Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() joi
     return;
   }
   s.callId = info.callId;
-  _set((c) => c.copyWith(callId: info.callId, phase: GroupCallPhase.active, joinedAt: DateTime.now().millisecondsSinceEpoch));
+  // The core decides (the server may have no media server): a large call or a mesh one.
+  if (info.sfu) {
+    s.sfu ??= _Sfu();
+  } else {
+    s.sfu = null;
+  }
+  _set((c) => c.copyWith(
+      callId: info.callId,
+      phase: GroupCallPhase.active,
+      joinedAt: DateTime.now().millisecondsSinceEpoch,
+      sfu: info.sfu,
+      maxParticipants: info.maxParticipants));
   unawaited(CallKit.connected(_kitId(s)));
   _setOngoing(info);
   // Already being recorded when we come in: shown at once, without the "started" toast.
   _syncRecording(info);
+  _syncHands(info);
+  // Many people in the call already: one more open microphone is mostly noise.
+  final others = info.participants.where((p) => !p.me).length;
+  if (others >= info.autoMuteFrom && !(groupCallState.value?.muted ?? true)) {
+    setGroupMuted(true);
+    showToast(tr('groupCall.autoMuted'));
+  }
   s.heartbeat = Timer.periodic(_heartbeatEvery, (_) => unawaited(backend.groupCallHeartbeat(s.conversationId).catchError((_) {})));
   s.stats = Timer.periodic(_statsEvery, (_) => unawaited(_pollSpeaking(s)));
+  unawaited(NetworkType.isCellular().then((c) {
+    s.cellular = c;
+    s.networkKnown = true;
+  }));
+  s.quality = Timer.periodic(_qualityEvery, (_) => unawaited(_checkQuality(s)));
   await _syncParticipants(info);
+  if (s.sfu != null) await _startSfu(s);
 }
 
 /// [movingFrom]: the one-to-one call in progress that is being moved into this group call.
@@ -802,7 +1072,7 @@ bool _canCall([String? movingFrom]) {
 /// cancelled says so; anything else is the generic "could not join".
 String groupCallErrorText(Object err) {
   final code = parseError(err).code;
-  if ((code == 'conference_not_open' || code == 'conference_cancelled') && hasTranslation('errors.$code')) {
+  if ((code == 'conference_not_open' || code == 'conference_cancelled' || code == 'call_link_ended') && hasTranslation('errors.$code')) {
     return tr('errors.$code');
   }
   return tr('groupCall.joinFailed');
@@ -810,13 +1080,25 @@ String groupCallErrorText(Object err) {
 
 // --- public actions -------------------------------------------------------------------------
 
-/// Starts a call in a group conversation (or joins the one in progress).
-Future<void> startGroupCall(String conversationId, {bool video = false, String? movingFrom}) async {
+/// Starts a call in a group conversation (or joins the one in progress). [large]: ask for a
+/// large call through the media server (true) or not (false); by default groups with more than
+/// [largeCallAutoAbove] members do, when this phone can encrypt frames.
+Future<void> startGroupCall(String conversationId, {bool video = false, String? movingFrom, bool muted = false, bool? large}) async {
   final conv = appData.conversations[conversationId];
   if (conv == null || !conv.isGroup || !_canCall(movingFrom) || blockedByCallSettings()) return;
   final ongoing = groupCallsOngoing.value[conversationId];
-  if (ongoing != null && !ongoing.ended) return joinGroupCall(conversationId, video: video, movingFrom: movingFrom);
+  if (ongoing != null && !ongoing.ended) return joinGroupCall(conversationId, video: video, movingFrom: movingFrom, muted: muted);
+  final crypto = await frameCryptoSupported();
+  if (large == true && !crypto) {
+    showToast(tr('groupCall.large.unsupported'), error: true);
+    return;
+  }
+  final members = appData.groups[conversationId]?.members.length ?? 0;
+  final sfu = wantsLargeCall(members: members, cryptoSupported: crypto, asked: large);
+  if (!_canCall(movingFrom)) return;
   final s = _Session(conversationId, '')..movedFrom = movingFrom;
+  // Keys may come before the core's answer: kept until the call is set up.
+  if (sfu) s.sfu = _Sfu();
   _session = s;
   groupCallState.value = GroupCallUi(
     conversationId: conversationId,
@@ -826,18 +1108,16 @@ Future<void> startGroupCall(String conversationId, {bool video = false, String? 
     video: video,
     phase: GroupCallPhase.joining,
     cameraOn: video,
-    // A call that continues here keeps its sound where it was (a phone held to the ear).
-    speaker: movingFrom != null ? (callState.value?.speaker ?? true) : true,
   );
   // A call that continues here keeps its own entry on the system call screen.
   if (movingFrom == null) {
     unawaited(CallKit.startCall(groupCallKitId(conversationId), name: _callKitName(conversationId), video: video));
   }
-  await _enter(s, video, () => backend.groupCallStart(conversationId, video: video));
+  await _enter(s, video, () => backend.groupCallStart(conversationId, video: video, sfu: sfu), muted: muted);
 }
 
 /// Joins the call in progress (from the banner or the ring screen).
-Future<void> joinGroupCall(String conversationId, {bool? video, String? movingFrom}) async {
+Future<void> joinGroupCall(String conversationId, {bool? video, String? movingFrom, bool muted = false}) async {
   final current = groupCallState.value;
   final ringing = current?.phase == GroupCallPhase.incoming && current?.conversationId == conversationId;
   if (!ringing && !_canCall(movingFrom)) return;
@@ -850,6 +1130,15 @@ Future<void> joinGroupCall(String conversationId, {bool? video, String? movingFr
     if (ringing) _cleanup();
     return;
   }
+  // A large call needs every frame encrypted here: without it, we stay out (and say why).
+  final crypto = await frameCryptoSupported();
+  if (info.sfu && !crypto) {
+    showToast(tr('groupCall.large.unsupported'), error: true);
+    if (ringing) await declineGroupCall();
+    return;
+  }
+  final now = groupCallState.value;
+  if (ringing ? (now?.phase != GroupCallPhase.incoming || now?.conversationId != conversationId) : !_canCall(movingFrom)) return;
   final v = video ?? info.video;
   if (ringing) {
     _stopSound();
@@ -861,10 +1150,9 @@ Future<void> joinGroupCall(String conversationId, {bool? video, String? movingFr
     }
   }
   final s = _session!;
-  // A call that continues here keeps its sound where it was (a phone held to the ear).
-  final speaker = movingFrom != null ? (callState.value?.speaker ?? true) : true;
-  groupCallState.value = _uiFor(info, GroupCallPhase.joining).copyWith(speaker: speaker);
-  await _enter(s, v, () => backend.groupCallJoin(conversationId, info.callId, video: v));
+  if (info.sfu) s.sfu ??= _Sfu();
+  groupCallState.value = _uiFor(info, GroupCallPhase.joining);
+  await _enter(s, v, () => backend.groupCallJoin(conversationId, info.callId, video: v, sfuCapable: crypto), muted: muted);
 }
 
 Future<void> declineGroupCall() async {
@@ -981,13 +1269,25 @@ Future<void> _startGroupCamera() async {
   }
   if (_session != s || s.ended) return;
   _set((c) => c.copyWith(cameraStarting: false, cameraOn: true, localStream: s.stream));
+  final sfu = s.sfu;
+  if (sfu != null) {
+    // One video sender to the media server (while our screen is shared it keeps it).
+    await _sfuAttach(s, sfu);
+    for (final p in _sfuTargets()) {
+      unawaited(_signalTo(p.accountId, p.deviceId, 'media', {'camera': true}));
+    }
+    return;
+  }
   var missed = 0;
   for (final pair in s.pairs.values.toList()) {
     if (pair.closed) continue;
     var sent = false;
     try {
       final tx = await _videoSection(pair);
-      if (tx != null) {
+      // While our screen is shared it keeps the wire; the camera follows when sharing stops.
+      if (tx != null && s.screen != null) {
+        sent = true;
+      } else if (tx != null) {
         await tx.sender.replaceTrack(track);
         sent = true;
       }
@@ -1015,6 +1315,91 @@ void toggleGroupCamera() {
   for (final pair in s.pairs.values) {
     unawaited(_signal(pair, 'media', {'camera': on}));
   }
+  if (s.sfu != null) {
+    for (final p in _sfuTargets()) {
+      unawaited(_signalTo(p.accountId, p.deviceId, 'media', {'camera': on}));
+    }
+  }
+}
+
+/// Shares this phone's screen with everyone in the call (Android; the system asks first). It goes
+/// out on the video section every pair has, in place of our camera.
+Future<void> startGroupScreenShare() async {
+  final s = _session;
+  final call = groupCallState.value;
+  if (s == null || call == null || s.ended || call.phase != GroupCallPhase.active || call.screenOn || !ScreenShare.supported) return;
+  final capture = await ScreenShare.capture();
+  if (capture is! ScreenCaptured) {
+    if (capture is ScreenCaptureFailed && _session == s) showToast(tr('call.screenError'), error: true);
+    return;
+  }
+  final stream = capture.stream;
+  if (_session != s || s.ended || s.screen != null) {
+    await ScreenShare.stop(stream);
+    return;
+  }
+  s.screen = stream;
+  final track = stream.getVideoTracks().first;
+  _set((c) => c.copyWith(screenOn: true));
+  final sfu = s.sfu;
+  if (sfu != null) {
+    // In place of our camera on the one video sender, at full resolution.
+    await _sfuAttach(s, sfu);
+    await _sfuApplyLayers(s, sfu, force: true);
+    for (final p in _sfuTargets()) {
+      unawaited(_signalTo(p.accountId, p.deviceId, 'media', {'screen': true}));
+    }
+    return;
+  }
+  var missed = 0;
+  for (final pair in s.pairs.values.toList()) {
+    if (pair.closed) continue;
+    final tx = await _videoSection(pair);
+    if (tx == null) {
+      missed++;
+      continue;
+    }
+    try {
+      await tx.sender.replaceTrack(track);
+      unawaited(_signal(pair, 'media', {'screen': true}));
+    } catch (e) {
+      debugPrint('group call: screen on a pair: $e');
+      missed++;
+    }
+  }
+  if (missed > 0 && _session == s && s.screen == stream) showToast(tr('groupCall.screenNotAll'));
+}
+
+/// Stops sharing our screen; our camera (if any) is back on the wire.
+Future<void> stopGroupScreenShare() async {
+  final s = _session;
+  final stream = s?.screen;
+  if (s == null || stream == null) return;
+  s.screen = null;
+  _set((c) => c.copyWith(screenOn: false));
+  unawaited(ScreenShare.stop(stream));
+  if (s.ended) return;
+  final sfu = s.sfu;
+  if (sfu != null) {
+    await _sfuAttach(s, sfu);
+    await _sfuApplyLayers(s, sfu, force: true);
+    for (final p in _sfuTargets()) {
+      unawaited(_signalTo(p.accountId, p.deviceId, 'media', {'screen': false}));
+    }
+    return;
+  }
+  final camera = s.stream?.getVideoTracks().firstOrNull;
+  for (final pair in s.pairs.values.toList()) {
+    if (pair.closed) continue;
+    final tx = await _videoSection(pair);
+    if (tx == null) continue;
+    try {
+      await tx.sender.replaceTrack(camera);
+      unawaited(_signal(pair, 'media', {'screen': false}));
+    } catch (e) {
+      debugPrint('group call: camera back after screen share: $e');
+    }
+  }
 }
 
 Future<void> switchGroupCamera() async {
@@ -1027,16 +1412,83 @@ Future<void> switchGroupCamera() async {
   }
 }
 
-Future<void> toggleGroupSpeaker() async {
+/// A signal of ours to the whole call ("hand", "react", "remove"; see the core).
+Future<bool> _callAction(String kind, Object? data, {String accountId = '', int deviceId = 0}) async {
+  final s = _session;
   final call = groupCallState.value;
-  if (call == null) return;
-  final on = !call.speaker;
-  _set((c) => c.copyWith(speaker: on));
+  if (s == null || call == null || call.phase != GroupCallPhase.active || s.ended) return false;
   try {
-    await Helper.setSpeakerphoneOn(on);
+    await backend.groupCallSignal(
+      conversationId: s.conversationId,
+      callId: s.callId,
+      accountId: accountId.isEmpty ? (s.meAccount ?? '') : accountId,
+      deviceId: deviceId,
+      kind: kind,
+      data: data,
+    );
+    return true;
   } catch (e) {
-    debugPrint('speakerphone: $e');
+    debugPrint('group call $kind failed: $e');
+    return false;
   }
+}
+
+/// Raises or lowers our hand; everyone in the call sees it (also who joins later).
+Future<void> setGroupHand(bool up) async {
+  final call = groupCallState.value;
+  if (call == null || call.handUp == up) return;
+  _set((c) => c.copyWith(handUp: up));
+  if (!await _callAction('hand', {'up': up})) _set((c) => c.copyWith(handUp: !up));
+}
+
+Future<void> toggleGroupHand() => setGroupHand(!(groupCallState.value?.handUp ?? false));
+
+/// Sends a reaction to everyone in the call and shows it over our own tile. More than
+/// [reactionsPerWindow] in [reactionWindow] are dropped.
+Future<void> sendGroupReaction(String emoji) async {
+  final s = _session;
+  if (s == null || !isSingleEmoji(emoji) || !s.reactions.take()) return;
+  groupCallReactions.add('me', emoji);
+  await _callAction('react', {'emoji': emoji});
+}
+
+/// Asks someone in the call to mute their microphone (their app does it and says who asked).
+Future<void> askGroupMute(GroupPeer peer) async {
+  final s = _session;
+  if (s == null) return;
+  try {
+    await backend.groupCallSignal(
+      conversationId: s.conversationId,
+      callId: s.callId,
+      accountId: peer.accountId,
+      deviceId: peer.deviceId,
+      kind: 'mute',
+      data: const <String, Object>{},
+    );
+  } catch (e) {
+    debugPrint('group call mute request failed: $e');
+  }
+}
+
+/// A group admin takes the person [peer] (all their devices) out of the call; they cannot
+/// join it again.
+Future<void> removeFromGroupCall(GroupPeer peer) async {
+  if (await _callAction('remove', null, accountId: peer.accountId)) {
+    showToast(tr('groupCall.removed', args: {'name': peer.name}));
+  } else {
+    showToast(tr('errors.title'), error: true);
+  }
+}
+
+/// Grid or speaker view, remembered for the next calls.
+void setGroupSpeakerView(bool on) {
+  _set((c) => c.copyWith(speakerView: on));
+  prefsNotifier.update((p) => p.copyWith(groupCallSpeakerView: on));
+}
+
+/// Pins a tile as the big one of the speaker view (again: unpins it).
+void toggleGroupPin(String key) {
+  _set((c) => c.pinned == key ? c.copyWith(clearPinned: true) : c.copyWith(pinned: key, speakerView: true));
 }
 
 /// Loads the call in progress of a conversation (for the banner when it is opened).
@@ -1072,7 +1524,10 @@ Future<void> handleGroupCall(GroupCallInfo info) async {
       await joinGroupCall(info.conversationId, video: video);
       return;
     }
-    if (!info.ended && info.callId == call.callId) _syncRecording(info, announce: call.phase == GroupCallPhase.active);
+    if (!info.ended && info.callId == call.callId) {
+      _syncRecording(info, announce: call.phase == GroupCallPhase.active);
+      _syncHands(info, announce: call.phase == GroupCallPhase.active);
+    }
     if (call.phase == GroupCallPhase.active) await _syncParticipants(info);
     return;
   }
@@ -1093,7 +1548,7 @@ Future<void> handleGroupCall(GroupCallInfo info) async {
   }
   if (!appInForeground) {
     final title = appData.conversations[info.conversationId]?.title ?? '';
-    unawaited(prefs.notifPreview
+    unawaited(showCallerOn() && title.trim().isNotEmpty
         ? Notifications.instance.showSimple(tr('groupCall.incomingTitle'), title)
         : Notifications.instance.showSimple(kBrandName, tr('groupCall.incomingTitle')));
   }
@@ -1118,6 +1573,8 @@ Future<void> handleGroupCallSignal(GroupCallSignalEvent ev) async {
   final call = groupCallState.value;
   if (s == null || call == null || call.phase != GroupCallPhase.active || ev.callId != s.callId || s.meAccount == null) return;
   final key = _keyOf(ev.accountId, ev.deviceId);
+  // A large call has no pairs: their WebRTC signaling does not apply.
+  if (s.sfu != null && const {'offer', 'answer', 'ice', 'hangup'}.contains(ev.kind)) return;
   var pair = s.pairs[key];
   switch (ev.kind) {
     case 'offer':
@@ -1136,6 +1593,7 @@ Future<void> handleGroupCallSignal(GroupCallSignalEvent ev) async {
       await pair.pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
       pair.remoteDescriptionSet = true;
       await _openVideoSection(s, pair);
+      await preferVideoCodecs(pair.pc);
       final answer = tuned(await pair.pc.createAnswer());
       await pair.pc.setLocalDescription(answer);
       if (_session != s || pair.closed) return;
@@ -1184,6 +1642,28 @@ Future<void> handleGroupCallSignal(GroupCallSignalEvent ev) async {
       if (camera is bool) _setPeer(key, (p) => p.copyWith(cameraOn: camera));
       final screen = ev.data?['screen'];
       if (screen is bool) _setPeer(key, (p) => p.copyWith(screenOn: screen));
+    case 'react':
+      final emoji = cleanReaction(ev.data);
+      if (emoji != null) groupCallReactions.add(key, emoji);
+    case 'mute':
+      // Asked to mute: we do it ourselves (nobody can unmute us).
+      final name = _peerName(ev.accountId, s.conversationId).name;
+      if (!call.muted) {
+        setGroupMuted(true);
+        showToast(tr('groupCall.mutedBy', args: {'name': name}));
+      }
+    case 'remove':
+      final target = ev.data?['account_id'];
+      if (target is! String) return;
+      final by = _peerName(ev.accountId, s.conversationId).name;
+      if (target == s.meAccount) {
+        // A group admin took us out: the core has left the call already.
+        showToast(tr('groupCall.removedBy', args: {'name': by}), error: true);
+        _cleanup(local: true);
+        callMoveLeft(call.conversationId);
+      } else {
+        showToast(tr('groupCall.removed', args: {'name': _peerName(target, s.conversationId).name}));
+      }
     case 'hangup':
       if (pair == null) return;
       _closePair(pair);

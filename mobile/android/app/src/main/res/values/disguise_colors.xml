@@ -4,4 +4,7 @@
   <color name="disguise_weather_background">#3F8CD9</color>
   <color name="disguise_notes_background">#F7D982</color>
   <color name="disguise_calc_background">#465E6A</color>
+  <color name="disguise_clock_background">#A883AE</color>
+  <color name="disguise_calendar_background">#72A573</color>
+  <color name="disguise_compass_background">#D8BC8A</color>
 </resources>

@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::proxy::Cut;
+
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,7 +58,7 @@ pub struct RemoteTool {
 }
 
 pub fn http_client(timeout: Duration) -> std::result::Result<reqwest::Client, String> {
-    crate::platform::http::client_builder(CONNECT_TIMEOUT, timeout)
+    crate::platform::http::outside_client_builder(CONNECT_TIMEOUT, timeout)
         .build()
         .map_err(|e| format!("http client: {e}"))
 }
@@ -94,6 +96,8 @@ pub fn net_text(e: &reqwest::Error) -> String {
 
 pub struct McpClient {
     url: String,
+    /// The client lives on one route: once the proxy setting changes, its requests fail.
+    cut: Cut,
     http: reqwest::Client,
     token: RefCell<Option<String>>,
     session: RefCell<Option<String>>,
@@ -111,6 +115,7 @@ impl McpClient {
     pub fn new(url: &str) -> std::result::Result<Self, McpError> {
         Ok(Self {
             url: url.to_string(),
+            cut: Cut::new(),
             http: http_client(CALL_TIMEOUT).map_err(McpError::Failed)?,
             token: RefCell::new(None),
             session: RefCell::new(None),
@@ -153,6 +158,10 @@ impl McpClient {
 
     /// One request; the JSON-RPC `result`.
     pub async fn request(&self, method: &str, params: Value) -> std::result::Result<Value, McpError> {
+        self.cut.run(self.request_uncut(method, params)).await.map_err(|e| McpError::Failed(e.message))?
+    }
+
+    async fn request_uncut(&self, method: &str, params: Value) -> std::result::Result<Value, McpError> {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
         let resp = self.post(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
@@ -170,7 +179,8 @@ impl McpClient {
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> std::result::Result<(), McpError> {
-        self.post(&json!({ "jsonrpc": "2.0", "method": method, "params": params })).await.map(|_| ())
+        let body = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        self.cut.run(self.post(&body)).await.map_err(|e| McpError::Failed(e.message))?.map(|_| ())
     }
 
     /// Starts a session (a new one each time it is called).
@@ -332,11 +342,12 @@ fn parse_tool(t: &Value) -> Option<RemoteTool> {
     Some(RemoteTool { name: name.to_string(), description: clean_text(description.trim(), MAX_DESCRIPTION), input_schema: schema, read_only, destructive })
 }
 
-/// The default permission of a listed tool: read-only → allow, destructive → block, else ask.
+/// The default permission of a listed tool: destructive → block, else ask. A tool the
+/// connector marks read-only asks too. The assistant answers other people, who write the
+/// messages the model reads, so what a tool returns can end up in a reply to them; and the
+/// mark is the connector's word about itself. Only the owner turns "ask" into "allow".
 pub fn default_permission(t: &RemoteTool) -> &'static str {
-    if t.read_only {
-        "allow"
-    } else if t.destructive {
+    if t.destructive {
         "block"
     } else {
         "ask"

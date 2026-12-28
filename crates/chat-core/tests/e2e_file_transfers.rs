@@ -24,9 +24,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chat_core::crypto::b64;
 use chat_core::rpc::dispatch;
 use chat_core::{Core, CoreConfig, EventSink};
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 #[derive(Default)]
 struct Events(Mutex<Vec<Value>>);
@@ -131,6 +134,45 @@ async fn no_signal(d: &Device, transfer: &str, kind: &str) {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let all = d.events.0.lock().unwrap();
     assert!(!all.iter().any(|e| e["transfer_id"] == transfer && e["kind"] == kind), "{kind} was delivered: {all:?}");
+}
+
+/// The totals of direct transfers as the admin sees them (a signed request, docs/ADMIN-API.md).
+async fn totals() -> Value {
+    let path = "/v1/admin/transfers?days=2";
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis().to_string();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let message = format!("dialog-admin-v1\nGET\n{path}\n{ts}\n{nonce}\n{}", hex::encode(Sha256::digest(b"")));
+    let key = SigningKey::from_bytes(&std::array::from_fn(|i| i as u8));
+    let r = reqwest::Client::new()
+        .get(format!("{}{path}", server()))
+        .header("X-Admin-Key", b64(key.verifying_key().to_bytes()))
+        .header("X-Admin-Timestamp", &ts)
+        .header("X-Admin-Nonce", &nonce)
+        .header("X-Admin-Signature", b64(key.sign(message.as_bytes()).to_bytes()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    serde_json::from_str(&r.text().await.unwrap()).unwrap()
+}
+
+/// (offered, accepted, done, declined, cancelled, failed) of the totals.
+fn counts(v: &Value) -> [i64; 6] {
+    ["offered", "accepted", "done", "declined", "cancelled", "failed"].map(|k| v[k].as_i64().unwrap())
+}
+
+/// Waits until the totals moved by `by` from `before` (reports are sent in the background).
+async fn wait_totals(before: &Value, by: [i64; 6], what: &str) -> Value {
+    let want: Vec<i64> = counts(before).iter().zip(by).map(|(a, b)| a + b).collect();
+    let mut last = Value::Null;
+    for _ in 0..100 {
+        last = totals().await;
+        if counts(&last).to_vec() == want {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{what}: wanted {want:?}, the totals are {:?}", counts(&last));
 }
 
 async fn offer(core: &Core, conv: &str, files: Value) -> Result<String, String> {
@@ -420,6 +462,34 @@ async fn direct_file_transfers() {
     wait_signal(&laptop, &t5, "file_offer").await;
     assert!(dispatch(&laptop.core, "file_transfer_signal", json!({"account_id": ana_id, "transfer_id": t5, "kind": "file_cancel"})).await.is_err());
     assert!(dispatch(&ana.core, "file_transfer_signal", json!({"account_id": bob_id, "transfer_id": t5, "kind": "file_sdp", "data": {"type": "offer", "sdp": DATA_SDP}})).await.is_err());
+
+    // --- the admin sees totals, counted once and from the sender only ----------------------------
+    let before = totals().await;
+    let size = |v: &Value, z: &str, k: &str| v["sizes"].as_array().unwrap().iter().find(|s| s["size"] == z).unwrap()[k].as_i64().unwrap();
+    let day = |v: &Value, k: &str| v["series"].as_array().unwrap().last().unwrap()[k].as_i64().unwrap();
+    let t6 = offer(&ana.core, &a_conv, json!([{"name": "six.bin", "size": 20 * 1024 * 1024}])).await.unwrap();
+    let v = wait_totals(&before, [1, 0, 0, 0, 0, 0], "an offer").await;
+    assert_eq!(size(&v, "100mb", "offered"), size(&before, "100mb", "offered") + 1, "by size range");
+    assert_eq!(size(&v, "10mb", "offered"), size(&before, "10mb", "offered"));
+    assert_eq!(day(&v, "accounts"), day(&before, "accounts"), "ana offered before today: no new account");
+    // The receiver accepts and both sides mark it: one "accepted", from the sender.
+    wait_signal(&laptop, &t6, "file_offer").await;
+    signal(&laptop.core, &ana_id, &t6, "file_accept", Value::Null, ana_dev).await.unwrap();
+    wait_signal(&ana, &t6, "file_accept").await;
+    status(&laptop.core, &t6, "active", Some(ana_dev)).await;
+    status(&ana.core, &t6, "active", Some(laptop_dev)).await;
+    status(&ana.core, &t6, "active", Some(laptop_dev)).await;
+    wait_totals(&before, [1, 1, 0, 0, 0, 0], "accepted").await;
+    // Done: the receiver says so, the sender reports it.
+    signal(&laptop.core, &ana_id, &t6, "file_done", Value::Null, ana_dev).await.unwrap();
+    status(&laptop.core, &t6, "done", Some(ana_dev)).await;
+    wait_status(&ana.core, &a_conv, &t6, "done").await;
+    let v = wait_totals(&before, [1, 1, 1, 0, 0, 0], "done").await;
+    assert_eq!(size(&v, "100mb", "done"), size(&before, "100mb", "done") + 1);
+    assert_eq!(day(&v, "done"), day(&before, "done") + 1);
+    // Nothing in the totals names anyone.
+    let text = v.to_string();
+    assert!(!text.contains(&ana_id) && !text.contains(&bob_id) && !text.contains("six.bin"), "{text}");
 
     // --- nothing stays on the server -------------------------------------------------------------
     if let Ok(args) = std::env::var("CHATAPP_E2E_MYSQL") {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generates lib/l10n/strings.g.dart from the desktop translations (app/src/locales/*.json)
-plus the mobile-only strings in tool/mobile_strings.json. Run from the mobile/ directory:
+plus the mobile-only strings in tool/mobile_strings.json, and the Android names of the
+disguised launcher icons (res/values*/disguise_strings.xml). Run from the mobile/ directory:
 
     python3 tool/gen_strings.py
 """
@@ -11,7 +12,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 LOCALES = os.path.join(ROOT, "..", "app", "src", "locales")
 # The same list and order as kLanguages (lib/l10n/i18n.dart) and LANGUAGES (app/src/i18n.ts).
-LANGS = ["en", "ro", "it", "de", "es", "fr", "pt", "nl", "pl", "tr", "ru", "uk", "ar", "fa", "hi", "id", "vi", "zh", "ja", "ko", "bn", "bg", "fi"]
+LANGS = ["en", "ro", "it", "de", "es", "fr", "pt", "nl", "pl", "tr", "ru", "uk", "ar", "fa", "hi", "id", "vi", "zh", "zh-Hant", "ja", "ko", "bn", "bg", "fi", "ur", "ms", "cs", "hr", "sq", "uz", "el", "hu", "lv", "am", "th", "he", "sw", "fil", "ta", "sv", "da", "nb", "sk", "sr-Latn", "kk", "te"]
+
+RES = os.path.join(ROOT, "android", "app", "src", "main", "res")
+# Android resource qualifiers that are not the language code itself.
+ANDROID_QUALIFIERS = {"id": "in", "he": "iw", "zh-Hant": "b+zh+Hant", "sr-Latn": "b+sr+Latn"}
+# The disguised launcher icons (kDisguiseIcons, lib/state/prefs.dart).
+DISGUISES = ["weather", "notes", "calc", "clock", "calendar", "compass"]
 
 
 def flatten(d, prefix=""):
@@ -48,4 +55,21 @@ for lang in LANGS:
 lines.append("};")
 lines.append("")
 open(os.path.join(ROOT, "lib", "l10n", "strings.g.dart"), "w", encoding="utf-8").write("\n".join(lines))
+
+for lang in LANGS:
+    names = extra[lang]["mobile"]["disguise"]
+    xml = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        "<!-- Names of the disguised launcher icons (AndroidManifest.xml, mobile/lib/services/app_icon.dart);",
+        "     the same words as mobile.disguise.* in mobile/tool/mobile_strings.json, from which",
+        "     mobile/tool/gen_strings.py generates this file. -->",
+        "<resources>",
+    ]
+    for name in DISGUISES:
+        text = names[name].replace("&", "&amp;").replace("<", "&lt;").replace("'", "\\'")
+        xml.append(f'    <string name="disguise_{name}">{text}</string>')
+    xml.append("</resources>")
+    folder = "values" if lang == "en" else f"values-{ANDROID_QUALIFIERS.get(lang, lang)}"
+    os.makedirs(os.path.join(RES, folder), exist_ok=True)
+    open(os.path.join(RES, folder, "disguise_strings.xml"), "w", encoding="utf-8").write("\n".join(xml) + "\n")
 print("ok")

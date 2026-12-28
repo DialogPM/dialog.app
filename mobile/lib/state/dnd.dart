@@ -74,7 +74,7 @@ String dndUntilText(int until, String lang) {
   final now = DateTime.now();
   final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
   final time = formatTime(until, lang);
-  final when = sameDay ? time : '${DateFormat.E(lang == 'en' ? 'en_US' : lang).format(d)} $time';
+  final when = sameDay ? time : '${DateFormat.E(intlLocale(lang)).format(d)} $time';
   return translate(lang, 'dnd.untilTime', args: {'time': when});
 }
 

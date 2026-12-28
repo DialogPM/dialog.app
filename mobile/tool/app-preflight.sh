@@ -84,7 +84,7 @@ if [ "$PLATFORMA" = "ios" ]; then
   done
   [ "$ALFA" -eq 0 ] && bun "nicio iconiță cu canal alfa" || pica "$ALFA iconițe cu transparență: App Store le respinge."
   echo "-- texte de scop pentru permisiuni"
-  for k in NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryUsageDescription NSPhotoLibraryAddUsageDescription NSContactsUsageDescription NSLocationWhenInUseUsageDescription NSFaceIDUsageDescription; do
+  for k in NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryUsageDescription NSPhotoLibraryAddUsageDescription NSContactsUsageDescription NSLocationWhenInUseUsageDescription NSFaceIDUsageDescription NSBluetoothAlwaysUsageDescription; do
     /usr/libexec/PlistBuddy -c "Print :$k" ios/Runner/Info.plist >/dev/null 2>&1 && bun "$k" || pica "$k lipsește din Info.plist"
   done
   echo "-- export compliance"

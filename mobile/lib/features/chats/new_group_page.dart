@@ -3,12 +3,12 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../app/globals.dart';
 import '../../app/nav.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
+import '../../services/files.dart';
 import '../../state/actions.dart';
 import '../../state/default_timer.dart';
 import '../../theme/app_theme.dart';
@@ -21,7 +21,7 @@ import '../groups/group_types.dart';
 /// Picks an image from the gallery (null when cancelled or unavailable).
 Future<String?> pickImagePath() async {
   try {
-    final f = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1600, maxHeight: 1600, imageQuality: 90);
+    final f = await pickGalleryImage(maxWidth: 1600, maxHeight: 1600, imageQuality: 90);
     return f?.path;
   } catch (e) {
     notifyError(e);

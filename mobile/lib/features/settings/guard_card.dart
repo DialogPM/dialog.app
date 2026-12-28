@@ -18,6 +18,31 @@ import '../../widgets/ui.dart';
 
 String _passwordError(Object e) => parseError(e).code == 'invalid_password' ? tr('lock.wrongPassword') : errorText(e);
 
+/// One choice of a dialog: a radio dot, its label and an optional hint.
+Widget _radio(BuildContext ctx, bool on, VoidCallback tap, String label, [String? hint]) {
+  final t = ctx.tk;
+  return Tap(
+    onTap: tap,
+    radius: BorderRadius.circular(10),
+    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+    child: Row(
+      children: [
+        RadioDot(on: on),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: ts(14.5, weight: 550, color: t.ink)),
+              if (hint != null) Text(hint, style: ts(12.5, color: t.muted)),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 Future<void> _emergencyDialog(BuildContext context) async {
   final pw = TextEditingController();
   final duress = TextEditingController();
@@ -124,6 +149,72 @@ Future<void> _emergencyDialog(BuildContext context) async {
   }
 }
 
+/// What the emergency password deletes from the account that stays open. Changing it needs
+/// the account password; nothing here shows whether an emergency password is set.
+Future<GuardSettings?> _duressScopeDialog(BuildContext context, GuardSettings current) async {
+  final pw = TextEditingController();
+  final release = holdSensitiveScreen();
+  try {
+    return await showAppDialog<GuardSettings>(
+      context,
+      title: context.t('guard.duressWhat'),
+      builder: (ctx) {
+        var all = current.duressAll;
+        String? error;
+        var busy = false;
+        return StatefulBuilder(
+          builder: (ctx, setState) {
+            final t = ctx.tk;
+            Future<void> submit() async {
+              setState(() {
+                busy = true;
+                error = null;
+              });
+              try {
+                final g = await backend.guardSetDuressAll(password: pw.text, all: all);
+                if (ctx.mounted) Navigator.of(ctx).pop(g);
+                notifyOk(tr('common.saved'));
+              } catch (e) {
+                setState(() => error = _passwordError(e));
+              } finally {
+                if (ctx.mounted) setState(() => busy = false);
+              }
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(ctx.t('guard.duressWhatLead'), style: ts(13.5, color: t.muted, height: 1.45)),
+                const SizedBox(height: 8),
+                _radio(ctx, !all, () => setState(() => all = false), ctx.t('guard.duressSome')),
+                _radio(ctx, all, () => setState(() => all = true), ctx.t('guard.duressEverything'), ctx.t('guard.duressEverythingHint')),
+                const SizedBox(height: 10),
+                AppField(controller: pw, label: ctx.t('guard.accountPassword'), password: true, error: error, onChanged: (_) => setState(() {})),
+                const SizedBox(height: 18),
+                DialogActions(
+                  children: [
+                    Btn(label: ctx.t('common.cancel'), kind: BtnKind.secondary, height: 42, expand: false, onPressed: () => Navigator.of(ctx).pop()),
+                    Btn(
+                      label: ctx.t('common.save'),
+                      kind: all ? BtnKind.danger : BtnKind.primary,
+                      height: 42,
+                      expand: false,
+                      busy: busy,
+                      onPressed: pw.text.isEmpty ? null : submit,
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  } finally {
+    await release();
+  }
+}
+
 Future<GuardSettings?> _attemptsDialog(BuildContext context, GuardSettings current) async {
   final pw = TextEditingController();
   final release = holdSensitiveScreen();
@@ -155,26 +246,7 @@ Future<GuardSettings?> _attemptsDialog(BuildContext context, GuardSettings curre
               }
             }
 
-            Widget radio(bool on, VoidCallback tap, String label, [String? hint]) => Tap(
-              onTap: tap,
-              radius: BorderRadius.circular(10),
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
-              child: Row(
-                children: [
-                  RadioDot(on: on),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(label, style: ts(14.5, weight: 550, color: t.ink)),
-                        if (hint != null) Text(hint, style: ts(12.5, color: t.muted)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            );
+            Widget radio(bool on, VoidCallback tap, String label, [String? hint]) => _radio(ctx, on, tap, label, hint);
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -266,6 +338,15 @@ class _GuardCardState extends State<GuardCard> {
           ListCard(
             children: [
               ListRow(title: context.t('guard.duress'), sub: context.t('guard.duressHint'), onTap: () => _emergencyDialog(context)),
+              ListRow(
+                key: const ValueKey('guard-duress-what'),
+                title: context.t('guard.duressWhat'),
+                sub: context.t(g.duressAll ? 'guard.duressEverything' : 'guard.duressSome'),
+                onTap: () async {
+                  final saved = await _duressScopeDialog(context, g);
+                  if (saved != null && mounted) setState(() => _guard = saved);
+                },
+              ),
               ListRow(
                 title: context.t('guard.attempts'),
                 sub: attemptsSub,

@@ -33,6 +33,8 @@ const Map<String, List<String>> kIconPaths = {
   'bell': ['M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9', 'M10.3 21a1.9 1.9 0 0 0 3.4 0'],
   'play': ['#M8 5.5v13l10.5-6.5z'],
   'pause': ['#M7 5h3.5v14H7z', '#M13.5 5H17v14h-3.5z'],
+  // Extra: stop a voice recording to listen to it before sending.
+  'stop': ['#M6.5 6.5h11v11h-11z'],
   'mappin': ['M12 22s7-6.2 7-12a7 7 0 0 0-14 0c0 5.8 7 12 7 12z', 'M12 7.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5z'],
   'external': ['M15 3h6v6', 'M10 14L21 3', 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'],
   'globe': ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z', 'M3 12h18', 'M12 3a14 14 0 0 1 0 18', 'M12 3a14 14 0 0 0 0 18'],
@@ -41,6 +43,8 @@ const Map<String, List<String>> kIconPaths = {
   'camera': ['M3 8h4l2-3h6l2 3h4v12H3z', 'M12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 0 0 0-7z'],
   // Disappearing messages (badge on chat avatars).
   'timer': ['M12 3a9 9 0 1 1-8.6 6.3', '*M4.6 6.4h0', '*M7.6 3.9h0', 'M12 8v4.5l3 1.8'],
+  // Note to Self (our conversation with ourselves).
+  'bookmark': ['M6 3h12v18l-6-4.5L6 21z'],
   'clock': ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z', 'M12 7v5l3 2'],
   'chevron': ['M9 6l6 6-6 6'],
   'moon': ['M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'],
@@ -56,6 +60,9 @@ const Map<String, List<String>> kIconPaths = {
     'M17.7 6.3l1.4-1.4',
   ],
   'devices': ['M4 5h13v9H4z', 'M2 18h11', 'M17 9h5v11h-5z'],
+  'monitor': ['M3 4h18v12H3z', 'M8 20h8', 'M12 16v4'],
+  'smartphone': ['M7 2h10v20H7z', '*M12 18h0'],
+  'terminal': ['M4 17l6-5-6-5', 'M12 19h8'],
   'key': ['M8 15a4 4 0 1 0 0-8a4 4 0 0 0 0 8z', 'M12 11h9', 'M18 11v3', 'M21 11v2'],
   'palette': [
     'M12 3a9 9 0 0 0 0 18c1.4 0 2-1 2-2 0-1.5-1-1.8-1-3 0-1 .8-2 2-2h2a4 4 0 0 0 4-4c0-4-4-7-9-7z',
@@ -85,6 +92,7 @@ const Map<String, List<String>> kIconPaths = {
   'okcircle': ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z', 'M8 12l3 3 5-5'],
   'panel': ['M3 4h18v16H3z', 'M15 4v16'],
   'screen': ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'],
+  'screenshare': ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4', 'M12 14V8', 'M9 11l3-3 3 3'],
   'fullscreen': ['M8 3H3v5', 'M16 3h5v5', 'M3 16v5h5', 'M21 16v5h-5'],
   'fullscreenexit': ['M3 8h5V3', 'M21 8h-5V3', 'M8 21v-5H3', 'M16 21v-5h5'],
   'plus': ['M12 5v14', 'M5 12h14'],
@@ -93,6 +101,10 @@ const Map<String, List<String>> kIconPaths = {
   'alert': ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z', 'M12 7.5v5', '*M12 16h0'],
   'share': ['M12 3v13', 'M7 8l5-5 5 5', 'M5 14v7h14v-7'],
   // --- extra icons (replacements for the Tabler icons of the desktop app) ---
+  'folder': ['M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z'],
+  'folderplus': ['M12 19H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v3.5', 'M16 19h6', 'M19 16v6'],
+  'arrowup': ['M12 5v14', 'M18 11l-6-6-6 6'],
+  'arrowdown': ['M12 5v14', 'M18 13l-6 6-6-6'],
   'archive': ['M3 4h18v4H3z', 'M5 8v11h14V8', 'M10 12h4'],
   'unarchive': ['M3 4h18v4H3z', 'M5 8v11h14V8', 'M12 17v-5', 'M9.5 14.5L12 12l2.5 2.5'],
   'link': ['M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1', 'M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1'],
@@ -108,10 +120,30 @@ const Map<String, List<String>> kIconPaths = {
   'reply': ['M9 14L4 9l5-5', 'M4 9h10.5a5.5 5.5 0 0 1 0 11H13'],
   // Calls (same paths as the desktop icon set).
   'video': ['M3 6.5h12v11H3z', 'M15 10.5l6-3.5v10l-6-3.5'],
+  // A video message: the camera in the circle it is shown in.
+  'videonote': ['M12 2.5a9.5 9.5 0 1 0 0 19a9.5 9.5 0 0 0 0-19z', 'M7 9h6.5v6H7z', 'M13.5 11.4l3.5-2v5.2l-3.5-2'],
   'videooff': ['M3 3l18 18', 'M7 6.5h8v8', 'M15 17.5H3v-11', 'M15 10.5l6-3.5v10l-6-3.5'],
   'micoff': ['M3 3l18 18', 'M9 9v3a3 3 0 0 0 5.1 2.1', 'M15 9.3V5a3 3 0 0 0-5.9-.7', 'M19 10v2a7 7 0 0 1-1.2 3.9', 'M5 10v2a7 7 0 0 0 11.5 5.4', 'M12 19v3'],
   'speaker': ['M4 9h4l5-4v14l-5-4H4z', 'M16.5 8.5a5 5 0 0 1 0 7', 'M19 6a8.5 8.5 0 0 1 0 12'],
+  // Audio output of calls (features/calls/audio_output.dart).
+  'bluetooth': ['M7 7l10 10-5 5V2l5 5L7 17'],
+  'headphones': ['M4 18v-6a8 8 0 0 1 16 0v6', 'M4 14h3v7H5.5A1.5 1.5 0 0 1 4 19.5z', 'M20 14h-3v7h1.5a1.5 1.5 0 0 0 1.5-1.5z'],
   'phone': ['M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2'],
+  // Extra: the dial pad of "Start a call" (features/calls/dial_pad.dart), Tabler's dialpad and
+  // backspace drawn in this style.
+  'dialpad': [
+    'M4 3h2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z',
+    'M11 3h2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z',
+    'M18 3h2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z',
+    'M4 10h2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z',
+    'M11 10h2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z',
+    'M18 10h2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z',
+    'M11 17h2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z',
+  ],
+  'backspace': ['M20 6a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5-5a1.5 1.5 0 0 1 0-2l5-5z', 'M12 10l4 4', 'M16 10l-4 4'],
+  // Call log directions (features/calls/calls_page.dart).
+  'callin': ['M17 7L7 17', 'M16 17H7V8'],
+  'callout': ['M7 17L17 7', 'M8 7h9v9'],
   'crown': ['M12 6l4 6 5-4-2 10H5L3 8l5 4z'],
   'shieldoff': ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', 'M3 3l18 18'],
   'userminus': ['M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8z', 'M2 21v-1a6 6 0 0 1 12 0v1', 'M16 11h6'],

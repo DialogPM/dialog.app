@@ -19,6 +19,7 @@ use url::Url;
 
 use super::llm::check_url;
 use super::mcp::{http_client, net_text, read_body};
+use crate::proxy::Cut;
 use crate::util::now_ms;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -127,6 +128,10 @@ fn well_known(base: &Url, name: &str) -> Vec<Url> {
 
 /// Finds the authorization server of an MCP address that answered 401.
 pub async fn discover(mcp: &Url, www_authenticate: Option<&str>) -> Res<AuthServer> {
+    Cut::new().run(discover_uncut(mcp, www_authenticate)).await.map_err(|e| e.message)?
+}
+
+async fn discover_uncut(mcp: &Url, www_authenticate: Option<&str>) -> Res<AuthServer> {
     let http = http_client(HTTP_TIMEOUT)?;
     // 1. The protected resource's metadata names its authorization server.
     let mut prm: Option<Value> = None;
@@ -189,6 +194,10 @@ pub async fn discover(mcp: &Url, www_authenticate: Option<&str>) -> Res<AuthServ
 
 /// Registers Dialog as a public client (RFC 7591): (client_id, client_secret if one was issued).
 pub async fn register(reg: &Url, redirect_uri: &str) -> Res<(String, Option<String>)> {
+    Cut::new().run(register_uncut(reg, redirect_uri)).await.map_err(|e| e.message)?
+}
+
+async fn register_uncut(reg: &Url, redirect_uri: &str) -> Res<(String, Option<String>)> {
     let http = http_client(HTTP_TIMEOUT)?;
     let body = json!({
         "client_name": "Dialog",
@@ -367,7 +376,11 @@ pub async fn wait_callback(listener: Listener, state: &str) -> Res<Callback> {
     crate::platform::rt::timeout(CALLBACK_TIMEOUT, wait).await.map_err(|_| "the sign-in was not completed in time".to_string())
 }
 
-async fn token_request(secret: &mut OAuthSecret, mut form: Vec<(&str, String)>) -> Res<()> {
+async fn token_request(secret: &mut OAuthSecret, form: Vec<(&str, String)>) -> Res<()> {
+    Cut::new().run(token_request_uncut(secret, form)).await.map_err(|e| e.message)?
+}
+
+async fn token_request_uncut(secret: &mut OAuthSecret, mut form: Vec<(&str, String)>) -> Res<()> {
     let token = endpoint(&secret.token_endpoint, "token")?;
     form.push(("client_id", secret.client_id.clone()));
     form.push(("resource", secret.resource.clone()));

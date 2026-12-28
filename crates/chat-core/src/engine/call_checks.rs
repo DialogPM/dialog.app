@@ -5,6 +5,8 @@
 //! mismatched DTLS fingerprints, huge descriptions. Only what our own clients produce passes:
 //! at most one audio and one video section over UDP/TLS/RTP/SAVPF with a single SHA-256 DTLS
 //! fingerprint. ICE candidates are capped and stripped down to the fields WebRTC needs.
+//! Codec lines (rtpmap / fmtp / rtcp-fb of VP8, VP9, H.264, AV1, H.265 and their
+//! retransmission formats) are not restricted by kind: the size and line limits hold for them.
 //!
 //! The same rules are mirrored in the UIs (`app/src/lib/callChecks.ts`,
 //! `mobile/lib/state/call_checks.dart`) as a second line of defense.
@@ -25,6 +27,106 @@ const PROTO: &str = "UDP/TLS/RTP/SAVPF";
 /// The one section of a direct file transfer (engine/file_transfers.rs): a data channel.
 const DATA_PROTO: &str = "UDP/DTLS/SCTP";
 const ICE_OPTIONS: &[&str] = &["trickle", "renomination", "ice2"];
+
+/// The `sfu` object of a large group call's presence (`{"v": 1, "s": <base64 32 bytes>, "n":
+/// room number}`): the call's secret, and which room of the call the sender is in (0 without
+/// `n`; see `sfu_keys::RoomCert`). None for anything else (a mesh call, a version we do not
+/// know).
+pub fn sfu_presence(data: &Value) -> Option<([u8; 32], u32)> {
+    let o = data.get("sfu")?.as_object()?;
+    if o.get("v")?.as_u64()? != 1 {
+        return None;
+    }
+    let n = match o.get("n") {
+        None => 0,
+        Some(n) => n.as_u64().filter(|n| *n <= MAX_ROOM_NUMBER as u64)? as u32,
+    };
+    Some((b64_32(o.get("s")?.as_str()?)?, n))
+}
+
+/// Rooms a call can go through (one per removal).
+pub const MAX_ROOM_NUMBER: u32 = 100_000;
+/// Accounts a removal list names at most.
+pub const MAX_REMOVED: usize = 256;
+
+/// The stream tag a presence announces, if it is the one of that device in the call with this
+/// secret (`tag` with its nonce `tn`, see `sfu_keys::tag_for`). A tag that is not is nobody's.
+pub fn sfu_presence_tag(data: &Value, secret: &[u8; 32], account: &str, device: u32) -> Option<String> {
+    let tag = data.get("tag")?.as_str().filter(|t| super::sfu_keys::valid_tag(t))?;
+    let nonce = super::sfu_keys::tag_nonce(data.get("tn")?.as_str()?)?;
+    (super::sfu_keys::tag_for(secret, account, device, &nonce) == tag).then(|| tag.to_string())
+}
+
+/// A media key of a large call (`group_key`: `{"k": <base64 32 bytes>, "i": 0..16, "t": the
+/// sender's tag}`).
+pub fn sfu_key_signal(data: &Value) -> Option<([u8; 32], u8, String)> {
+    let k = b64_32(data.get("k")?.as_str()?)?;
+    let i = data.get("i")?.as_u64()?;
+    let t = data.get("t")?.as_str().filter(|t| super::sfu_keys::valid_tag(t))?;
+    (i < super::sfu_keys::KEY_RING as u64).then(|| (k, i as u8, t.to_string()))
+}
+
+/// A list of removed accounts as a presence reply or a room certificate carries it: ids only,
+/// sorted, each once. None when it is anything else.
+pub fn removed_list(v: &Value) -> Option<Vec<String>> {
+    let items = v.as_array().filter(|a| a.len() <= MAX_REMOVED)?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.push(item.as_str().filter(|a| crate::util::is_id(a))?.to_string());
+    }
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
+/// A room certificate (`group_room`, or `room` in a presence reply): `{"n", "e": <base64 32
+/// bytes>, "removed": [account ids], "by": account id, "sig": <base64 64 bytes>}`. Only the
+/// form is checked here; the signature and the signer in engine/group_calls.rs.
+pub fn room_cert(v: &Value) -> Option<super::sfu_keys::RoomCert> {
+    use base64::Engine;
+    let n = v.get("n")?.as_u64().filter(|n| (1..=MAX_ROOM_NUMBER as u64).contains(n))? as u32;
+    let secret = b64_32(v.get("e")?.as_str()?)?;
+    let removed = removed_list(v.get("removed")?)?;
+    let by = v.get("by")?.as_str().filter(|a| crate::util::is_id(a))?.to_string();
+    let sig = v.get("sig")?.as_str().filter(|s| s.len() <= 128)?;
+    let sig = base64::engine::general_purpose::STANDARD.decode(sig).ok().filter(|s| s.len() == 64)?;
+    // Nobody removes themselves, and a certificate without a removal is not one.
+    if removed.is_empty() || removed.contains(&by) {
+        return None;
+    }
+    Some(super::sfu_keys::RoomCert { n, secret, removed, by, sig })
+}
+
+pub fn room_cert_json(c: &super::sfu_keys::RoomCert) -> Value {
+    use base64::Engine;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    serde_json::json!({ "n": c.n, "e": b64(&c.secret), "removed": c.removed, "by": c.by, "sig": b64(&c.sig) })
+}
+
+/// Whether the address the server gave for its media server can be used: https, or plain http
+/// on this very machine (development). The host is what the URL parser says it is, not what
+/// the text starts with (`http://localhost.example.com` is not this machine).
+pub fn sfu_url_ok(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return false };
+    if !u.username().is_empty() || u.password().is_some() || u.host_str().is_none_or(str::is_empty) {
+        return false;
+    }
+    match u.scheme() {
+        "https" => true,
+        "http" => matches!(u.host(), Some(url::Host::Domain("localhost")))
+            || matches!(u.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            || matches!(u.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback()),
+        _ => false,
+    }
+}
+
+fn b64_32(s: &str) -> Option<[u8; 32]> {
+    use base64::Engine;
+    if s.len() > 64 {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD.decode(s).ok()?.try_into().ok()
+}
 
 /// Age of a signal by the server's receive time. The envelope's own timestamp is chosen by the
 /// sender and must not be trusted (an old offer could ring again). `None`: no server time,
@@ -180,6 +282,13 @@ pub fn sdp_outline(sdp: &str) -> String {
         }
     }
     format!("{} bytes: {}", sdp.len(), out.join(" | "))
+}
+
+/// `data` of a reaction in a call (`{"emoji": "👍"}`) with nothing but its one emoji, or
+/// `None` when it is not exactly one emoji (engine/group_calls.rs, engine/calls.rs).
+pub fn clean_reaction(data: &Value) -> Option<Value> {
+    let emoji = data.get("emoji")?.as_str()?;
+    crate::sanitize::is_single_emoji(emoji).then(|| json!({ "emoji": emoji }))
 }
 
 /// `data` of an offer / answer signal: carries a valid `sdp`.
@@ -532,6 +641,53 @@ mod tests {
         assert!(!valid_sdp_signal(&json!(null)));
     }
 
+    /// Every video format a current engine offers (VP8, VP9 profiles 0 and 2, H.264 in both
+    /// packetization modes and several profiles, AV1, H.265, each with its retransmission
+    /// format and feedback lines), as `chrome_video_offer`'s video section lists it.
+    fn all_codecs_offer() -> String {
+        let formats: &[(u8, &str, &str)] = &[
+            (96, "VP8", ""),
+            (98, "VP9", "profile-id=0"),
+            (100, "VP9", "profile-id=2"),
+            (102, "H264", "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"),
+            (104, "H264", "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f"),
+            (106, "H264", "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"),
+            (108, "H264", "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f"),
+            (112, "H264", "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034"),
+            (45, "AV1", "level-idx=5;profile=0;tier=0"),
+            (49, "H265", "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST"),
+        ];
+        let mut pts = Vec::new();
+        let mut lines = Vec::new();
+        for (pt, name, fmtp) in formats {
+            pts.push(pt.to_string());
+            pts.push((pt + 1).to_string());
+            lines.push(format!("a=rtpmap:{pt} {name}/90000"));
+            for fb in ["goog-remb", "transport-cc", "ccm fir", "nack", "nack pli"] {
+                lines.push(format!("a=rtcp-fb:{pt} {fb}"));
+            }
+            if !fmtp.is_empty() {
+                lines.push(format!("a=fmtp:{pt} {fmtp}"));
+            }
+            lines.push(format!("a=rtpmap:{} rtx/90000", pt + 1));
+            lines.push(format!("a=fmtp:{} apt={pt}", pt + 1));
+        }
+        let offer = chrome_video_offer();
+        let (head, video) = offer.split_once("m=video 9 UDP/TLS/RTP/SAVPF 96 97 102 103").unwrap();
+        let video_attrs: Vec<&str> = video.split("\r\n").filter(|l| !l.starts_with("a=rtpmap") && !l.starts_with("a=rtcp-fb") && !l.starts_with("a=fmtp")).collect();
+        format!("{head}m=video 9 UDP/TLS/RTP/SAVPF {} 116 117 118{}\r\n{}\r\n", pts.join(" "), video_attrs.join("\r\n").trim_end(), lines.join("\r\n"))
+    }
+
+    #[test]
+    fn accepts_every_video_format() {
+        let offer = all_codecs_offer();
+        assert!(offer.contains("a=fmtp:98 profile-id=0") && offer.contains("a=rtpmap:45 AV1/90000"));
+        assert!(valid_sdp(&offer), "{}", sdp_outline(&offer));
+        // The limits still hold with them: size, and one video section.
+        assert!(!valid_sdp(&format!("{offer}{}", "a=x\r\n".repeat(MAX_SDP_BYTES / 5))));
+        assert!(!valid_sdp(&format!("{offer}m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:2\r\n")));
+    }
+
     #[test]
     fn rejects_data_channels_and_extra_media() {
         let dc = format!(
@@ -648,5 +804,110 @@ mod tests {
         assert_eq!(signal_age(100_000, 40_000), Some(60_000));
         // No server time: treated as stale, never as fresh.
         assert_eq!(signal_age(100_000, 0), None);
+    }
+
+    #[test]
+    fn large_call_fields() {
+        use base64::Engine;
+        let k = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
+        assert_eq!(sfu_presence(&json!({ "sfu": { "v": 1, "s": k } })), Some(([9u8; 32], 0)));
+        assert_eq!(sfu_presence(&json!({ "sfu": { "v": 1, "s": k, "n": 3 } })), Some(([9u8; 32], 3)));
+        assert_eq!(sfu_presence(&json!({ "sfu": { "v": 1, "s": k, "n": -1 } })), None);
+        assert_eq!(sfu_presence(&json!({ "sfu": { "v": 1, "s": k, "n": MAX_ROOM_NUMBER as u64 + 1 } })), None);
+        assert_eq!(sfu_presence(&json!({ "sfu": { "v": 1, "s": k, "n": "1" } })), None);
+        assert_eq!(sfu_presence(&json!({ "sfu": { "v": 2, "s": k } })), None);
+        assert_eq!(sfu_presence(&json!({ "sfu": { "v": 1, "s": "c2hvcnQ=" } })), None);
+        assert_eq!(sfu_presence(&json!({ "sfu": true })), None);
+        assert_eq!(sfu_presence(&json!({ "heartbeat": true })), None);
+        let t = "tag00001";
+        assert_eq!(sfu_key_signal(&json!({ "k": k, "i": 15, "t": t })), Some(([9u8; 32], 15, t.to_string())));
+        assert_eq!(sfu_key_signal(&json!({ "k": k, "i": 15 })), None, "a key names its sender's tag");
+        assert_eq!(sfu_key_signal(&json!({ "k": k, "i": 15, "t": "BAD TAG!" })), None);
+        assert_eq!(sfu_key_signal(&json!({ "k": k, "i": 16, "t": t })), None);
+        assert_eq!(sfu_key_signal(&json!({ "k": k, "i": -1, "t": t })), None);
+        assert_eq!(sfu_key_signal(&json!({ "k": "x".repeat(100), "i": 1, "t": t })), None);
+        assert_eq!(sfu_key_signal(&json!({ "i": 1, "t": t })), None);
+    }
+
+    /// A presence's tag counts only when it is the tag of that very device in that call.
+    #[test]
+    fn presence_tags_are_checked() {
+        use crate::engine::sfu_keys::tag_for;
+        let (secret, nonce) = ([5u8; 32], [6u8; 16]);
+        let tag = tag_for(&secret, "ana", 1, &nonce);
+        let p = json!({ "tag": tag, "tn": hex::encode(nonce) });
+        assert_eq!(sfu_presence_tag(&p, &secret, "ana", 1), Some(tag.clone()));
+        // The same announcement from another device, another account or in another call.
+        assert_eq!(sfu_presence_tag(&p, &secret, "ana", 2), None);
+        assert_eq!(sfu_presence_tag(&p, &secret, "bob", 1), None);
+        assert_eq!(sfu_presence_tag(&p, &[7u8; 32], "ana", 1), None);
+        // No nonce (a tag picked freely), or a broken one.
+        assert_eq!(sfu_presence_tag(&json!({ "tag": tag }), &secret, "ana", 1), None);
+        assert_eq!(sfu_presence_tag(&json!({ "tag": tag, "tn": "zz" }), &secret, "ana", 1), None);
+        assert_eq!(sfu_presence_tag(&json!({ "tag": "abcdefgh", "tn": hex::encode(nonce) }), &secret, "ana", 1), None);
+        assert_eq!(sfu_presence_tag(&json!({}), &secret, "ana", 1), None);
+    }
+
+    #[test]
+    fn room_certificates_and_removed_lists() {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let (a, b, c) = (crate::util::new_id(), crate::util::new_id(), crate::util::new_id());
+        let good = json!({ "n": 2, "e": b64(&[1u8; 32]), "removed": [b, a, b], "by": c, "sig": b64(&[2u8; 64]) });
+        let cert = room_cert(&good).expect("a certificate");
+        assert_eq!(cert.n, 2);
+        let mut sorted = vec![a.clone(), b.clone()];
+        sorted.sort();
+        assert_eq!(cert.removed, sorted, "sorted, each once");
+        assert_eq!(room_cert(&room_cert_json(&cert)), Some(cert.clone()), "written and read back");
+        let with = |k: &str, v: Value| {
+            let mut x = good.clone();
+            x[k] = v;
+            x
+        };
+        for bad in [
+            with("n", json!(0)),
+            with("n", json!(MAX_ROOM_NUMBER as u64 + 1)),
+            with("n", json!("2")),
+            with("e", json!(b64(&[1u8; 31]))),
+            with("removed", json!([])),
+            with("removed", json!("x")),
+            with("removed", json!([a, "not an id!"])),
+            with("removed", json!([a, c])),
+            with("by", json!("")),
+            with("sig", json!(b64(&[2u8; 63]))),
+            with("sig", json!("x".repeat(500))),
+            json!(null),
+            json!({}),
+        ] {
+            assert!(room_cert(&bad).is_none(), "{bad}");
+        }
+        assert_eq!(removed_list(&json!([])), Some(vec![]));
+        assert!(removed_list(&json!((0..MAX_REMOVED + 1).map(|_| crate::util::new_id()).collect::<Vec<_>>())).is_none());
+        assert!(removed_list(&json!([1])).is_none());
+    }
+
+    /// The media server's address: https, or http on this machine by what the URL's host is.
+    #[test]
+    fn media_server_addresses() {
+        for ok in ["https://sfu.example.com", "https://sfu.example.com:8443/x", "http://localhost:8091", "http://localhost", "http://127.0.0.1:8091", "http://[::1]:8091"] {
+            assert!(sfu_url_ok(ok), "{ok}");
+        }
+        for bad in [
+            "http://localhost.evil.com",
+            "http://localhost.evil.com:8091",
+            "http://127.0.0.1.evil.com",
+            "http://localhost@evil.com",
+            "http://localhost:8091@evil.com",
+            "https://user:pw@sfu.example.com",
+            "http://sfu.example.com",
+            "http://192.168.1.5:8091",
+            "ftp://localhost",
+            "localhost:8091",
+            "",
+            "https://",
+        ] {
+            assert!(!sfu_url_ok(bad), "{bad}");
+        }
     }
 }

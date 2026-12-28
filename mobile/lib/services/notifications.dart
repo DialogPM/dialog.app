@@ -7,16 +7,27 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import 'call_action_tag.dart';
 import 'push.dart' show notificationActionBackground;
 
 const _channelId = 'messages';
+/// Messages sent without sound. Android 8+ ties sound and vibration to the channel.
+const _quietChannelId = 'messages_quiet';
 const _callChannelId = 'calls';
 /// One call rings at a time.
 const _callNotificationId = 2;
+/// Notifications that say what goes on right now, not what was received: an incoming call, and
+/// the foreground services of the Android app (CallService, TransferService, KeepAliveService
+/// and AutoAnswerService.kt).
+const _ongoingNotificationIds = {_callNotificationId, 7301, 7302, 7303, 7304};
+
+/// Of the notifications showing on Android, those that opening the app lock clears.
+@visibleForTesting
+List<ActiveNotification> notificationsToClear(List<ActiveNotification> shown) =>
+    [for (final n in shown) if (n.id != null && !_ongoingNotificationIds.contains(n.id)) n];
+
 /// Payload of a notification that opens the list of accounts on this phone.
 const kProfilesPayload = 'profiles';
-/// Payload prefix of an incoming-call notification (followed by the call id).
-const kCallPayload = 'call:';
 /// Payload of a notice from the server operator: opens the notices page (app/nav.dart). It goes
 /// through [Notifications.onOpen] / [Notifications.launchConversation] like a conversation id.
 const kNoticesPayload = 'notices';
@@ -42,7 +53,7 @@ class Notifications {
   String? launchConversation;
 
   /// Called with the action ("answer", "decline", or "" for a tap) of an incoming-call
-  /// notification.
+  /// notification of ours (services/call_action_tag.dart).
   void Function(String action, String callId)? onCallAction;
 
   /// Called when a notification for another account on this phone is tapped.
@@ -53,10 +64,14 @@ class Notifications {
 
   bool get supported => !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isLinux || Platform.isMacOS);
 
-  void _onResponse(NotificationResponse r) {
+  @visibleForTesting
+  void onResponse(NotificationResponse r) {
     final p = r.payload ?? '';
     if (p.startsWith(kCallPayload)) {
-      onCallAction?.call(r.actionId ?? '', p.substring(kCallPayload.length));
+      // Any app can send this to our exported activity: without our tag it only opened the app
+      // (a ringing call is on screen then, to be answered there).
+      final call = CallActionTags.verify(p);
+      if (call != null) onCallAction?.call(r.actionId ?? '', call.$1);
     } else if (p == kProfilesPayload) {
       onOpenProfiles?.call();
     } else if (p.isNotEmpty) {
@@ -64,10 +79,11 @@ class Notifications {
     }
   }
 
-  Future<void> init({String channelName = 'Messages', String callChannelName = 'Calls'}) async {
+  Future<void> init({String channelName = 'Messages', String callChannelName = 'Calls', String quietChannelName = 'Messages without sound'}) async {
     if (_ready || !supported) return;
     // Linux needs a D-Bus session (headless test machines have none).
     if (Platform.isLinux && (Platform.environment['DBUS_SESSION_BUS_ADDRESS'] ?? '').isEmpty) return;
+    await CallActionTags.prepare();
     try {
       await _plugin.initialize(
         settings: InitializationSettings(
@@ -80,7 +96,7 @@ class Notifications {
           macOS: const DarwinInitializationSettings(),
           linux: const LinuxInitializationSettings(defaultActionName: 'Open'),
         ),
-        onDidReceiveNotificationResponse: _onResponse,
+        onDidReceiveNotificationResponse: onResponse,
         // Decline on an incoming-call notification runs without opening the app.
         onDidReceiveBackgroundNotificationResponse: notificationActionBackground,
       );
@@ -89,6 +105,14 @@ class Notifications {
         _channelId,
         channelName,
         importance: Importance.high,
+      ));
+      // As visible as the other messages, without sound or vibration.
+      await android?.createNotificationChannel(AndroidNotificationChannel(
+        _quietChannelId,
+        quietChannelName,
+        importance: Importance.high,
+        playSound: false,
+        enableVibration: false,
       ));
       await android?.createNotificationChannel(AndroidNotificationChannel(
         _callChannelId,
@@ -102,7 +126,9 @@ class Notifications {
         final r = launch!.notificationResponse;
         final p = r?.payload;
         if (p != null && p.startsWith(kCallPayload)) {
-          launchCallAction = (r?.actionId ?? '', p.substring(kCallPayload.length));
+          // Checked like in [onResponse].
+          final call = CallActionTags.verify(p);
+          if (call != null) launchCallAction = (r?.actionId ?? '', call.$1);
         } else if (p != null && p.isNotEmpty && p != kProfilesPayload) {
           // (A notification of another account: the app starts on the accounts list anyway.)
           launchConversation = p;
@@ -143,12 +169,15 @@ class Notifications {
 
   int _idFor(String conversationId) => conversationId.hashCode & 0x7fffffff;
 
+  /// [quiet]: the sender asked for no sound; no vibration either.
   Future<void> showMessage({
     required String conversationId,
     required String title,
     required String body,
     bool sound = true,
+    bool quiet = false,
   }) async {
+    if (quiet) sound = false;
     if (!_ready) return;
     try {
       await _plugin.show(
@@ -158,11 +187,12 @@ class Notifications {
         payload: conversationId,
         notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
-            _channelId,
+            quiet ? _quietChannelId : _channelId,
             'Messages',
             importance: Importance.high,
             priority: Priority.high,
             playSound: sound,
+            enableVibration: !quiet,
             category: AndroidNotificationCategory.message,
             // Lock screen: "Dialog" without title or text (the content is shown only once the
             // device is unlocked). With the preview off the content is generic anyway.
@@ -251,7 +281,7 @@ class Notifications {
 
   /// Generic notification without content (push in the background, test notification).
   /// [payload]: [kProfilesPayload] opens the accounts on this phone when tapped.
-  Future<void> showSimple(String title, String body, {String? payload}) async {
+  Future<void> showSimple(String title, String body, {String? payload, bool quiet = false}) async {
     if (!_ready) return;
     try {
       await _plugin.show(
@@ -259,10 +289,14 @@ class Notifications {
         title: (neutral ?? (title, body)).$1,
         body: (neutral ?? (title, body)).$2,
         payload: payload,
-        notificationDetails: const NotificationDetails(
-          android: AndroidNotificationDetails(_channelId, 'Messages',
-              importance: Importance.high, priority: Priority.high, visibility: NotificationVisibility.private),
-          iOS: DarwinNotificationDetails(),
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(quiet ? _quietChannelId : _channelId, 'Messages',
+              importance: Importance.high,
+              priority: Priority.high,
+              playSound: !quiet,
+              enableVibration: !quiet,
+              visibility: NotificationVisibility.private),
+          iOS: DarwinNotificationDetails(presentSound: quiet ? false : null),
         ),
       );
     } catch (_) {}
@@ -284,7 +318,7 @@ class Notifications {
         id: _callNotificationId,
         title: (neutral ?? (title, body)).$1,
         body: (neutral ?? (title, body)).$2,
-        payload: '$kCallPayload$callId',
+        payload: CallActionTags.payload(callId),
         notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
             _callChannelId,
@@ -327,6 +361,27 @@ class Notifications {
       await _plugin.cancel(id: _idFor(conversationId));
       await _plugin.cancel(id: _conferenceIdFor(conversationId));
     } catch (_) {}
+  }
+
+  @visibleForTesting
+  set ready(bool v) => _ready = v;
+
+  /// A password (or the biometrics) was given to open an account: what was announced so far goes,
+  /// whoever it names. The same whichever password it was, so that neither a notification of
+  /// something the emergency password destroyed nor its absence tells anything. A ringing call
+  /// and the notifications of running services stay.
+  Future<void> clearShown() async {
+    if (!_ready) return;
+    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    // iOS: calls ring through CallKit, everything else goes (also the alerts of pushes).
+    if (android == null) return cancelAll();
+    try {
+      for (final n in notificationsToClear(await android.getActiveNotifications())) {
+        await android.cancel(id: n.id!, tag: n.tag);
+      }
+    } catch (_) {
+      await cancelAll();
+    }
   }
 
   Future<void> cancelAll() async {

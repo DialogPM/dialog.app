@@ -73,6 +73,70 @@ pub fn encrypt(master: &[u8; 32], plain: &[u8]) -> Vec<u8> {
     out
 }
 
+/// [`encrypt`] for a file arriving in pieces (a restored backup, engine/backup.rs): the same
+/// layout, never more than one chunk in memory. The length must be known up front.
+pub struct Encryptor<W: std::io::Write> {
+    out: W,
+    cipher: Aes256Gcm,
+    header: Vec<u8>,
+    len: u64,
+    chunks: u64,
+    sealed: u64,
+    taken: u64,
+    buf: Vec<u8>,
+}
+
+impl<W: std::io::Write> Encryptor<W> {
+    pub fn new(master: &[u8; 32], len: u64, mut out: W) -> Result<Self> {
+        let salt = random_bytes::<16>();
+        let mut header = Vec::with_capacity(HEADER_LEN);
+        header.extend_from_slice(MAGIC);
+        header.extend_from_slice(&salt);
+        header.extend_from_slice(&len.to_le_bytes());
+        out.write_all(&header)?;
+        Ok(Self { out, cipher: file_cipher(master, &salt), header, len, chunks: chunk_count(len), sealed: 0, taken: 0, buf: Vec::with_capacity(CHUNK) })
+    }
+
+    fn seal(&mut self) -> Result<()> {
+        let i = self.sealed;
+        let ct = self
+            .cipher
+            .encrypt(Nonce::from_slice(&nonce(i)), Payload { msg: &self.buf, aad: &aad(&self.header, i, i + 1 == self.chunks) })
+            .expect("encryption cannot fail");
+        self.out.write_all(&ct)?;
+        self.buf.clear();
+        self.sealed += 1;
+        Ok(())
+    }
+
+    pub fn write(&mut self, mut data: &[u8]) -> Result<()> {
+        if self.taken + data.len() as u64 > self.len {
+            return Err(CoreError::invalid("more data than announced"));
+        }
+        self.taken += data.len() as u64;
+        while !data.is_empty() {
+            let n = (CHUNK - self.buf.len()).min(data.len());
+            self.buf.extend_from_slice(&data[..n]);
+            data = &data[n..];
+            if self.buf.len() == CHUNK {
+                self.seal()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<W> {
+        if self.taken != self.len {
+            return Err(CoreError::invalid("less data than announced"));
+        }
+        if self.sealed < self.chunks {
+            self.seal()?;
+        }
+        self.out.flush()?;
+        Ok(self.out)
+    }
+}
+
 /// Plaintext length recorded in the header.
 pub fn plain_len(header: &[u8]) -> Result<u64> {
     if !is_encrypted(header) {
@@ -120,6 +184,26 @@ pub fn decrypt(master: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_streaming_encryptor_writes_what_encrypt_would() {
+        let key = random_bytes::<32>();
+        for size in [0usize, 5, CHUNK, CHUNK + 1, 2 * CHUNK, 2 * CHUNK + 300] {
+            let plain: Vec<u8> = (0..size).map(|i| (i * 13 % 251) as u8).collect();
+            let mut e = Encryptor::new(&key, size as u64, Vec::new()).unwrap();
+            for piece in plain.chunks(1000) {
+                e.write(piece).unwrap();
+            }
+            let enc = e.finish().unwrap();
+            assert_eq!(enc.len(), encrypt(&key, &plain).len(), "size {size}");
+            assert_eq!(decrypt(&key, &enc).unwrap(), plain, "size {size}");
+        }
+        let mut e = Encryptor::new(&key, 3, Vec::new()).unwrap();
+        e.write(b"ab").unwrap();
+        assert!(e.finish().is_err(), "short");
+        let mut e = Encryptor::new(&key, 3, Vec::new()).unwrap();
+        assert!(e.write(b"abcd").is_err(), "long");
+    }
 
     #[test]
     fn roundtrip_and_ranges() {

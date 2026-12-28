@@ -16,6 +16,7 @@ import '../../widgets/official_badge.dart';
 import '../../widgets/ui.dart';
 import '../chats/chat_list.dart';
 import '../chats/contact_picker.dart';
+import 'message_bubble.dart' show RichMessageText;
 
 void showForwardSheet(BuildContext context, List<String> ids) {
   if (ids.isEmpty) return;
@@ -34,6 +35,7 @@ class _ForwardPageState extends ConsumerState<_ForwardPage> {
   final _query = TextEditingController();
   final _targets = <String>[];
   bool _busy = false;
+  bool _silent = false;
 
   @override
   void dispose() {
@@ -44,7 +46,7 @@ class _ForwardPageState extends ConsumerState<_ForwardPage> {
   Future<void> _send() async {
     setState(() => _busy = true);
     final ok = await attempt(() async {
-      await backend.forwardMessages(widget.ids, _targets);
+      await backend.forwardMessages(widget.ids, _targets, silent: _silent);
       return true;
     });
     if (!mounted) return;
@@ -60,7 +62,7 @@ class _ForwardPageState extends ConsumerState<_ForwardPage> {
   Widget build(BuildContext context) {
     final t = context.tk;
     final q = _query.text.trim().toLowerCase();
-    final list = ref.watch(storeProvider.select((s) => s.conversations)).values.where((c) => !c.left && !c.blocked && (q.isEmpty || c.title.toLowerCase().contains(q))).toList()
+    final list = ref.watch(storeProvider.select((s) => s.conversations)).values.where((c) => !c.left && !c.blocked && !c.callLink && (q.isEmpty || c.title.toLowerCase().contains(q))).toList()
       ..sort((a, b) => b.sortTime.compareTo(a.sortTime));
     final contacts = ref.watch(storeProvider.select((s) => s.contacts));
     return PaneScaffold(
@@ -90,13 +92,22 @@ class _ForwardPageState extends ConsumerState<_ForwardPage> {
       bottom: Container(
         padding: EdgeInsets.fromLTRB(16, 12, 16, 12 + MediaQuery.of(context).padding.bottom),
         decoration: BoxDecoration(color: t.pane, border: Border(top: BorderSide(color: t.line))),
-        child: Btn(
-          label: '${context.t('message.forward')}${_targets.isEmpty ? '' : ' (${_targets.length})'}',
-          icon: 'send',
-          height: 48,
-          busy: _busy,
-          onPressed: _targets.isEmpty ? null : _send,
-        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ToggleRow(
+            icon: 'mute',
+            label: context.t('mobile.silent.send'),
+            on: _silent,
+            onToggle: () => setState(() => _silent = !_silent),
+            padding: const EdgeInsets.only(bottom: 12),
+          ),
+          Btn(
+            label: '${context.t('message.forward')}${_targets.isEmpty ? '' : ' (${_targets.length})'}',
+            icon: 'send',
+            height: 48,
+            busy: _busy,
+            onPressed: _targets.isEmpty ? null : _send,
+          ),
+        ]),
       ),
     );
   }
@@ -188,7 +199,8 @@ Future<void> showEditHistory(BuildContext context, String messageId) async {
                     style: ts(12, color: t.muted),
                   ),
                   const SizedBox(height: 2),
-                  Text(v.text, style: ts(15, color: t.ink, height: 1.4)),
+                  // As in the bubble: a ||spoiler|| stays hidden until tapped.
+                  RichMessageText(text: v.text, link: t.accentText, codeBg: t.sunk, style: ts(15, color: t.ink, height: 1.4)),
                 ]),
               ),
           ]),
@@ -271,13 +283,21 @@ class _MessageInfoPageState extends State<_MessageInfoPage> {
                   ),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                     Text(
-                      info.message.deleted ? context.t('message.deletedByYou') : previewText(info.message.kind, info.message.text, lang),
+                      info.message.deleted ? context.t('message.deletedByYou') : previewText(info.message.kind, info.message.text, lang, note: info.message.isVideoNote),
                       style: ts(15, color: t.bubbleOutFg, height: 1.42),
                     ),
                     Text(formatDateTime(info.message.sentAt, lang), style: ts(11.5, color: t.outMeta)),
                   ]),
                 ),
               ),
+              if (info.message.silent) ...[
+                const SizedBox(height: 8),
+                Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  AppIcon('mute', size: 14, color: t.muted),
+                  const SizedBox(width: 6),
+                  Text(context.t('mobile.silent.sent'), style: ts(12.5, color: t.muted)),
+                ]),
+              ],
               const SizedBox(height: 20),
               if (info.receipts.any((r) => r.status == 'read'))
                 section('checks', t.accentText, context.t('message.readBy'), [

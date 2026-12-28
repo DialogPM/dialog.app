@@ -1,5 +1,7 @@
 // Main screen of the phone layout: the chat list or the settings menu, with the bottom tab bar
-// (Chats / QR code / Settings, pill-highlighted icons) and the connection banner.
+// (Chats / Calls / QR code / Settings, pill-highlighted icons) and the connection banner. The
+// Calls tab shows only with a core that knows the call log; its badge counts missed calls not
+// seen yet, and opening it marks them seen.
 
 import 'dart:async';
 import 'dart:io';
@@ -11,19 +13,24 @@ import 'package:url_launcher/url_launcher.dart';
 import '../conversation/live_location.dart' show LiveLocationBanner;
 import '../../app/globals.dart';
 import '../../services/battery.dart';
+import '../../services/share_in.dart';
 import '../../services/user_links.dart';
 
 import '../chats/qr_sheet.dart';
 import '../lock/data_lock_screen.dart';
+import '../../core/models.dart' show connectionKey;
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart' show attempt;
 import '../../state/store.dart';
+import '../../state/system_call_back.dart';
 import '../../theme/app_theme.dart';
 import '../../util/version.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/ui.dart';
+import '../calls/calls_page.dart';
 import '../chats/chat_list.dart';
+import '../../state/call_log.dart';
 import '../settings/account_security.dart';
 import '../settings/key_transparency.dart';
 import '../settings/settings_menu.dart';
@@ -36,19 +43,34 @@ class HomeShell extends ConsumerStatefulWidget {
 }
 
 class _HomeShellState extends ConsumerState<HomeShell> {
+  /// 0 chats, 1 settings, 3 calls (2 is the QR sheet in the tab bar).
   int _tab = 0;
   bool _qrOpen = false;
+
+  void _setTab(int tab) {
+    if (tab == _tab) return;
+    setState(() => _tab = tab);
+    setCallsTabOpen(tab == 3);
+  }
 
   @override
   void initState() {
     super.initState();
     // A username link that opened the app (services/user_links.dart) is handled from here.
-    WidgetsBinding.instance.addPostFrameCallback((_) => userLinks.home(true));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      userLinks.home(true);
+      shareIn.home(true);
+      // A call asked for from the phone's call history (state/system_call_back.dart).
+      systemCallBack.home(true);
+    });
   }
 
   @override
   void dispose() {
+    if (_tab == 3) setCallsTabOpen(false);
     userLinks.home(false);
+    shareIn.home(false);
+    systemCallBack.home(false);
     super.dispose();
   }
 
@@ -183,7 +205,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           confirmLabel: context.t('password.weakAction'),
           danger: false,
         );
-        if (change && mounted) setState(() => _tab = 1);
+        if (change && mounted) _setTab(1);
       });
     }
     // A newer version of the app is announced by the server: once per run, or until updated
@@ -208,7 +230,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     return PopScope(
       canPop: _tab == 0,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) setState(() => _tab = 0);
+        if (!didPop) _setTab(0);
       },
       child: Scaffold(
         backgroundColor: t.pane,
@@ -223,14 +245,15 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               child: SafeArea(
                 bottom: false,
                 top: false,
-                child: IndexedStack(index: _tab, children: const [ChatsPane(), SettingsMenu()]),
+                child: IndexedStack(index: _tab == 3 ? 2 : _tab, children: const [ChatsPane(), SettingsMenu(), CallsPane()]),
               ),
             ),
             _TabBar(
               index: _qrOpen ? 2 : _tab,
-              onChats: () => setState(() => _tab = 0),
+              onChats: () => _setTab(0),
+              onCalls: () => _setTab(3),
               onQr: _openQr,
-              onSettings: () => setState(() => _tab = 1),
+              onSettings: () => _setTab(1),
             ),
           ],
         ),
@@ -315,7 +338,7 @@ class _ConnectionBannerState extends ConsumerState<ConnectionBanner> {
           connecting
               ? SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2, color: fg))
               : AppIcon('wifioff', size: 16, color: fg),
-          context.t(connecting ? 'connection.connecting' : 'connection.offline'),
+          context.t(connectionKey(connection)),
           first: true,
         ),
       );
@@ -341,10 +364,11 @@ class _ConnectionBannerState extends ConsumerState<ConnectionBanner> {
 }
 
 class _TabBar extends ConsumerWidget {
-  const _TabBar({required this.index, required this.onChats, required this.onQr, required this.onSettings});
+  const _TabBar({required this.index, required this.onChats, required this.onCalls, required this.onQr, required this.onSettings});
 
   final int index;
   final VoidCallback onChats;
+  final VoidCallback onCalls;
   final VoidCallback onQr;
   final VoidCallback onSettings;
 
@@ -409,6 +433,10 @@ class _TabBar extends ConsumerWidget {
       child: Row(
         children: [
           tab(context.t('chats.title'), 'chat', index == 0, onChats, unread),
+          ValueListenableBuilder<CallLogState>(
+            valueListenable: callLogState,
+            builder: (context, s, _) => s.supported ? tab(context.t('calls.title'), 'phone', index == 3, onCalls, s.unseen) : const SizedBox.shrink(),
+          ),
           tab(context.t('qr.title'), 'qr', index == 2, onQr),
           tab(context.t('settings.title'), 'gear', index == 1, onSettings),
         ],

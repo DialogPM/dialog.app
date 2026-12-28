@@ -1,5 +1,6 @@
 import 'package:chatapp/core/backend.dart';
 import 'package:chatapp/core/models.dart';
+import 'package:chatapp/state/call_settings.dart';
 import 'package:chatapp/state/calls.dart' show callCandidateAllowed;
 import 'package:chatapp/util/format.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,36 @@ void main() {
     expect(CallSettings.fromJson({}), CallSettings.defaults);
     expect(CallSettings.defaults.allowCalls, isTrue);
     expect(CallSettings.defaults.relayOnly, isFalse);
+    expect(CallSettings.defaults.lowData, LowData.mobile, reason: 'less data only on mobile data by default');
+    expect(CallSettings.fromJson({'low_data': 'always'}).lowData, LowData.always);
+    expect(CallSettings.fromJson({'low_data': 'never'}).lowData, LowData.never);
+    expect(CallSettings.fromJson({'low_data': 'sometimes'}).lowData, LowData.mobile, reason: 'an unknown value reads as the default');
+    // The server's "relay the calls with strangers": off unless the core says it is on.
+    expect(CallSettings.defaults.relayStrangers, isFalse);
+    expect(CallSettings.fromJson({'relay_strangers': true}).relayStrangers, isTrue);
+    expect(CallSettings.fromJson({'relay_strangers': 'yes'}).relayStrangers, isFalse);
+    expect(CallSettings.fromJson({'relay_strangers': true}), isNot(CallSettings.defaults));
+  });
+
+  test('the server policy decides whether the relay-only choice counts for calls', () {
+    CallSettings read(Object? policy, bool own) => CallSettings.fromJson({'relay_only': own, 'relay_policy': ?policy});
+    for (final own in [false, true]) {
+      for (final policy in [null, 'user', 'sometimes', 1]) {
+        expect(read(policy, own).relayPolicy, RelayPolicy.user, reason: '$policy');
+        expect(read(policy, own).callsRelayOnly, own, reason: '$policy');
+      }
+      expect(read('direct', own).callsRelayOnly, isFalse);
+      expect(read('relay', own).callsRelayOnly, isTrue);
+      expect(read('direct', own).relayOnly, own, reason: "the user's choice is kept");
+    }
+    expect(read('direct', false), isNot(CallSettings.defaults));
+
+    // Calls follow the policy, direct file transfers the user's own choice.
+    addTearDown(() => applyCallSettings(CallSettings.defaults));
+    applyCallSettings(read('direct', true));
+    expect((relayOnlyCalls(), ownRelayOnly()), (false, true));
+    applyCallSettings(read('relay', false));
+    expect((relayOnlyCalls(), ownRelayOnly()), (true, false));
   });
 
   test('call to someone who does not accept calls', () {

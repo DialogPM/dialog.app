@@ -1,4 +1,4 @@
-// Root widget: theme (direction A/B, light/dark/auto), language, and the switch between
+// Root widget: theme (direction A/B, light/dark/auto, or the style "Monocrom"), language, and the switch between
 // onboarding, lock screen and the main shell.
 
 import 'dart:async';
@@ -9,29 +9,35 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/calls/call_screen.dart';
+import '../features/settings/accessibility_notice.dart';
 import '../features/home/home_shell.dart';
 import '../features/lock/data_lock_screen.dart';
 import '../features/lock/lock_screen.dart';
 import '../features/onboarding/onboarding.dart';
 import '../features/onboarding/setup_screen.dart';
 import '../l10n/i18n.dart';
+import '../services/keep_alive.dart';
 import '../services/media.dart';
 import '../services/app_icon.dart' show applyNotificationDisguise;
 import '../services/security.dart';
 import '../state/live_location.dart' show liveLocationsVisible;
+import '../state/nearby.dart' show nearby;
 import '../state/actions.dart';
 import '../services/ongoing_call.dart';
+import '../state/auto_answer.dart' show autoAnswerAppVisible;
 import '../state/background.dart';
 import '../state/calls.dart' show CallPhase, callState;
 import '../state/events.dart';
 import '../state/prefs.dart';
 import '../state/store.dart';
+import '../state/system_call_back.dart';
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
 import '../widgets/app_icon.dart';
 import '../widgets/ui.dart';
 import 'globals.dart';
 import 'nav.dart';
+import '../services/share_in.dart';
 import '../services/user_links.dart';
 
 class ChatApp extends ConsumerStatefulWidget {
@@ -56,6 +62,7 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
       onHide: () {
         appInForeground = false;
         liveLocationsVisible(false);
+        nearby?.visible(false);
         onAppHidden();
         setAppHidden(true);
         // Left the app during a call: the call notification drops down once as a banner.
@@ -65,19 +72,29 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
       onShow: () {
         appInForeground = true;
         liveLocationsVisible(true);
+        nearby?.visible(true);
         setAppHidden(false);
+        unawaited(StayConnected.refresh());
+        autoAnswerAppVisible();
         onAppVisible();
+        // A call asked for from the phone's call history starts only with the app on screen.
+        unawaited(systemCallBack.drain());
       },
       onPause: () {
         appInForeground = false;
         liveLocationsVisible(false);
+        nearby?.visible(false);
         setAppHidden(true);
       },
       onResume: () {
         appInForeground = true;
         liveLocationsVisible(true);
+        nearby?.visible(true);
         setAppHidden(false);
+        unawaited(StayConnected.refresh());
+        autoAnswerAppVisible();
         onAppVisible();
+        unawaited(systemCallBack.drain());
       },
     );
   }
@@ -102,8 +119,8 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final p = ref.watch(prefsProvider);
-    final dark = p.theme == 'auto' ? _platformBrightness == Brightness.dark : p.theme == 'dark';
-    final tokens = ChatTokens.build(p.direction, dark: dark);
+    final dark = isDarkTheme(p.theme, systemDark: _platformBrightness == Brightness.dark);
+    final tokens = ChatTokens.build(p.direction, dark: dark, mono: isMonoTheme(p.theme));
     final lang = p.language ?? systemLanguage();
     currentLanguage = lang;
     SystemChrome.setSystemUIOverlayStyle((dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
@@ -117,8 +134,8 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
       navigatorKey: navigatorKey,
       scaffoldMessengerKey: messengerKey,
       theme: buildTheme(tokens),
-      locale: Locale(lang),
-      supportedLocales: [for (final l in kLanguages) Locale(l.code)],
+      locale: localeOf(lang),
+      supportedLocales: [for (final l in kLanguages) localeOf(l.code)],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       builder: (context, child) {
         // Font size setting (Appearance), on top of the system text scale.
@@ -180,6 +197,9 @@ class _RootState extends ConsumerState<_Root> {
       _syncLock(locked);
       // A username link that arrived while locked is handled once unlocked.
       if (!locked) unawaited(userLinks.drain());
+      if (!locked) unawaited(shareIn.drain());
+      // So does a call asked for from the phone's call history.
+      if (!locked) unawaited(systemCallBack.drain());
     });
     ref.listen(prefsProvider.select((p) => p.screenSecurity), (_, on) => unawaited(applyScreenSecurity(on)));
     ref.listen(
@@ -199,8 +219,15 @@ class _RootState extends ConsumerState<_Root> {
     if (!appState.ready) return Onboarding(defaultServer: appState.defaultServerUrl.isEmpty ? kDefaultServer : appState.defaultServerUrl);
     final pending = appState.pendingMnemonic;
     if (appState.account != null && pending != null && pending.isNotEmpty) {
-      // Account created but the recovery phrase was never confirmed: show it again.
-      return Onboarding(defaultServer: appState.defaultServerUrl, resumeAccount: appState.account, resumeMnemonic: pending, resumeSeedPassphrase: appState.seedPassphrase);
+      // Account created (or just recovered, with new words) but the recovery phrase was never
+      // confirmed: show it again.
+      return Onboarding(
+        defaultServer: appState.defaultServerUrl,
+        resumeAccount: appState.account,
+        resumeMnemonic: pending,
+        resumeSeedPassphrase: appState.seedPassphrase,
+        resumeReplaced: appState.mnemonicReplaced,
+      );
     }
     // Linked device or data from an older version: lock it with the password first.
     if (!appState.localProtected) return const DataLockScreen(protect: true);
@@ -209,7 +236,8 @@ class _RootState extends ConsumerState<_Root> {
     if (accountId != null && ref.watch(prefsProvider.select((p) => p.setupPending.contains(accountId)))) {
       return SetupScreen(accountId: accountId);
     }
-    return const HomeShell();
+    // Android: tells once about each app with accessibility access that can read the screen.
+    return const AccessibilityNotices(child: HomeShell());
   }
 }
 

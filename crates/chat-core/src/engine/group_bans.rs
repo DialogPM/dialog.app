@@ -57,6 +57,7 @@ impl Inner {
         self.require_admin(&gid)?;
         self.session()?.api.delete::<()>(&format!("/v1/groups/{gid}/bans/{account_id}"), None).await?;
         self.sync_group(&gid, None).await?;
+        self.readmit_removed(&gid, &[account_id.to_string()])?;
         self.group_info(conv_id)
     }
 }

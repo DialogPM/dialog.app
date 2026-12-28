@@ -136,7 +136,7 @@ fn issue(v: &Value, issue: &str) -> i64 {
 }
 
 async fn rate(c: &Client, stars: u8, video: bool, issues: &[&str], version: &str) -> chat_core::Result<()> {
-    let req = CallFeedbackRequest { stars, video, issues: issues.iter().map(|s| s.to_string()).collect(), version: Some(version.into()) };
+    let req = CallFeedbackRequest { stars, video, issues: issues.iter().map(|s| s.to_string()).collect(), version: Some(version.into()), stats: None };
     c.core.run(move |i| async move { i.send_call_feedback(req).await }).await
 }
 

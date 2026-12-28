@@ -777,3 +777,209 @@ async fn attachments_are_summarised_and_listed_without_their_ids() {
     }
     sql(&format!("DELETE FROM attachments WHERE id LIKE '{}%'", &tag[..30]));
 }
+
+/// A signed POST without a body to the admin API; returns the status.
+async fn admin_post(path: &str) -> u16 {
+    let ts = now_ms().to_string();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let message = format!("dialog-admin-v1\nPOST\n{path}\n{ts}\n{nonce}\n{}", hex::encode(Sha256::digest(b"")));
+    let key = SigningKey::from_bytes(&std::array::from_fn(|i| i as u8));
+    reqwest::Client::new()
+        .post(format!("{}{path}", server()))
+        .header("X-Admin-Key", b64(key.verifying_key().to_bytes()))
+        .header("X-Admin-Timestamp", &ts)
+        .header("X-Admin-Nonce", &nonce)
+        .header("X-Admin-Signature", b64(key.sign(message.as_bytes()).to_bytes()))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// POST /v1/admin/accounts/{id}/delete removes the account and what it owns, keeps its number
+/// retired without anything to restore it with, and leaves other accounts alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_deletes_an_account_for_good() {
+    if skip() {
+        return;
+    }
+    let _one = ONE_AT_A_TIME.lock().await;
+    let kept = Client::new("desktop");
+    let a = kept.register().await;
+    let gone = Client::new("android");
+    let b = gone.register().await;
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM devices WHERE account_id = '{b}'")), "1");
+
+    assert_eq!(admin_post("/v1/admin/accounts/not-an-id/delete").await, 400);
+    // The day's deleted accounts in the statistics, read from the numbers they leave behind.
+    let gone = |v: &Value| v["days"].as_array().unwrap().last().unwrap()["accounts_deleted"].as_i64().unwrap();
+    let (_, stats_before) = admin_get("/v1/admin/stats?days=2").await;
+    assert_eq!(admin_post(&format!("/v1/admin/accounts/{b}/delete")).await, 204);
+    let (_, stats_after) = admin_get("/v1/admin/stats?days=2").await;
+    assert_eq!(gone(&stats_after), gone(&stats_before) + 1, "one more account deleted today");
+    let own = |v: &Value| v["days"].as_array().unwrap().last().unwrap()["accounts_deleted_self"].as_i64().unwrap();
+    assert_eq!(own(&stats_after), own(&stats_before), "the operator's deletion is not the owner's");
+    assert_eq!(stats_after["days"][1]["accounts_deleted_inactive"], stats_before["days"][1]["accounts_deleted_inactive"]);
+
+    assert_eq!(admin_get(&format!("/v1/admin/accounts/{b}")).await.0, 404);
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM accounts WHERE id = '{b}'")), "0");
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM devices WHERE account_id = '{b}'")), "0");
+    // The number stays retired, and nothing is kept that a recovery phrase could restore.
+    assert_eq!(
+        sql(&format!(
+            "SELECT COUNT(*) FROM account_numbers WHERE account_id = '{b}' AND deleted_at IS NOT NULL \
+             AND recovery_public_key IS NULL AND identity_key IS NULL"
+        )),
+        "1"
+    );
+    // Deleting again: the account is unknown.
+    assert_eq!(admin_post(&format!("/v1/admin/accounts/{b}/delete")).await, 404);
+    // The other account is untouched.
+    assert_eq!(admin_get(&format!("/v1/admin/accounts/{a}")).await.0, 200);
+    assert_eq!(sql(&format!("SELECT COUNT(*) FROM devices WHERE account_id = '{a}'")), "1");
+    // An account its owner deletes from the app counts in both figures.
+    kept.core.run(|i| async move { i.delete_account(PASSWORD).await }).await.unwrap();
+    let (_, stats_own) = admin_get("/v1/admin/stats?days=2").await;
+    assert_eq!(own(&stats_own), own(&stats_after) + 1, "deleted by its owner");
+    assert_eq!(gone(&stats_own), gone(&stats_after) + 1);
+}
+
+/// `GET /v1/admin/groups/list` and `/v1/admin/groups/{id}`: each classic group with its creator,
+/// its members by number and username, its link and its public name; found by public name, by
+/// a member and by the start of its id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn groups_are_listed_with_their_creator_members_and_public_name() {
+    if skip() {
+        return;
+    }
+    let _one = ONE_AT_A_TIME.lock().await;
+    let (ana, bob) = (Client::new("desktop"), Client::new("android"));
+    let (a, b) = (ana.register().await, bob.register().await);
+    let tag = &uuid::Uuid::new_v4().simple().to_string()[..10];
+    let (ana_name, public_name) = (format!("ana_{tag}"), format!("club_{tag}"));
+    sql(&format!("UPDATE accounts SET username = '{ana_name}' WHERE id = '{a}'"));
+    let b_number = sql(&format!("SELECT number FROM accounts WHERE id = '{b}'"));
+    let now = now_ms();
+    let group = |created_at: i64, rules: &str| {
+        let id = uuid::Uuid::new_v4().to_string();
+        sql(&format!(
+            "INSERT INTO chat_groups (id, revision, metadata, created_by, created_at, only_admins_send) VALUES ('{id}', 1, 'x', '{a}', {created_at}, {rules})"
+        ));
+        id
+    };
+    let member = |g: &str, account: &str, role: &str, at: i64| {
+        sql(&format!("INSERT INTO group_members (group_id, account_id, role, joined_at, added_by) VALUES ('{g}', '{account}', '{role}', {at}, '{a}')"));
+    };
+    // A public group of two (link without approval, only admins write) and a plain one of one.
+    let open = group(now - 5_000, "1");
+    member(&open, &a, "admin", now - 5_000);
+    member(&open, &b, "member", now - 1_000);
+    sql(&format!(
+        "INSERT INTO group_invites (group_id, token_hash, approval, preview, created_by, created_at) VALUES ('{open}', UNHEX(SHA2('{open}', 256)), 0, 'p', '{a}', {now})"
+    ));
+    sql(&format!("INSERT INTO group_names (name, group_id, secret, created_by, created_at) VALUES ('{public_name}', '{open}', UNHEX(LEFT(SHA2('{open}', 256), 32)), '{a}', {now})"));
+    let plain = group(now - 9_000, "0");
+    member(&plain, &a, "admin", now - 9_000);
+
+    // By a member's username: both groups, the newer first.
+    let (status, v) = admin_get_owned(format!("/v1/admin/groups/list?query={ana_name}")).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["total"], 2);
+    let items = v["items"].as_array().unwrap();
+    assert_eq!([&items[0]["id"], &items[1]["id"]], [&Value::from(open.clone()), &Value::from(plain.clone())]);
+    let g = &items[0];
+    assert_eq!(g["creator_username"], ana_name.as_str());
+    assert_eq!(g["created_by"], a.as_str());
+    assert_eq!(g["public_name"], public_name.as_str());
+    assert_eq!((g["members"].as_i64(), g["admins"].as_i64()), (Some(2), Some(1)));
+    assert_eq!((g["invite_link"].as_bool(), g["invite_approval"].as_bool(), g["only_admins_send"].as_bool()), (Some(true), Some(false), Some(true)));
+    assert_eq!(g["last_joined_at"], now - 1_000);
+    assert!(g.get("metadata").is_none() && g.get("member_list").is_none(), "the list carries no metadata and no members: {g}");
+    assert_eq!((items[1]["public_name"].is_null(), items[1]["invite_link"].as_bool(), items[1]["members"].as_i64()), (true, Some(false), Some(1)));
+
+    // By the other member's number: only the group they are in. By part of the public name,
+    // with or without the @; by the start of the id. The filters keep the public one.
+    for query in [b_number.clone(), public_name[2..].to_string(), format!("%40{public_name}"), open[..8].to_string()] {
+        let (status, v) = admin_get_owned(format!("/v1/admin/groups/list?query={query}")).await;
+        assert_eq!(status, 200, "{query}: {v}");
+        let ids: Vec<&str> = v["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert!(ids.contains(&open.as_str()) && !ids.contains(&plain.as_str()), "{query}: {ids:?}");
+    }
+    for filter in ["public", "link"] {
+        let (status, v) = admin_get_owned(format!("/v1/admin/groups/list?query={ana_name}&filter={filter}")).await;
+        assert_eq!((status, v["total"].as_i64()), (200, Some(1)), "{filter}: {v}");
+        assert_eq!(v["items"][0]["id"], open.as_str());
+    }
+    assert_eq!(admin_get("/v1/admin/groups/list?filter=secret").await.0, 400);
+    // Without a query: every group, a page at a time, with the total of them all.
+    let (status, page) = admin_get("/v1/admin/groups/list?limit=1").await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert!(page["total"].as_i64().unwrap() >= 2);
+
+    // The detail: the same row plus the members, oldest first.
+    let (status, d) = admin_get_owned(format!("/v1/admin/groups/{open}")).await;
+    assert_eq!(status, 200, "{d}");
+    assert_eq!(d["public_name"], public_name.as_str());
+    let members = d["member_list"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!((members[0]["account_id"].as_str(), members[0]["role"].as_str(), members[0]["username"].as_str()), (Some(a.as_str()), Some("admin"), Some(ana_name.as_str())));
+    assert_eq!((members[1]["number"].as_str(), members[1]["role"].as_str(), members[1]["username"].is_null()), (Some(b_number.as_str()), Some("member"), true));
+    assert_eq!(admin_get_owned(format!("/v1/admin/groups/{}", uuid::Uuid::new_v4())).await.0, 404);
+    assert_eq!(admin_get("/v1/admin/groups/nope").await.0, 400);
+
+    // The statistics still answer on their own path.
+    assert_eq!(admin_get("/v1/admin/groups?days=7").await.0, 200);
+    // A group whose creator is gone stays listed, without a creator.
+    sql(&format!("UPDATE chat_groups SET created_by = '{}' WHERE id = '{plain}'", uuid::Uuid::new_v4()));
+    let (_, d) = admin_get_owned(format!("/v1/admin/groups/{plain}")).await;
+    assert!(d["creator_number"].is_null() && d["creator_username"].is_null(), "{d}");
+}
+
+/// An abuse report in the admin API: the list has its reason, comment and message count, and
+/// the report itself has the messages the reporter chose to send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn report_details() {
+    if skip() {
+        return;
+    }
+    let reporter = Client::new("desktop");
+    let r = reporter.register().await;
+    let reported = Client::new("android");
+    let a = reported.register().await;
+    let target = a.clone();
+    reporter
+        .core
+        .run(move |i| async move { i.report_spam(&target, false, Some("harassment"), Some("  keeps writing  "), true).await })
+        .await
+        .unwrap();
+
+    let find = |v: &Value| v["items"].as_array().unwrap().iter().find(|x| x["reporter_account_id"] == r.as_str()).cloned();
+    let (status, v) = admin_get("/v1/admin/reports?status=open&limit=500").await;
+    assert_eq!(status, 200, "{v}");
+    let item = find(&v).expect("the report is listed");
+    assert_eq!(item["reported_account_id"], a.as_str());
+    assert_eq!(item["reason"], "harassment");
+    assert_eq!(item["comment"], "keeps writing");
+    // The two never wrote to each other: nothing to send.
+    assert_eq!(item["message_count"], 0);
+    let id = item["id"].as_i64().unwrap();
+
+    // Messages as the server stores them after checking a report that had some.
+    sql(&format!(
+        "UPDATE spam_reports SET messages = '[{{\"from_reporter\":false,\"sent_at\":1790000000000,\"kind\":\"text\",\"text\":\"hi\"}},{{\"from_reporter\":true,\"sent_at\":1790000001000,\"kind\":\"image\",\"text\":\"\"}}]' WHERE id = {id}"
+    ));
+    let (_, v) = admin_get("/v1/admin/reports?status=open&limit=500").await;
+    assert_eq!(find(&v).unwrap()["message_count"], 2);
+    let (status, detail) = admin_get(&format!("/v1/admin/reports/{id}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["comment"], "keeps writing");
+    assert_eq!(detail["details_expired"], false);
+    let messages = detail["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0], serde_json::json!({"from_reporter": false, "sent_at": 1_790_000_000_000i64, "kind": "text", "text": "hi"}));
+    assert_eq!(messages[1]["kind"], "image");
+
+    assert_eq!(admin_get("/v1/admin/reports/999999999").await.0, 404);
+}

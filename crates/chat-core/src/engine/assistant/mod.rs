@@ -353,6 +353,7 @@ impl Inner {
         let c = all.iter_mut().find(|c| c.connector.id == req.id).ok_or_else(|| CoreError::not_found("connector not found"))?;
         let t = c.connector.tools.iter_mut().find(|t| t.name == req.tool).ok_or_else(|| CoreError::not_found("tool not found"))?;
         t.permission = req.permission;
+        t.owner_set = true;
         let view = c.connector.clone();
         self.assistant_store_connectors(&all)?;
         Ok(view)

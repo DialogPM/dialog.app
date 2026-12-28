@@ -135,6 +135,7 @@ class _PromptCardState extends State<PromptCard> {
 
     Widget note(String placeholder) => TextField(
           key: const ValueKey('prompt-text'),
+          enableIMEPersonalizedLearning: imePersonalizedLearning,
           controller: _text,
           enabled: !_busy,
           minLines: 1,

@@ -110,7 +110,7 @@ Transcript buildTranscript(Conversation conv, List<Message> messages, String lan
     if (q != null) {
       // The core names us "You" in quotes.
       final who = q.senderName == 'You' ? t('common.you') : q.senderName;
-      parts.add('> $who: ${_oneLine((q.text?.isNotEmpty ?? false) ? q.text! : kindLabel(q.kind, lang))}');
+      parts.add('> $who: ${_oneLine((q.text?.isNotEmpty ?? false) ? q.text! : kindLabel(q.kind, lang, note: q.note))}');
     }
     if (m.forwarded) parts.add('(${t('message.forwarded')})');
     // A view-once text: its placeholder, never its text (the core never hands it out here).
@@ -125,7 +125,7 @@ Transcript buildTranscript(Conversation conv, List<Message> messages, String lan
         parts.add('[${t(kind == 'voice' ? 'retention.voiceExpired' : 'retention.mediaExpired')}]');
         continue;
       }
-      final label = kindLabel(kind, lang);
+      final label = kindLabel(kind, lang, note: a.note);
       final named = kind == 'file' && a.fileName.isNotEmpty;
       if (!withMedia) {
         // Documents are known by their name; a photo's file name says nothing.
@@ -144,7 +144,7 @@ Transcript buildTranscript(Conversation conv, List<Message> messages, String lan
       parts.add('[${t('kinds.location')}: ${place.isNotEmpty ? '$place, ' : ''}${loc.lat}, ${loc.lng}]');
     }
     for (final c in m.contacts) {
-      parts.add('[${t('kinds.contact')}: ${c.name}, ${formatAccountNumber(c.number)}]');
+      parts.add('[${t('kinds.contact')}: ${c.name}, ${formatAccountNumber(c.number).replaceAll('\u00a0', ' ')}]');
     }
     final poll = m.poll;
     if (poll != null) {

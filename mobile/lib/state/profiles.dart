@@ -13,14 +13,22 @@ import 'dart:async';
 import '../app/globals.dart';
 import '../core/backend.dart' show parseError;
 import '../core/models.dart';
+import '../services/media.dart' show wipeAppTemp;
 import '../services/notifications.dart';
 import 'actions.dart';
 import 'calls.dart';
 import 'dnd.dart';
+import 'notification_profiles.dart';
 import 'group_calls.dart';
+import 'call_links.dart' show resetCallLinks;
+import 'chat_background.dart';
+import 'call_log.dart';
 import 'notices.dart';
+import 'auto_answer.dart' show resetAutoAnswer;
 import 'push_handling.dart' show onPushSessionEnded;
 import 'store.dart';
+import 'video_note_drafts.dart' show videoNoteDrafts;
+import 'voice_drafts.dart' show voiceDrafts;
 
 /// Name shown for a saved account ([fallback] when it has none, e.g. "Account").
 String profileName(ProfileCard p, String fallback) {
@@ -45,6 +53,8 @@ bool isOnlyDevice(List<DeviceInfo> devices) => !devices.any((d) => !d.current);
 /// told), group calls and the notifications of that account.
 Future<void> _endSessionUi() async {
   onPushSessionEnded();
+  // Auto-answer belongs to this account: the next one says whether it is on.
+  resetAutoAnswer();
   try {
     await hangUp();
   } catch (_) {}
@@ -61,8 +71,12 @@ Future<void> reloadAfterProfileSwitch({required bool opened}) async {
   // Drops every page and value of the previous session (the root shows the splash meanwhile).
   store.set((_) => const AppData());
   applyDnd(0);
+  applyProfiles(const NotificationProfiles());
   // The other account's notices must not show for a moment under this one.
   resetNotices();
+  resetCallLog();
+  resetCallLinks();
+  resetChatBackgrounds();
   try {
     final s = await backend.getState();
     store.set((d) => d.copyWith(appState: s));
@@ -78,10 +92,39 @@ Future<void> reloadAfterProfileSwitch({required bool opened}) async {
   }
 }
 
-/// Opens a saved account with its password (throws on a wrong one; nothing changes then).
+/// The app lock was opened, with a password or with biometrics. [closed]: that password deleted
+/// the open account (chat-core guard.rs); the app goes back to the start screen. Either way the
+/// notifications shown so far are cleared first.
+Future<void> appLockOpened({required bool closed}) async {
+  await Notifications.instance.clearShown();
+  if (!closed) {
+    unlockApp();
+    return;
+  }
+  final id = appData.appState?.account?.accountId;
+  // The core has already replaced the account with a blank one and says nothing of it: the
+  // calls, the notifications and the background connection of the account end here.
+  await _endSessionUi();
+  // What the app itself kept of it: drafts, decrypted temporary files, its id in the settings.
+  voiceDrafts.value = const {};
+  videoNoteDrafts.value = const {};
+  try {
+    await wipeAppTemp();
+  } catch (_) {}
+  if (id != null) prefsNotifier.forgetAccount(id);
+  await reloadAfterProfileSwitch(opened: false);
+}
+
+/// Opens a saved account with its password (throws on a wrong one; nothing changes then). The
+/// notifications shown so far are cleared whatever the answer: the emergency password may be
+/// answered as a wrong one (chat-core profiles.rs).
 /// [remember]: also turn on "remember the password on this phone" for it.
 Future<void> openProfile(String id, String password, {bool remember = false}) async {
-  await backend.openProfile(id: id, password: password, remember: remember);
+  try {
+    await backend.openProfile(id: id, password: password, remember: remember);
+  } finally {
+    await Notifications.instance.clearShown();
+  }
   await reloadAfterProfileSwitch(opened: true);
 }
 
@@ -121,9 +164,14 @@ Future<bool> quickSwitch(ProfileCard p) async {
   return true;
 }
 
-/// Opens a saved account (also a hidden one) by its full number and password.
+/// Opens a saved account (also a hidden one) by its full number and password. Clears the
+/// notifications like [openProfile].
 Future<void> openProfileByNumber(String number, String password) async {
-  await backend.openProfileByNumber(number: number, password: password);
+  try {
+    await backend.openProfileByNumber(number: number, password: password);
+  } finally {
+    await Notifications.instance.clearShown();
+  }
   await reloadAfterProfileSwitch(opened: true);
 }
 

@@ -1,4 +1,4 @@
-// Chat list: header, search (chats + messages), filter chips, rows (long press = menu).
+// Chat list: header, search (chats + messages), filter chips, rows (long press = menu, swipe = quick actions).
 
 import '../bots/bot_widgets.dart';
 import 'dart:async';
@@ -10,10 +10,15 @@ import '../../app/globals.dart';
 import '../../app/nav.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
+import '../../state/chat_folders.dart';
 import '../../state/dnd.dart';
+import '../../state/nearby.dart';
+import '../../state/notification_profiles.dart';
+import '../settings/profiles.dart' show toggleProfile;
 import '../../state/notices.dart';
 import '../../state/prefs.dart';
 import '../../state/store.dart';
+import '../../state/unread.dart';
 import '../../theme/app_theme.dart';
 import '../../util/format.dart';
 import '../../widgets/alias_label.dart';
@@ -23,11 +28,14 @@ import '../../widgets/official_badge.dart';
 import '../../state/actions.dart';
 import '../../widgets/ui.dart';
 import 'chat_actions.dart';
+import 'folders.dart';
 import 'starred_page.dart';
+import 'swipe_row.dart';
 import '../conversation/assistant.dart' show AssistantModePill;
 import '../conversation/transfer_bar.dart';
 import '../conversation/view_once_bubble.dart' show viewOnceLabel;
 import '../groups/invite_pages.dart';
+import '../nearby/nearby_widgets.dart';
 import '../prompts/prompt_card.dart' show promptPreview;
 import '../polls/poll_card.dart' show pollPreview;
 
@@ -48,8 +56,25 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
   final _search = TextEditingController();
   String get _q => _search.text.trim().toLowerCase();
 
+  // The tabs follow the chat folders (changed here, in Settings or on another device).
+  void _foldersChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// The chats shown under "Nearby": only while there is no internet (state/nearby.dart).
+  bool _near(Conversation c) => nearbyState.value.offline && nearbyState.value.isNear(c);
+
+  @override
+  void initState() {
+    super.initState();
+    chatFolders.addListener(_foldersChanged);
+    nearbyState.addListener(_foldersChanged);
+  }
+
   @override
   void dispose() {
+    chatFolders.removeListener(_foldersChanged);
+    nearbyState.removeListener(_foldersChanged);
     _search.dispose();
     super.dispose();
   }
@@ -68,6 +93,7 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
       SheetAction(label: context.t('invite.joinTitle'), icon: 'link', onTap: () => openJoinLink(context)),
       SheetAction(label: context.t('star.title'), icon: 'star', onTap: () => openStarred(context)),
       SheetAction(label: context.t('chats.filter.archived'), icon: 'archive', onTap: () => store.set((d) => d.copyWith(chatFilter: 'archived'))),
+      SheetAction(label: context.t('mobile.lockNow'), icon: 'lock', hidden: !canLockNow, onTap: lockNow),
       SheetAction(label: context.t('settings.title'), icon: 'gear', onTap: () => openSettingsSection('account')),
     ]);
   }
@@ -80,33 +106,54 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
     final dndUntil = ref.watch(prefsProvider.select((p) => p.dndUntil));
     final q = _q;
     // Empty direct chats are not listed until they have a message; a search still finds them.
-    final all = q.isNotEmpty ? conversations.values : conversations.values.where((c) => !c.isEmptyChat);
+    // A call link's group is listed with the calls instead (features/calls/call_links.dart).
+    final all = (q.isNotEmpty ? conversations.values : conversations.values.where((c) => !c.isEmptyChat)).where((c) => !c.callLink);
     final archivedCount = all.where((c) => c.archived).length;
-    final unreadCount = all.where((c) => !c.archived && c.unreadCount > 0).length;
     final requestCount = all.where((c) => c.isRequest).length;
+    final folders = chatFolders.value;
+    // A filter left pointing to a folder removed (here or on another device) shows everything.
+    final folder = folderOfFilter(filter, folders.folders);
+    final current = filter.startsWith('folder:') && folder == null ? 'all' : filter;
+    final now = DateTime.now().millisecondsSinceEpoch;
     Iterable<Conversation> out;
     if (q.isNotEmpty) {
       final digits = q.replaceAll(' ', '');
-      out = all.where((c) => c.title.toLowerCase().contains(q) || (c.peerNumber?.contains(digits) ?? false));
-    } else if (filter == 'archived') {
+      // Note to Self is found by its name in English too, and comes first (sorted below).
+      out = all.where((c) => c.title.toLowerCase().contains(q) || (c.noteToSelf && 'note to self'.contains(q)) || (c.peerNumber?.contains(digits) ?? false));
+    } else if (current == 'archived') {
       out = all.where((c) => c.archived);
-    } else if (filter == 'unread') {
-      out = all.where((c) => !c.archived && c.unreadCount > 0);
-    } else if (filter == 'groups') {
-      out = all.where((c) => !c.archived && c.isGroup);
-    } else if (filter == 'requests') {
+    } else if (current == 'requests') {
       out = all.where((c) => c.isRequest);
+    } else if (folder != null) {
+      out = all.where((c) => inFolder(folder, c, now: now));
     } else {
       out = all.where((c) => !c.archived);
     }
-    final list = sortConversations(out);
+    final sorted = sortConversations(out);
+    final list = q.isEmpty ? sorted : [...sorted.where((c) => c.noteToSelf), ...sorted.where((c) => !c.noteToSelf)];
 
-    Widget chip(String key, [int count = 0]) {
-      final active = filter == key;
+    final near = q.isEmpty ? list.where(_near).toList() : const <Conversation>[];
+    final far = near.isEmpty ? list : list.where((c) => !_near(c)).toList();
+    Widget row(Conversation c, {bool nearby = false}) =>
+        SwipeChatRow(key: ValueKey(c.id), conv: c, child: ChatListItem(conv: c, nearby: nearby));
+    // What stands above the chats out of range: the ones nearby and the two labels.
+    final top = <Widget>[
+      if (near.isNotEmpty) ...[
+        NearbyLabel(key: const ValueKey('nearby-label'), count: near.length),
+        for (final c in near) row(c, nearby: true),
+        if (far.isNotEmpty) SectionLabel(context.t('mobile.nearby.outOfRange'), key: const ValueKey('nearby-far')),
+      ],
+    ];
+
+    Widget chip(String key, String label, [int count = 0]) {
+      final active = current == key;
+      final f = folderOfFilter(key, folders.folders);
       return Padding(
         padding: const EdgeInsets.only(right: 6),
         child: Tap(
           onTap: () => store.set((d) => d.copyWith(chatFilter: key)),
+          // A folder's tab: long press edits it.
+          onLongPress: f == null ? null : () => openFolderEditor(context, folder: f),
           color: active ? t.accentSoft : t.sunk,
           radius: t.chipRadius(32),
           child: Container(
@@ -114,7 +161,7 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
             padding: const EdgeInsets.symmetric(horizontal: 13),
             alignment: Alignment.center,
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(context.t('chats.filter.$key'), style: ts(13.5, weight: 600, color: active ? t.accentText : t.muted)),
+              Text(label, style: ts(13.5, weight: 600, color: active ? t.accentText : t.muted)),
               if (count > 0) ...[
                 const SizedBox(width: 6),
                 Text('$count', style: ts(11.5, weight: 600, color: (active ? t.accentText : t.muted).withValues(alpha: .75))),
@@ -149,8 +196,34 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
             ),
             const SizedBox(width: 6),
           ],
+          // The notification profile on (state/notification_profiles.dart): tapping turns it off.
+          ValueListenableBuilder<NotificationProfiles>(
+            valueListenable: notificationProfiles,
+            builder: (context, st, _) {
+              final p = activeProfile(st);
+              if (p == null || st.active == null) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsetsDirectional.only(end: 6),
+                child: Tooltip(
+                  message: '${context.t('notifProfiles.on')} · ${profileUntilText(st.active!.until)}',
+                  child: Tap(
+                    onTap: () => unawaited(toggleProfile(context, p)),
+                    color: t.accentSoft,
+                    radius: BorderRadius.circular(999),
+                    semanticLabel: context.t('notifProfiles.turnOff'),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      child: Text(profileLabel(p), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12, weight: 650, color: t.accentText)),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
           const NoticesBell(),
-          IconBtn('edit', size: 38, iconSize: 19, tooltip: context.t('newChat.title'), onPressed: openNewChat),
+          const SizedBox(width: 4),
+          // The one action to find at a glance: filled and round, unlike its neighbours.
+          IconBtn('plus', size: 38, iconSize: 21, round: true, bg: t.accent, color: t.onAccent, tooltip: context.t('newChat.title'), onPressed: openNewChat),
           const SizedBox(width: 4),
           IconBtn('more', size: 38, iconSize: 19, tooltip: context.t('common.more'), onPressed: _more),
         ]),
@@ -166,28 +239,43 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
             children: [
-              chip('all'),
+              chip('all', context.t('chats.filter.all')),
               // Message requests get their own filter while there are any (they also stay in "all").
-              if (requestCount > 0 || filter == 'requests') chip('requests', requestCount),
-              chip('unread', unreadCount),
-              chip('groups'),
-              chip('archived', archivedCount),
+              if (requestCount > 0 || current == 'requests') chip('requests', context.t('chats.filter.requests'), requestCount),
+              // The user's folders (state/chat_folders.dart; the starting ones are Unread and Groups).
+              for (final f in folders.folders)
+                chip('folder:${f.id}', '${f.emoji != null ? '${f.emoji} ' : ''}${folderName(f, context.t)}', folderUnread(f, all, now: now)),
+              chip('archived', context.t('chats.filter.archived'), archivedCount),
+              if (folders.folders.length < folders.max)
+                Tooltip(
+                  message: context.t('folders.new'),
+                  child: Tap(
+                    onTap: () => openFolderEditor(context),
+                    color: t.sunk,
+                    radius: t.chipRadius(32),
+                    semanticLabel: context.t('folders.new'),
+                    child: Container(height: 32, width: 38, alignment: Alignment.center, child: AppIcon('plus', size: 15, color: t.muted)),
+                  ),
+                ),
             ],
           ),
         )
       else
         const SizedBox(height: 8),
+      if (q.isEmpty) const NearbyNotice(),
       Expanded(
         child: q.isNotEmpty
             ? _SearchResults(query: q, conversations: list)
             : list.isEmpty
-                ? _EmptyList(filter: filter)
+                ? _EmptyList(filter: current)
                 : ListView.builder(
                     padding: const EdgeInsets.only(bottom: 8),
-                    itemCount: list.length + 1,
-                    itemBuilder: (context, i) => i == list.length
-                        ? const LockNote(padding: EdgeInsets.fromLTRB(20, 18, 20, 8))
-                        : ChatListItem(key: ValueKey(list[i].id), conv: list[i]),
+                    itemCount: top.length + far.length + 1,
+                    itemBuilder: (context, i) => i < top.length
+                        ? top[i]
+                        : i == top.length + far.length
+                            ? const LockNote(padding: EdgeInsets.fromLTRB(20, 18, 20, 8))
+                            : row(far[i - top.length]),
                   ),
       ),
       const TransferBar(),
@@ -305,7 +393,7 @@ class _EmptyList extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
       child: Column(children: [
-        Text(context.t('chats.empty.$filter'), textAlign: TextAlign.center, style: ts(14, color: t.muted)),
+        Text(context.t(filter.startsWith('folder:') ? 'chats.empty.folder' : 'chats.empty.$filter'), textAlign: TextAlign.center, style: ts(14, color: t.muted)),
         if (filter != 'all') ...[
           const SizedBox(height: 10),
           LinkBtn(label: context.t('chats.showAll'), onPressed: () => store.set((d) => d.copyWith(chatFilter: 'all'))),
@@ -343,13 +431,16 @@ String? typingText(BuildContext context, Conversation conv, Map<String, TypingEn
 }
 
 class ChatListItem extends ConsumerWidget {
-  const ChatListItem({super.key, required this.conv, this.onTap, this.showPreviewOf});
+  const ChatListItem({super.key, required this.conv, this.onTap, this.showPreviewOf, this.nearby = false});
 
   final Conversation conv;
   final VoidCallback? onTap;
 
   /// Search result: show this message instead of the last one.
   final (Message, String)? showPreviewOf;
+
+  /// The contact's phone is near: the mark on the avatar.
+  final bool nearby;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -361,6 +452,7 @@ class ChatListItem extends ConsumerWidget {
     final muted = conv.isMuted();
     final last = conv.lastMessage;
     final unread = conv.unreadCount;
+    final isUnread = conv.isUnread;
     // A chat that started through an alias: "via @alias" (ours) or "@alias" (theirs).
     final aliasTag = aliasTagText(context, conv);
 
@@ -374,7 +466,7 @@ class ChatListItem extends ConsumerWidget {
       final prefix = m.outgoing ? '${context.t('common.you')}: ' : conv.isGroup ? '${isolate(m.senderName)}: ' : '';
       final text = m.isViewOnce
           ? viewOnceLabel(m.kind, lang)
-          : previewText(m.kind, m.text, lang, mediaExpired: m.attachments.any((a) => a.isExpired));
+          : previewText(m.kind, m.text, lang, mediaExpired: m.attachments.any((a) => a.isExpired), note: m.isVideoNote);
       preview = TextSpan(children: [TextSpan(text: prefix), ..._highlight(text, sp.$2, t.ink)]);
     } else if (typing != null) {
       preview = TextSpan(text: typing, style: ts(14, weight: 600, color: t.accentText));
@@ -396,7 +488,7 @@ class ChatListItem extends ConsumerWidget {
                       ? promptPreview(last.text)
                       : last.poll
                           ? pollPreview(last.text)
-                          : previewText(last.kind, last.text, lang, mediaExpired: last.mediaExpired);
+                          : previewText(last.kind, last.text, lang, mediaExpired: last.mediaExpired, note: last.note);
       final prefix = conv.isGroup && !last.deleted && last.kind != 'system' && !last.outgoing && (last.senderName?.isNotEmpty ?? false)
           ? '${last.senderName!.split(' ').first}: '
           : '';
@@ -417,7 +509,7 @@ class ChatListItem extends ConsumerWidget {
       preview = const TextSpan(text: '');
     }
 
-    return Padding(
+    final row = Padding(
       padding: EdgeInsets.symmetric(horizontal: t.rowMx),
       child: Tap(
         radius: BorderRadius.circular(t.rowRadius),
@@ -426,12 +518,13 @@ class ChatListItem extends ConsumerWidget {
         padding: EdgeInsets.symmetric(horizontal: t.rowPx, vertical: 11),
         child: Row(children: [
           Stack(clipBehavior: Clip.none, children: [
-            Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 50, group: conv.isGroup, bot: conv.bot != null),
+            Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 50, group: conv.isGroup, bot: conv.bot != null, note: conv.noteToSelf),
             // Disappearing messages on (like other messengers): visible before opening the chat.
             if (conv.disappearingSeconds > 0)
               Positioned(
                 right: -2,
-                bottom: -2,
+                top: nearby ? -2 : null,
+                bottom: nearby ? null : -2,
                 child: Semantics(
                   label: context.t('disappearing.title'),
                   child: Container(
@@ -442,6 +535,7 @@ class ChatListItem extends ConsumerWidget {
                   ),
                 ),
               ),
+            if (nearby) const Positioned(right: -2, bottom: -2, child: NearbyMark()),
           ]),
           const SizedBox(width: 13),
           Expanded(
@@ -464,7 +558,7 @@ class ChatListItem extends ConsumerWidget {
                 ),
                 if (time != null) ...[
                   const SizedBox(width: 6),
-                  Text(formatListTime(time, lang), style: ts(12, weight: unread > 0 ? 700 : 500, color: unread > 0 ? t.accentText : t.faint)),
+                  Text(formatListTime(time, lang), style: ts(12, weight: isUnread ? 700 : 500, color: isUnread ? t.accentText : t.faint)),
                 ],
               ]),
               const SizedBox(height: 3),
@@ -506,6 +600,19 @@ class ChatListItem extends ConsumerWidget {
                     alignment: Alignment.center,
                     child: Text(unread > 99 ? '99+' : '$unread', style: ts(11.5, weight: 700, color: muted ? t.pane : t.onAccent, height: 1)),
                   ),
+                ]
+                // Marked unread by hand: nothing to count.
+                else if (isUnread && sp == null) ...[
+                  const SizedBox(width: 5),
+                  Semantics(
+                    label: context.t('chats.filter.unread'),
+                    child: Container(
+                      key: const ValueKey('unread-dot'),
+                      width: 12,
+                      height: 12,
+                      decoration: BoxDecoration(color: muted ? t.faint : t.accent, shape: BoxShape.circle),
+                    ),
+                  ),
                 ],
               ]),
               // Our virtual assistant's state here (normally only known on the desktop running it).
@@ -517,6 +624,13 @@ class ChatListItem extends ConsumerWidget {
           ),
         ]),
       ),
+    );
+    // Style "Monocrom": a hairline under each row.
+    if (!t.rowLine) return row;
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: t.line))),
+      child: row,
     );
   }
 }
@@ -651,6 +765,8 @@ class _SearchResultsState extends ConsumerState<_SearchResults> {
         SectionLabel(context.t('mobile.searchAccount')),
         BotFoundRow(bot: _bot!),
       ],
+      // Never written to yet: offered at the top, like in "New chat".
+      if (matchesNoteToSelf(widget.query, context.t('noteToSelf.title')) && !widget.conversations.any((c) => c.noteToSelf)) const NoteToSelfRow(),
       if (widget.conversations.isNotEmpty) SectionLabel(context.t('chats.searchChats')),
       for (final c in widget.conversations) ChatListItem(conv: c),
       if (msgs.isNotEmpty) SectionLabel(context.t('chats.searchMessages')),
@@ -732,6 +848,37 @@ class _FoundAccountRowState extends State<_FoundAccountRow> {
           ],
         ]),
       ),
+    );
+  }
+}
+
+/// Whether a search matches "Note to Self" (in the app's language, or in English).
+bool matchesNoteToSelf(String query, String title) {
+  final q = query.trim().toLowerCase();
+  return q.isNotEmpty && (title.toLowerCase().contains(q) || 'note to self'.contains(q));
+}
+
+/// "Note to Self": a conversation with ourselves, synced to our own linked devices only.
+class NoteToSelfRow extends StatelessWidget {
+  const NoteToSelfRow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tk;
+    return Tap(
+      key: const ValueKey('note-to-self'),
+      onTap: () => openNoteToSelf(),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(children: [
+        Avatar(name: context.t('noteToSelf.title'), seed: 'note-to-self', size: 44, note: true),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(context.t('noteToSelf.title'), style: ts(15, weight: 650, color: t.ink)),
+            Text(context.t('noteToSelf.hint'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(13, color: t.muted)),
+          ]),
+        ),
+      ]),
     );
   }
 }

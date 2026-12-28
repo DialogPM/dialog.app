@@ -1,5 +1,6 @@
 // Full-screen lock shown when the app lock is enabled (app start, or back from the background
-// after 5 minutes). Unlocks with biometrics when available, or with the account password.
+// after 5 minutes). Unlocks with the account password, or with biometrics when the user turned
+// that on for this account (Settings > Privacy).
 
 import 'dart:async';
 
@@ -9,7 +10,7 @@ import 'package:local_auth/local_auth.dart';
 import '../../app/globals.dart';
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart';
-import '../../state/profiles.dart' show reloadAfterProfileSwitch;
+import '../../state/profiles.dart' show appLockOpened;
 import '../../theme/app_theme.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
@@ -33,7 +34,7 @@ class _LockScreenState extends State<LockScreen> {
   @override
   void initState() {
     super.initState();
-    if (isMobilePlatform) unawaited(_initBiometrics());
+    if (isMobilePlatform && _biometricsAllowed) unawaited(_initBiometrics());
   }
 
   @override
@@ -41,6 +42,13 @@ class _LockScreenState extends State<LockScreen> {
     _password.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  /// Biometrics open the lock only where the user chose so (off by default): otherwise anyone
+  /// with a fingerprint or face enrolled on the phone would get past the password.
+  bool get _biometricsAllowed {
+    final id = appData.appState?.account?.accountId;
+    return id != null && prefs.biometricAccounts.contains(id);
   }
 
   Future<void> _initBiometrics() async {
@@ -53,13 +61,12 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   Future<void> _biometric() async {
+    if (!_biometricsAllowed) return;
     try {
       final ok = await _auth.authenticate(localizedReason: tr('mobile.biometricReason'), biometricOnly: true);
-      if (ok) {
-        // The user is there: the count of wrong passwords starts again (chat-core guard.rs).
-        unawaited(backend.appLockBiometricOk().catchError((_) {}));
-        unlockApp();
-      }
+      // The count of wrong passwords (chat-core guard.rs) is left as it is: only the right
+      // password starts it again.
+      if (ok) await appLockOpened(closed: false);
     } catch (_) {}
   }
 
@@ -72,13 +79,9 @@ class _LockScreenState extends State<LockScreen> {
     try {
       // Also checks the emergency password and counts wrong ones (chat-core guard.rs).
       final r = await backend.appLockUnlock(_password.text);
-      if (r.closed) {
-        // The open account was deleted: back to the start screen.
-        await reloadAfterProfileSwitch(opened: false);
-        return;
-      }
-      if (r.unlocked) {
-        unlockApp();
+      if (r.closed || r.unlocked) {
+        // Closed: the open account was deleted, back to the start screen.
+        await appLockOpened(closed: r.closed);
         return;
       }
       setState(() => _error = tr('lock.wrongPassword'));

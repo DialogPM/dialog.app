@@ -10,6 +10,8 @@ import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../state/notices.dart';
 import '../../state/profiles.dart';
+import '../../state/actions.dart' show lockNow;
+import '../../state/prefs.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_icon.dart';
@@ -18,6 +20,8 @@ import '../../widgets/dialogs.dart';
 import '../../widgets/official_badge.dart';
 import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
+import '../../services/user_links.dart';
+import 'invite_friends.dart';
 import 'logout.dart';
 
 const kSettingsSections = <(String key, String icon)>[
@@ -25,12 +29,75 @@ const kSettingsSections = <(String key, String icon)>[
   ('privacy', 'lock'),
   ('notifications', 'bell'),
   ('devices', 'devices'),
-  ('chats', 'chat'),
+  ('general', 'gear'),
+  ('proxy', 'server'),
   ('bots', 'bot'),
-  ('appearance', 'palette'),
-  ('language', 'lang'),
   ('about', 'info'),
 ];
+
+/// What the "general" row of the menu opens (SettingsGeneralPage): the sections about how the
+/// app looks and behaves rather than about the account.
+const kGeneralSections = <(String key, String icon)>[
+  ('chats', 'chat'),
+  ('appearance', 'palette'),
+  ('language', 'lang'),
+];
+
+/// Title of a row of the menu; the "general" row carries the name of the settings themselves.
+String settingsSectionTitle(BuildContext context, String key) => context.t(key == 'general' ? 'settings.title' : 'settings.$key.title');
+
+/// One section of the menu: icon tile, title and a one-line hint.
+class _SectionRow extends StatelessWidget {
+  const _SectionRow({required this.section, required this.icon, required this.hint});
+  final String section;
+  final String icon;
+  final String hint;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tk;
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: t.rowMx),
+      child: Tap(
+        onTap: () => openSettingsSection(section),
+        radius: BorderRadius.circular(t.rowRadius),
+        padding: EdgeInsets.symmetric(horizontal: t.rowPx, vertical: 11),
+        child: Row(children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(color: t.sunk, borderRadius: BorderRadius.circular(11)),
+            child: Center(child: AppIcon(icon, size: 19, color: t.accentText)),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(settingsSectionTitle(context, section), style: ts(15, weight: 600, color: t.ink)),
+              Text(hint, maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: t.muted)),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// The "general" page: conversations, appearance and language, each opening its own section.
+class SettingsGeneralPage extends StatelessWidget {
+  const SettingsGeneralPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final language = kLanguages.firstWhere((l) => l.code == context.lang, orElse: () => kLanguages.first).label;
+    return PaneScaffold(
+      header: PaneHeader(title: context.t('settings.title')),
+      body: ListView(padding: const EdgeInsets.symmetric(vertical: 12), children: [
+        for (final (key, icon) in kGeneralSections)
+          _SectionRow(section: key, icon: icon, hint: key == 'language' ? language : context.t('settings.$key.hint')),
+      ]),
+    );
+  }
+}
 
 /// Number of linked devices (for the "N active sessions" hint).
 final deviceCountProvider = FutureProvider<int?>((ref) async {
@@ -53,7 +120,7 @@ class SettingsMenu extends ConsumerWidget {
     final devices = ref.watch(deviceCountProvider).value;
     String hint(String key) {
       if (key == 'devices' && devices != null) return context.t('settings.devices.sessions', count: devices);
-      if (key == 'language') return kLanguages.firstWhere((l) => l.code == context.lang, orElse: () => kLanguages.first).label;
+      if (key == 'general') return [for (final (k, _) in kGeneralSections) context.t('settings.$k.title')].join(', ');
       if (key == 'about') return context.t('settings.about.version', args: {'version': kAppVersion});
       return context.t('settings.$key.hint');
     }
@@ -101,18 +168,20 @@ class SettingsMenu extends ConsumerWidget {
             trailing: AppIcon('chevron', size: 18, color: t.faint),
           ),
           const SizedBox(height: 8),
-          for (final (key, icon) in kSettingsSections)
+          for (final (key, icon) in kSettingsSections) _SectionRow(section: key, icon: icon, hint: hint(key)),
+          // Our link names an account of the official server only (services/user_links.dart).
+          if (userLinksAvailable)
             row(
-              onTap: () => openSettingsSection(key),
+              onTap: () => showInviteFriends(context),
               leading: Container(
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(color: t.sunk, borderRadius: BorderRadius.circular(11)),
-                child: Center(child: AppIcon(icon, size: 19, color: t.accentText)),
+                child: Center(child: AppIcon('share', size: 19, color: t.accentText)),
               ),
               body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(context.t('settings.$key.title'), style: ts(15, weight: 600, color: t.ink)),
-                Text(hint(key), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: t.muted)),
+                Text(context.t('mobile.inviteFriends.title'), style: ts(15, weight: 600, color: t.ink)),
+                Text(context.t('mobile.inviteFriends.rowHint'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, color: t.muted)),
               ]),
             ),
           // Notices from the server operator (also on the chat list bell); none on an older core.
@@ -137,6 +206,18 @@ class SettingsMenu extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           const _QuickAccounts(),
+          // Only with the app lock on for this account.
+          if (ref.watch(prefsProvider.select((p) => p.lockedAccounts)).contains(ref.watch(storeProvider.select((s) => s.appState?.account?.accountId))))
+            row(
+              onTap: lockNow,
+              leading: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: t.sunk, borderRadius: BorderRadius.circular(11)),
+                child: Center(child: AppIcon('lock', size: 19, color: t.accentText)),
+              ),
+              body: Text(context.t('mobile.lockNow'), style: ts(15, weight: 600, color: t.ink)),
+            ),
           // Keeps this account on the phone (locked, still logged in) and opens the start screen.
           row(
             onTap: () => switchAccount(),

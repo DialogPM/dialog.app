@@ -26,8 +26,8 @@ class OngoingCall {
 
   static bool _listening = false;
 
-  static Future<void> _invoke(String method, [Object? args]) async {
-    if (!supported) return;
+  static Future<T?> _invoke<T>(String method, [Object? args]) async {
+    if (!supported) return null;
     if (!_listening) {
       _listening = true;
       _channel.setMethodCallHandler((call) async {
@@ -36,9 +36,10 @@ class OngoingCall {
       });
     }
     try {
-      await _channel.invokeMethod<void>(method, args);
+      return await _channel.invokeMethod<T>(method, args);
     } catch (e) {
       debugPrint('call service $method: $e');
+      return null;
     }
   }
 
@@ -59,4 +60,9 @@ class OngoingCall {
 
   /// Screen off when the phone is at the ear (voice call on the earpiece).
   static Future<void> setProximity(bool on) => _invoke('setProximity', on);
+
+  /// Screen sharing: adds (or removes) the screen capture type of the service, which Android 14
+  /// requires once the user agreed to the capture and before it starts. False when there is no
+  /// call service or Android refused it.
+  static Future<bool> screenCapture(bool on) async => await _invoke<bool>('screenCapture', on) ?? false;
 }

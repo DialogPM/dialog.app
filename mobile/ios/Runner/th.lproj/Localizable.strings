@@ -1,0 +1,3 @@
+/* Push notification texts (loc-keys set by the server); pushes carry no message content or caller. */
+"NEW_MESSAGE" = "ข้อความใหม่";
+"INCOMING_CALL" = "สายเรียกเข้า";
