@@ -30,9 +30,7 @@ const kSettingsSections = <(String key, String icon)>[
   ('notifications', 'bell'),
   ('devices', 'devices'),
   ('general', 'gear'),
-  ('proxy', 'server'),
   ('bots', 'bot'),
-  ('about', 'info'),
 ];
 
 /// What the "general" row of the menu opens (SettingsGeneralPage): the sections about how the
@@ -41,6 +39,8 @@ const kGeneralSections = <(String key, String icon)>[
   ('chats', 'chat'),
   ('appearance', 'palette'),
   ('language', 'lang'),
+  ('proxy', 'server'),
+  ('about', 'info'),
 ];
 
 /// Title of a row of the menu; the "general" row carries the name of the settings themselves.
@@ -82,7 +82,8 @@ class _SectionRow extends StatelessWidget {
   }
 }
 
-/// The "general" page: conversations, appearance and language, each opening its own section.
+/// The "general" page: conversations, appearance, language, the proxy and "about", each opening
+/// its own section.
 class SettingsGeneralPage extends StatelessWidget {
   const SettingsGeneralPage({super.key});
 
@@ -93,7 +94,15 @@ class SettingsGeneralPage extends StatelessWidget {
       header: PaneHeader(title: context.t('settings.title')),
       body: ListView(padding: const EdgeInsets.symmetric(vertical: 12), children: [
         for (final (key, icon) in kGeneralSections)
-          _SectionRow(section: key, icon: icon, hint: key == 'language' ? language : context.t('settings.$key.hint')),
+          _SectionRow(
+            section: key,
+            icon: icon,
+            hint: switch (key) {
+              'language' => language,
+              'about' => context.t('settings.about.version', args: {'version': kAppVersion}),
+              _ => context.t('settings.$key.hint'),
+            },
+          ),
       ]),
     );
   }
@@ -120,8 +129,8 @@ class SettingsMenu extends ConsumerWidget {
     final devices = ref.watch(deviceCountProvider).value;
     String hint(String key) {
       if (key == 'devices' && devices != null) return context.t('settings.devices.sessions', count: devices);
-      if (key == 'general') return [for (final (k, _) in kGeneralSections) context.t('settings.$k.title')].join(', ');
-      if (key == 'about') return context.t('settings.about.version', args: {'version': kAppVersion});
+      // The first three names say enough; all five do not fit on the line.
+      if (key == 'general') return [for (final (k, _) in kGeneralSections.take(3)) context.t('settings.$k.title')].join(', ');
       return context.t('settings.$key.hint');
     }
 

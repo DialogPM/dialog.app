@@ -3,7 +3,7 @@
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show ImageFilter, PointMode;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
@@ -17,30 +17,6 @@ import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
-
-/// Dotted wallpaper of direction A (radial dots on a 20px grid).
-class _WallPainter extends CustomPainter {
-  const _WallPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = Paint()
-      ..color = color
-      ..strokeWidth = 2.1
-      ..strokeCap = StrokeCap.round;
-    final pts = <Offset>[];
-    for (double y = 10; y < size.height; y += 20) {
-      for (double x = 10; x < size.width; x += 20) {
-        pts.add(Offset(x, y));
-      }
-    }
-    canvas.drawPoints(PointMode.points, pts, p);
-  }
-
-  @override
-  bool shouldRepaint(_WallPainter old) => old.color != color;
-}
 
 /// The background of [conversationId] (null: the one for all chats).
 class ChatBackdrop extends StatelessWidget {
@@ -62,28 +38,6 @@ class ChatBackdrop extends StatelessWidget {
       );
 }
 
-/// Wallpaper of the style "Monocrom": hairlines on a 28px grid.
-class _GridPainter extends CustomPainter {
-  const _GridPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = Paint()
-      ..color = color
-      ..strokeWidth = 1;
-    for (double y = .5; y < size.height; y += 28) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), p);
-    }
-    for (double x = .5; x < size.width; x += 28) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), p);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_GridPainter old) => old.color != color;
-}
-
 /// A preset background ("none": the theme's own dots or grid, where it has them).
 class PresetFill extends StatelessWidget {
   const PresetFill(this.id, {super.key});
@@ -93,10 +47,8 @@ class PresetFill extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.tk;
     final colors = backgroundColors(id, dark: t.dark);
-    if (colors.isEmpty) {
-      final painter = t.wallGrid != null ? _GridPainter(t.wallGrid!) : (t.wallDot != null ? _WallPainter(t.wallDot!) : null);
-      return CustomPaint(painter: painter, child: const SizedBox.expand());
-    }
+    // "None" is nothing at all: the plain colour of the chat, with no dots or grid over it.
+    if (colors.isEmpty) return const SizedBox.expand();
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.length == 1 ? colors.first : null,

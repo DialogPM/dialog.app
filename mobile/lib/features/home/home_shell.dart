@@ -391,8 +391,9 @@ class _TabBar extends ConsumerWidget {
               Stack(
                 clipBehavior: Clip.none,
                 children: [
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
+                  // No animation: while the old tab faded out the new one was already lit, and on a
+                  // busy frame both stayed lit together.
+                  Container(
                     width: 58,
                     height: 30,
                     decoration: BoxDecoration(color: active ? t.accentSoft : Colors.transparent, borderRadius: BorderRadius.circular(999)),

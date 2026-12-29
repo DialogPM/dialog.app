@@ -1,5 +1,5 @@
-// The settings menu: conversations, appearance and language sit one level down, on the page
-// the "Settings" row opens.
+// The settings menu: conversations, appearance, language, the proxy and "about" sit one level
+// down, on the page the "Settings" row opens.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,23 +10,23 @@ import 'package:chatapp/theme/app_theme.dart';
 import 'package:chatapp/theme/tokens.dart';
 
 void main() {
-  test('the three sections moved out of the main menu, and nothing is listed twice', () {
+  test('the five sections moved out of the main menu, and nothing is listed twice', () {
     final main = [for (final (key, _) in kSettingsSections) key];
     final general = [for (final (key, _) in kGeneralSections) key];
-    expect(general, ['chats', 'appearance', 'language']);
+    expect(general, ['chats', 'appearance', 'language', 'proxy', 'about']);
     expect(main, contains('general'));
     expect(main.toSet().intersection(general.toSet()), isEmpty);
     expect({...main, ...general}.length, main.length + general.length);
   });
 
-  testWidgets('the page lists the three sections with their names', (tester) async {
+  testWidgets('the page lists its sections with their names', (tester) async {
     await tester.pumpWidget(MaterialApp(
       theme: buildTheme(ChatTokens.build(Direction.a, dark: false)),
       builder: (_, child) => L10n(lang: 'en', child: child!),
       home: const SettingsGeneralPage(),
     ));
     await tester.pumpAndSettle();
-    for (final key in ['chats', 'appearance', 'language']) {
+    for (final key in ['chats', 'appearance', 'language', 'proxy', 'about']) {
       expect(find.text(translate('en', 'settings.$key.title')), findsOneWidget);
     }
     expect(find.text(translate('en', 'settings.title')), findsOneWidget);
