@@ -42,6 +42,10 @@ password → Argon2id(salt, 64 MiB, t=3) → auth_key (sent) ‖ wrap_key (never
 * **Recovery:** the client signs a server challenge with the recovery key derived from the
   phrase, and sets a new password. All other devices are logged out.
 * **Password change** re-wraps the same secret; nothing else changes.
+* **Deletion** asks why first. The answer travels in the deletion request, so the server knows at
+  that moment whose it is, but it keeps it without the account: the reason, the comment, the day,
+  the system of the app and a range for the account's age (`server-rs/src/api/deletion_reasons.rs`),
+  for 12 months. A bad or missing answer never stops the deletion.
 
 ## Messaging
 
@@ -69,6 +73,8 @@ password → Argon2id(salt, 64 MiB, t=3) → auth_key (sent) ‖ wrap_key (never
 * "@everyone" (`engine/everyone.rs`, API.md §7) is another range inside the message. Each
   receiver checks that the sender is an admin of the group and how long ago everyone was last
   mentioned; the server sees an ordinary message.
+* Stories (`engine/stories.rs`, API.md §7) are pairwise messages too, one per contact, kept apart
+  from the chats and erased after 24 hours; see "Stories" below.
 * Payloads are JSON inside the Signal ciphertext, padded to 160-byte blocks.
 * Delivery / read receipts, typing, edits, deletes and reactions are all end-to-end
   encrypted messages; the server only sees opaque envelopes.
@@ -171,11 +177,87 @@ commands that no message, link or server answer reaches; the server is told noth
   not sent while the proxy is on. The web client has no such setting (a browser gives a page no
   say in how it connects), nor has the watch app.
 
+## Stories
+
+A photo or a text, with an optional link, for the author's contacts, for 24 hours.
+
+* **Delivery.** One end-to-end encrypted message per contact, over the same sealed path as any 1:1
+  message, and one encrypted attachment for all of them whose key is inside those messages. There is
+  no story object on the server, no list of friends and no endpoint that takes one. The price is one envelope per
+  contact; they wait in the outbox behind every ordinary message.
+* **The operator's switch.** Off by default (admin setting `stories_enabled`). The apps then hide the
+  tab and refuse to post; what is already on a device stays there, unseen, until it ends.
+* **Audience.** The people of direct chats that both sides accepted: the author accepted the chat, and
+  holds the other's profile key, which is only given on accepting. Blocked accounts, bots and people
+  met only in groups are out. A chosen list later is a change on the author's device only.
+* **The end.** Every device erases a story and its photo 24 hours after it was made (never later than
+  24 hours after the server got it, whatever the author's clock says), at start and on a timer. The
+  server is told how long to keep each piece (`ttl_seconds`): undelivered envelopes and the photo go
+  within about a day. The author can take a story back sooner; an app that does not cooperate, or a
+  picture of the screen, cannot be prevented.
+* **Seen and liked.** Told only to the author, encrypted like the rest. Seeing follows the read
+  receipts setting in both directions.
+* **Ids.** A story's id belongs to its author: a device finds a story by both, so one that reuses
+  another author's id neither replaces that story nor keeps it out.
+* **Blocking.** The account that is blocked is told that our current stories were taken back.
+* **What the server is told.** 5 to 60 minutes after a story is out, the author's app reports that this
+  account posted one and its kind (text, photo, link), so that the operator can see how much stories
+  are used and by whom. The endpoint has no place for anything else. The server keeps the day, not the
+  time, for 90 days, erased with the account.
+* **What the server can tell besides.** Not what a story says. No envelope says which others belong
+  to the same story: each copy has a time of its own on the outside, up to 10 minutes back, and the
+  time the story was made is only inside the encryption. But `ttl_seconds` and `no_push` set those
+  envelopes apart from messages, the copies are about the same size, the photo is uploaded by an
+  identified account like any attachment, and the copies leave one IP address one after the other, next
+  to the one for the author's own devices, which is identified as always. So a server that
+  records who connects from where and when can still guess that an account posted a story, to how many
+  people and to whom. It cannot tell the accounts that viewed or liked from the envelopes themselves
+  (they are sealed), only guess from IP address and timing.
+
+### Public stories
+
+Accounts the operator marks can also post for every user of the server, from 1 hour to 7 days
+(`engine/public_stories.rs`, `server-rs/src/api/stories.rs`, API.md §7). Such a story is a public
+announcement, not a message: the server stores it once, readable, with the key of its photo.
+
+* **Whose words they are.** The body is signed with the author's identity key. The app checks it with the
+  key it pinned for that account or, for someone it does not know, the directory's key once the key
+  transparency log confirms it, and drops what does not verify. So the server can hide a public story or
+  hand out an old one that has not ended, but cannot write or change one. For an account never met on a
+  server without the log this is trust on first use, as for messages. The right to post is the server's
+  to enforce: the signature says who wrote it, not that the operator chose them.
+* **Reaching people.** Connected apps get an event and read the list again within half a minute, each at
+  a moment of its own; the others read it on connecting. An app says which list it has, and is not sent
+  the same one again. No push, no envelope per person.
+* **Views.** An app with read receipts on reports a view once; the server counts an account once by an
+  HMAC of story and account, kept until the story ends. The operator and the author see a number; who
+  viewed is not shown to anyone. It is not unknowable to the server: it sees, as with any request, which
+  account asks at that moment, and with its secret it can work out whether a given account is counted.
+* **The end.** The server erases the story, its marks and its photo when it ends, when the author or the
+  operator deletes it, and with the account; that a deleted photo was uploaded, and its size, stay for
+  the rest of its first day, for the daily quota. When the operator takes the right away, the
+  account's current stories are no longer handed out.
+
+## Phone confirmation by inbound message
+
+Optional and off by default (API.md §2). The user sends a one-time code from the number being confirmed
+to the operator's number in a messenger; the provider's signed webhook tells the server the sending
+number and the text. For 10 minutes the server keeps the claimed number and an HMAC of the code under the
+server secret, then stores the number exactly as after an SMS code. It takes only messages sent to the
+number the apps show, since one provider account can have several. The provider learns that this phone number wrote
+to the operator, when, and the code; it learns neither the account nor its name. The confirmation is
+as strong as the provider's word for the sending number, and, as with any code, someone who persuades
+the owner of a number to send a code they were given gets that number confirmed on their own account.
+Against that, the message the app writes says that sending it links the number to an account and not to
+send it unasked; a link made by someone else can still carry the code alone, or other words. An account
+whose number another one confirmed is told so in its apps.
+
 ## What the server knows
 
 Account number, creation time, devices (name, platform, last seen), public keys, group
 membership, the recipient and time of every message (for 1:1 messages between contacts, not
-the sender: see "Sealed sender"), who sends to which group, attachment sizes, the
+the sender: see "Sealed sender"), who sends to which group, attachment sizes, that an account
+posted a story, its kind and the day (90 days), public stories, the
 optional verified phone number (and its hash for discovery), IP addresses. It does not know
 message contents, names, avatars, group names, contacts' local names or passwords.
 

@@ -103,6 +103,15 @@ pub struct ChangePasswordReq {
     new_password: String,
 }
 #[derive(Deserialize)]
+pub struct DeleteAccountReq {
+    password: String,
+    /// Why (docs/API.md, DELETE /v1/account), and what the person wrote about it.
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
+}
+#[derive(Deserialize)]
 pub struct ExportMediaReq {
     path: String,
     dest: String,
@@ -169,6 +178,20 @@ pub struct DndReq {
 #[derive(Deserialize)]
 pub struct PhoneReq {
     phone: String,
+}
+#[derive(Deserialize)]
+pub struct StoryIdReq {
+    story_id: String,
+}
+#[derive(Deserialize)]
+pub struct StoryReplyReq {
+    story_id: String,
+    text: String,
+}
+#[derive(Deserialize)]
+pub struct StoryLikeReq {
+    story_id: String,
+    liked: bool,
 }
 #[derive(Deserialize)]
 pub struct VerifyPhoneReq {
@@ -692,7 +715,7 @@ rpc_table! {
     get_account_details() -> AccountDetails => |i| i.account_details().await;
     change_password(req: ChangePasswordReq) -> () => |i| i.change_password(&req.old_password, &req.new_password).await;
     reveal_mnemonic(req: PasswordReq) -> Vec<String> => |i| i.reveal_mnemonic(&req.password).await;
-    delete_account(req: PasswordReq) -> () => |i| i.delete_account(&req.password).await;
+    delete_account(req: DeleteAccountReq) -> () => |i| i.delete_account_because(&req.password, req.reason.as_deref(), req.comment.as_deref()).await;
     set_privacy(req: PrivacyPatch) -> PrivacySettings => |i| i.set_privacy(req).await;
     get_dnd() -> DndState => |i| Ok(i.get_dnd());
     // `as` saturates: anything past i64::MAX stays "until turned off".
@@ -746,6 +769,11 @@ rpc_table! {
     request_phone_code(req: PhoneReq) -> () => |i| i.request_phone_code(&req.phone).await;
     verify_phone(req: VerifyPhoneReq) -> () => |i| i.verify_phone(&req.phone, &req.code).await;
     remove_phone() -> () => |i| i.remove_phone().await;
+    // Confirming the number by a code sent from it (engine/phone_confirm.rs).
+    phone_confirm_available() -> PhoneConfirmInfo => |i| i.phone_confirm_available().await;
+    phone_confirm_start(req: PhoneReq) -> PhoneConfirmCode => |i| i.phone_confirm_start(&req.phone).await;
+    phone_confirm_status() -> PhoneConfirmStatus => |i| i.phone_confirm_status().await;
+    phone_confirm_cancel() -> () => |i| i.phone_confirm_cancel().await;
     set_discoverable(req: DiscoverableReq) -> () => |i| i.set_discoverable(req.discoverable).await;
     set_inactive_deletion(req: DaysReq) -> i64 => |i| i.set_inactive_deletion(req.days).await;
     list_devices() -> Vec<DeviceInfo> => |i| i.list_devices().await;
@@ -821,6 +849,17 @@ rpc_table! {
     session_delete(req: SessionIdReq) -> Conversation => |i| i.session_delete(&req.session_id);
     session_propose_title(req: SessionProposeTitleReq) -> () => |i| i.session_propose_title(&req.conversation_id, &req.session_id, &req.title);
     send_message(req: SendMessageRequest) -> Message => |i| i.send_message(req).await;
+    // Stories (engine/stories.rs).
+    stories_supported() -> bool => |i| Ok(i.stories_supported());
+    stories_feed() -> StoryFeed => |i| i.stories_feed();
+    story_post(req: StoryPostRequest) -> Story => |i| i.story_post(req).await;
+    story_retry(req: StoryIdReq) -> Story => |i| i.story_retry(&req.story_id);
+    story_delete(req: StoryIdReq) -> () => |i| i.story_delete(&req.story_id);
+    story_download(req: StoryIdReq) -> Story => |i| i.story_download(&req.story_id).await;
+    story_mark_seen(req: StoryIdReq) -> () => |i| i.story_mark_seen(&req.story_id);
+    story_like(req: StoryLikeReq) -> Story => |i| i.story_like(&req.story_id, req.liked);
+    story_reply(req: StoryReplyReq) -> Message => |i| i.story_reply(&req.story_id, &req.text).await;
+    story_viewers(req: StoryIdReq) -> StoryViewers => |i| i.story_viewers(&req.story_id).await;
     // Scheduled messages, kept and sent from this device (engine/scheduled.rs).
     schedule_message(req: ScheduleReq) -> ScheduledMessage => |i| i.schedule_message(req.message, req.send_at).await;
     list_scheduled_messages(req: ConvReq) -> Vec<ScheduledMessage> => |i| i.list_scheduled_messages(&req.conversation_id);
@@ -970,6 +1009,8 @@ rpc_table! {
     // Account security (engine/security.rs).
     device_alerts() -> Vec<NewDeviceAlert> => |i| i.device_alerts();
     dismiss_device_alerts() -> () => |i| i.dismiss_device_alerts();
+    phone_moved() -> bool => |i| i.phone_moved();
+    dismiss_phone_moved() -> () => |i| i.dismiss_phone_moved();
     login_wait_approval() -> AccountInfo => |i| i.login_wait_approval().await;
     login_cancel_approval() -> () => |i| { i.login_cancel_approval(); Ok(()) };
     list_login_requests() -> Vec<LoginRequestInfo> => |i| i.list_login_requests().await;

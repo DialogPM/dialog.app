@@ -37,6 +37,7 @@ import '../conversation/view_once_bubble.dart' show viewOnceLabel;
 import '../groups/invite_pages.dart';
 import '../nearby/nearby_widgets.dart';
 import '../prompts/prompt_card.dart' show promptPreview;
+import '../stories/story_rings.dart';
 import '../polls/poll_card.dart' show pollPreview;
 
 List<Conversation> sortConversations(Iterable<Conversation> list) => list.toList()
@@ -172,7 +173,7 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
       );
     }
 
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    return StoryRings(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 18, 16, 12),
         child: Row(children: [
@@ -279,7 +280,7 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
                   ),
       ),
       const TransferBar(),
-    ]);
+    ]));
   }
 }
 
@@ -448,6 +449,10 @@ class ChatListItem extends ConsumerWidget {
     final lang = context.lang;
     final verified = ref.watch(storeProvider.select((s) => conv.peerAccountId == null ? false : (s.contacts[conv.peerAccountId]?.verified ?? false)));
     final official = ref.watch(storeProvider.select((s) => conversationOfficial(conv, s.contacts)));
+    // A direct chat whose person has a story: true while something in it is new, null without one.
+    final peer = conv.isGroup || conv.noteToSelf || showPreviewOf != null ? null : conv.peerAccountId;
+    final peerBlocked = conv.blocked || ref.watch(storeProvider.select((s) => peer != null && (s.contacts[peer]?.blocked ?? false)));
+    final story = peer == null || peerBlocked ? null : StoryRings.of(context, peer);
     final typing = typingText(context, conv, ref.watch(storeProvider.select((s) => s.typing[conv.id])));
     final muted = conv.isMuted();
     final last = conv.lastMessage;
@@ -509,6 +514,7 @@ class ChatListItem extends ConsumerWidget {
       preview = const TextSpan(text: '');
     }
 
+    final avatar = Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 50, group: conv.isGroup, bot: conv.bot != null, note: conv.noteToSelf);
     final row = Padding(
       padding: EdgeInsets.symmetric(horizontal: t.rowMx),
       child: Tap(
@@ -518,7 +524,7 @@ class ChatListItem extends ConsumerWidget {
         padding: EdgeInsets.symmetric(horizontal: t.rowPx, vertical: 11),
         child: Row(children: [
           Stack(clipBehavior: Clip.none, children: [
-            Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 50, group: conv.isGroup, bot: conv.bot != null, note: conv.noteToSelf),
+            if (story == null) avatar else StoryAvatarRing(accountId: peer!, name: conv.title, fresh: story, child: avatar),
             // Disappearing messages on (like other messengers): visible before opening the chat.
             if (conv.disappearingSeconds > 0)
               Positioned(

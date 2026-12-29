@@ -220,6 +220,12 @@ impl Inner {
                 self.handle_call_signal(&env.source_account, env.source_device, env.server_timestamp, signal)
                     .await?;
             }
+            Content::Story(story) => {
+                // Pairwise only: what concerns a contact and us is nothing for a group.
+                if env.kind != 7 && env.group_id.is_none() {
+                    self.on_story_message(&env.source_account, story, env.timestamp, env.server_timestamp)?;
+                }
+            }
             Content::ResendRequest { timestamp, group_id } => {
                 self.handle_resend_request(&env.source_account, env.source_device, timestamp, group_id).await?;
             }
@@ -303,6 +309,9 @@ impl Inner {
             Some(g) => self.conversation_id_for_group(g)?,
             None => self.conversation_id_for_peer(requester)?,
         };
+        if group_id.is_none() && self.resend_story(requester, device, timestamp)? {
+            return Ok(());
+        }
         let Some(conv_id) = conv_id else { return Ok(()) };
         let me = self.me()?;
         let id: Option<String> = self
@@ -788,6 +797,10 @@ impl Inner {
         if let Some(pq) = &dm.private_quote {
             self.store_private_quote(&id, pq)?;
         }
+        // Reply to a story (engine/stories.rs), checked by `limit_incoming`.
+        if let Some(q) = &dm.story {
+            self.store_received_story_quote(&id, conv_id, q, outgoing)?;
+        }
         if let Some(poll) = &dm.poll {
             self.store_poll(&id, conv_id, poll)?;
         }
@@ -1008,6 +1021,9 @@ pub(super) fn limit_incoming(dm: &mut DataMessage) -> bool {
     let (direct, quote) = (dm.group_id.is_none(), dm.quote.clone());
     if dm.private_quote.as_mut().is_some_and(|pq| !crate::sanitize::sanitize_private_quote(pq, direct, quote.as_deref())) {
         dm.private_quote = None;
+    }
+    if dm.story.as_mut().is_some_and(|q| !direct || !super::stories::sanitize_story_quote(q)) {
+        dm.story = None;
     }
     dm.attachments.truncate(MAX_ATTACHMENTS);
     dm.expire_timer = dm.expire_timer.clamp(0, 10 * 365 * 24 * 3600);

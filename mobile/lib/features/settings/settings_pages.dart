@@ -41,6 +41,7 @@ import '../../theme/app_theme.dart';
 import '../lock/remember_password.dart';
 import 'accessibility_notice.dart';
 import 'auto_answer_page.dart';
+import 'deletion_reason_step.dart';
 import 'delivery_page.dart';
 import 'disguise_card.dart';
 import 'guard_card.dart';
@@ -599,14 +600,16 @@ Future<void> _deleteAccount(BuildContext context) async {
   await showAppDialog<void>(context, title: context.t('settings.account.delete'), builder: (ctx) {
     String? error;
     var busy = false;
+    DeletionAnswer? answer;
     return StatefulBuilder(builder: (ctx, setState) {
+      if (answer == null) return DeletionReasonStep(onContinue: (a) => setState(() => answer = a));
       Future<void> submit() async {
         setState(() {
           busy = true;
           error = null;
         });
         try {
-          await backend.deleteAccount(pw.text);
+          await backend.deleteAccount(pw.text, reason: answer!.reason, comment: answer!.comment);
           if (ctx.mounted) Navigator.of(ctx).pop();
           signedOut('account_deleted');
         } catch (e) {

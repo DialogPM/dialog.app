@@ -18,6 +18,11 @@ use crate::error::Result;
 /// its message or chat, so it must have moved into memory before those rows leave the disk.
 const TABLES: &[&str] = &[
     "private_quotes",
+    "story_quotes",
+    "story_viewers",
+    "story_sends",
+    "stories_deleted",
+    "stories",
     "polls",
     "poll_votes",
     "prompts",
@@ -206,6 +211,11 @@ mod tests {
         "message_marks",
         "scheduled_messages",
         "private_quotes",
+        "story_quotes",
+        "story_viewers",
+        "story_sends",
+        "stories_deleted",
+        "stories",
         "polls",
         "poll_votes",
         "prompts",

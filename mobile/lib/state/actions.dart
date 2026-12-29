@@ -24,6 +24,7 @@ import 'calls.dart' show callState;
 import 'call_log.dart';
 import 'notices.dart';
 import 'store.dart';
+import 'stories.dart' show stories;
 import 'unread.dart';
 import '../services/boot_clock.dart';
 import '../services/remote_wipe.dart';
@@ -110,6 +111,7 @@ Future<void> loadSession() async {
   unawaited(loadChatBackgrounds());
   unawaited(loadNotices());
   unawaited(loadCallLog());
+  unawaited(stories.refresh().catchError((Object e) => debugPrint('stories: $e')));
   startMediaChecks();
   startMediaSettings();
   onSessionStarted?.call();
@@ -138,6 +140,7 @@ void signedOut(String? reason) {
   applyProfiles(const NotificationProfiles());
   resetNotices();
   resetCallLog();
+  stories.reset();
   resetCallLinks();
   store.set((d) => d.copyWith(
         loggedOutReason: reason,

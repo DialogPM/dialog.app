@@ -138,6 +138,9 @@ impl Inner {
             max_devices: info.max_devices,
             client_latest: plain(announced.latest),
             client_min: plain(announced.min),
+            stories_enabled: info.stories_enabled,
+            phone_confirm_enabled: info.phone_confirm_enabled && info.phone_confirm_number.is_some(),
+            phone_confirm_number: info.phone_confirm_number.filter(|_| info.phone_confirm_enabled),
         })
     }
 
@@ -633,10 +636,24 @@ impl Inner {
     }
 
     pub async fn delete_account(&self, password: &str) -> Result<()> {
+        self.delete_account_because(password, None, None).await
+    }
+
+    /// Deletes the account and tells the server why: one of the reasons of docs/API.md and what
+    /// the person wrote, which the server keeps without the account. A server that does not know
+    /// the reason, or the fields at all, deletes the account all the same.
+    pub async fn delete_account_because(&self, password: &str, reason: Option<&str>, comment: Option<&str>) -> Result<()> {
         let s = self.session()?;
         let keys = derive_password(password.to_string(), self.stored_kdf()?).await?;
+        let mut body = json!({ "auth_key": b64(keys.auth_key) });
+        if let Some(r) = reason {
+            body["reason"] = r.into();
+            if let Some(c) = comment.map(str::trim).filter(|c| !c.is_empty()) {
+                body["reason_comment"] = c.into();
+            }
+        }
         s.api
-            .delete("/v1/account", Some(&json!({ "auth_key": b64(keys.auth_key) })))
+            .delete("/v1/account", Some(&body))
             .await
             .map_err(|e| {
                 if e.code == ErrorCode::Unauthorized || e.code == ErrorCode::Forbidden {

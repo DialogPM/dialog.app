@@ -454,6 +454,7 @@ impl Inner {
                 .as_ref()
                 .filter(|_| row.deleted)
                 .map(|a| if *a == me { "You".into() } else { self.member_name(&row.conversation_id, a) }),
+            story: if row.deleted { None } else { self.quoted_story(&row.id) },
             sender_label: if row.kind == "system" { None } else { self.sender_label(&row.conversation_id, &row.sender_account_id) },
         })
     }
@@ -1074,6 +1075,7 @@ impl Inner {
                 everyone: row.everyone.clone(),
                 quote: row.reply_to_id.clone(),
                 private_quote: self.private_quote_of(&row.id),
+                story: self.story_quote_of(&row.id).map(|(q, _)| q),
                 expire_timer: row.expires_in,
                 forwarded: row.forwarded,
                 view_once: row.view_once != 0 && !once_text,
@@ -1494,6 +1496,8 @@ impl Inner {
             // Live locations end at their time (engine/live_location.rs).
             let next_live = self.expire_live_locations();
             let next_mark = self.expire_marks();
+            // Stories end after 24 hours (engine/stories.rs).
+            let next_story = self.expire_stories(now_ms());
             let next: Option<i64> = self
                 .db
                 .borrow()
@@ -1505,6 +1509,10 @@ impl Inner {
                 (a, b) => a.or(b),
             };
             let next = match (next, next_live) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let next = match (next, next_story) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };

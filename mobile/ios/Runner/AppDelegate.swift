@@ -1025,6 +1025,19 @@ final class NoteRecorder: NSObject, FlutterTexture, AVCaptureVideoDataOutputSamp
         self.discard()
         answer(nil)
       }
+    // Voice messages (mobile/lib/services/microphone.dart). On this queue: a video message that
+    // is still being closed has let go of the microphone when these answer.
+    case "micPrepare":
+      queue.async { answer(self.prepareMicrophone()) }
+    case "micReset":
+      let error = args?["error"] as? String ?? ""
+      queue.async { answer(self.resetMicrophone(after: error)) }
+    case "micGiveUp":
+      let error = args?["error"] as? String ?? ""
+      queue.async {
+        self.giveUpMicrophone(after: error)
+        answer(nil)
+      }
     default:
       return false
     }
@@ -1284,8 +1297,7 @@ final class NoteRecorder: NSObject, FlutterTexture, AVCaptureVideoDataOutputSamp
       pattern?.cancel()
       pattern = nil
     #endif
-    session?.stopRunning()
-    session = nil
+    closeSession()
     camera = nil
     videoOutput = nil
     audioOutput = nil
@@ -1304,13 +1316,120 @@ final class NoteRecorder: NSObject, FlutterTexture, AVCaptureVideoDataOutputSamp
     lock.lock()
     latest = nil
     lock.unlock()
-    if let (category, mode, options) = audioBefore {
+    if let before = audioBefore {
       audioBefore = nil
-      let audio = AVAudioSession.sharedInstance()
-      // Music of another app goes on.
-      try? audio.setActive(false, options: .notifyOthersOnDeactivation)
-      try? audio.setCategory(category, mode: mode, options: options)
+      restoreAudio(before)
     }
+  }
+
+  /// Stops the capture and takes it apart, so that the microphone is free when this returns and
+  /// not whenever the session object goes away.
+  private func closeSession() {
+    guard let session = session else { return }
+    self.session = nil
+    videoOutput?.setSampleBufferDelegate(nil, queue: nil)
+    audioOutput?.setSampleBufferDelegate(nil, queue: nil)
+    session.stopRunning()
+    session.beginConfiguration()
+    session.inputs.forEach { session.removeInput($0) }
+    session.outputs.forEach { session.removeOutput($0) }
+    session.commitConfiguration()
+  }
+
+  /// As voice messages are recorded (features/conversation/voice.dart).
+  private static let voiceOptions: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
+
+  /// Whether CallKit knows a call, and whether that call has the audio session.
+  private static func call() -> (known: Bool, audio: Bool) {
+    DispatchQueue.main.sync { (VoipCalls.shared.hasCalls, VoipCalls.shared.hasAudio) }
+  }
+
+  /// Puts the app's audio back as it was before the video message.
+  private func restoreAudio(_ before: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)) {
+    let audio = AVAudioSession.sharedInstance()
+    let call = Self.call()
+    if call.audio {
+      // The call took the session over: it stays active and keeps its category. Only the mode
+      // of the video message goes, where the call did not set its own.
+      guard audio.mode == .videoRecording else { return }
+      let rtc = RTCAudioSession.sharedInstance()
+      rtc.lockForConfiguration()
+      defer { rtc.unlockForConfiguration() }
+      Self.attempt("call mode") { try audio.setMode(.voiceChat) }
+      return
+    }
+    // Music of another app goes on. (The session is inactive afterwards even when this throws.)
+    Self.attempt("deactivate") { try audio.setActive(false, options: .notifyOthersOnDeactivation) }
+    if call.known {
+      // Ringing: WebRTC keeps a category that can record as it finds it, so one that cannot
+      // would leave the call without a microphone.
+      Self.attempt("before call") { try audio.setCategory(.playAndRecord, mode: .default, options: Self.voiceOptions) }
+      return
+    }
+    let (category, mode, options) = before
+    // The mode of a video recording is never what to go back to.
+    let restored = Self.attempt("restore") {
+      try audio.setCategory(category, mode: mode == .videoRecording ? .default : mode, options: options)
+    }
+    if !restored { Self.attempt("playback") { try audio.setCategory(.playback, mode: .default, options: []) } }
+  }
+
+  /// Before a voice message: true once the microphone is free. The recorder's plugin sets the
+  /// category but not the mode, so a mode left by something else (a camera) is cleared here.
+  private func prepareMicrophone() -> Bool {
+    guard session == nil, !Self.call().known else { return false }
+    let audio = AVAudioSession.sharedInstance()
+    if audio.mode != .default {
+      Self.attempt("clear mode") { try audio.setCategory(.playAndRecord, mode: .default, options: Self.voiceOptions) }
+    }
+    return true
+  }
+
+  /// A voice message could not start: the audio session is closed and set up again from
+  /// scratch. False when it is not ours to touch (a call) or still refuses.
+  private func resetMicrophone(after error: String) -> Bool {
+    Self.log("recording failed: \(error)")
+    guard session == nil, !Self.call().known else { return false }
+    let audio = AVAudioSession.sharedInstance()
+    Self.attempt("reset: deactivate") { try audio.setActive(false) }
+    Self.attempt("reset: input") { try audio.setPreferredInput(nil) }
+    let set = Self.attempt("reset: category") { try audio.setCategory(.playAndRecord, mode: .default, options: Self.voiceOptions) }
+    let active = Self.attempt("reset: activate") { try audio.setActive(true) }
+    return set && active
+  }
+
+  /// The second try failed too: music of another app goes on.
+  private func giveUpMicrophone(after error: String) {
+    Self.log("recording failed again: \(error)")
+    guard session == nil, !Self.call().known else { return }
+    Self.attempt("give up: deactivate") {
+      try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+  }
+
+  /// Runs one step on the audio session; a failure is logged and answered with false.
+  @discardableResult
+  private static func attempt(_ step: String, _ block: () throws -> Void) -> Bool {
+    do {
+      try block()
+      return true
+    } catch {
+      let e = error as NSError
+      log("\(step) failed: \(e.domain) \(e.code)")
+      return false
+    }
+  }
+
+  /// Failures only, in every build (the system log), with the state of the audio session: no
+  /// names, ids or content. Test builds also keep them in CallAudioLog's file.
+  private static func log(_ line: String) {
+    let s = AVAudioSession.sharedInstance()
+    let ins = s.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+    let text = "MIC \(line) | category=\(s.category.rawValue) mode=\(s.mode.rawValue) options=\(s.categoryOptions.rawValue) "
+      + "in=[\(ins)] inputAvailable=\(s.isInputAvailable) channels=\(s.inputNumberOfChannels) rate=\(Int(s.sampleRate)) "
+      + "otherAudio=\(s.isOtherAudioPlaying)"
+    NSLog("[audio] %@", text)
+    DispatchQueue.main.async { CallAudioLog.add(text) }
   }
 
   func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
@@ -1839,6 +1958,10 @@ final class VoipCalls: NSObject, PKPushRegistryDelegate, CXProviderDelegate, Flu
   /// CallKit activated the audio session (and WebRTC audio runs).
   private var audioActive = false
   private var audioTimer: Timer?
+
+  /// For NoteRecorder, on the main thread: a call is known to CallKit; it has the audio session.
+  var hasCalls: Bool { !calls.isEmpty }
+  var hasAudio: Bool { audioActive }
 
   private static let showCallerKey = "dialog.callShowCaller"
   private static let historyKey = "dialog.callSystemHistory"

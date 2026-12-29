@@ -17,6 +17,15 @@ pub struct ServerInfo {
     pub client_latest: Option<String>,
     /// Versions older than this must update before the app can be used.
     pub client_min: Option<String>,
+    /// The server carries stories (engine/stories.rs).
+    #[serde(default)]
+    pub stories_enabled: bool,
+    /// Phone numbers can be confirmed by sending a code from them to `phone_confirm_number`
+    /// (engine/phone_confirm.rs).
+    #[serde(default)]
+    pub phone_confirm_enabled: bool,
+    #[serde(default)]
+    pub phone_confirm_number: Option<String>,
 }
 
 /// Whether `v` is a plain "major.minor.patch" version (digits only, at most 4 per part).
@@ -599,6 +608,187 @@ pub struct Message {
     /// Groups: the sender's member label ("🎤 Host"; engine/group_admin.rs), if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_label: Option<String>,
+    /// The message answers a story (engine/stories.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub story: Option<QuotedStory>,
+}
+
+/// The story a message answers. It may have ended since: this is all that is left of it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct QuotedStory {
+    pub story_id: String,
+    /// "photo" | "text"
+    pub kind: String,
+    /// The beginning of its text, caption or link.
+    pub text: Option<String>,
+    /// The story was on this device when the message came, so `text` and `kind` are its own;
+    /// false: only the sender of the message says so.
+    pub checked: bool,
+    /// The story is still here and can be opened.
+    pub available: bool,
+}
+
+/// What `stories_feed` returns.
+#[derive(Debug, Clone, Serialize)]
+pub struct StoryFeed {
+    /// Whether we can post (`stories_supported`).
+    pub supported: bool,
+    /// Whether this account may also post stories for everyone (`StoryPostRequest::audience`
+    /// "everyone"): the operator marked it.
+    pub can_post_public: bool,
+    /// The durations to offer for those (seconds), shortest first; empty when it may not.
+    pub public_durations: Vec<i64>,
+    /// Our own stories, oldest first; the public ones (`Story::public`) among them.
+    pub mine: Vec<Story>,
+    /// Contacts with stories and the authors of public stories. First those with a public one;
+    /// among both, those with one not seen yet first, then by their latest story, newest first.
+    pub authors: Vec<StoryAuthor>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StoryAuthor {
+    pub account_id: String,
+    pub name: String,
+    pub avatar_path: Option<String>,
+    /// The label of the account's official badge, verified; null: none.
+    pub official: Option<String>,
+    /// At least one of the stories is public; the author may be no contact of ours.
+    pub public: bool,
+    pub has_new: bool,
+    /// Oldest first.
+    pub stories: Vec<Story>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Story {
+    pub id: String,
+    pub author_id: String,
+    pub is_me: bool,
+    /// "photo" | "text"
+    pub kind: String,
+    /// The text, or the caption of a photo.
+    pub text: Option<String>,
+    /// Text stories: "#rrggbb".
+    pub background: Option<String>,
+    pub link: Option<String>,
+    pub photo: Option<StoryPhoto>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    /// Always true for our own.
+    pub seen: bool,
+    pub liked: bool,
+    /// Our own: "sending" | "sent" | "failed"; null for others.
+    pub state: Option<String>,
+    /// Our own: how many people saw it (0 with read receipts off) and like it; null for others.
+    /// Of a public one the views are the server's count, whatever our read receipts, and the
+    /// likes are 0.
+    pub views: Option<i64>,
+    pub likes: Option<i64>,
+    /// For every user of the server, not only the author's contacts.
+    pub public: bool,
+    /// Whether `story_like` takes it: false for our own and for public stories.
+    pub can_like: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StoryPhoto {
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub size: i64,
+    /// Tiny preview as a data: URL.
+    pub thumbnail: Option<String>,
+    /// The file, encrypted like every media file; null until downloaded.
+    pub local_path: Option<String>,
+    /// "pending" | "downloading" | "done" | "failed"
+    pub download_state: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StoryPostRequest {
+    /// "photo" | "text"
+    pub kind: String,
+    /// The text (required for a text story), or the caption.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Text stories: "#rrggbb".
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub link: Option<String>,
+    /// Photo stories. Metadata is removed and the photo is resized as for messages.
+    #[serde(default)]
+    pub photo: Option<StoryPhotoSource>,
+    /// "contacts" (also when absent) | "everyone" (`StoryFeed::can_post_public`).
+    #[serde(default)]
+    pub audience: Option<String>,
+    /// For "everyone": how long it lasts, one of `StoryFeed::public_durations`; absent = a day.
+    /// A story for contacts always lasts a day.
+    #[serde(default)]
+    pub duration_seconds: Option<i64>,
+}
+
+/// The photo to post: a file, or its bytes in base64 (a data: URL too).
+#[derive(Debug, Clone, Deserialize)]
+pub struct StoryPhotoSource {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub data_base64: Option<String>,
+}
+
+/// What `story_viewers` returns.
+#[derive(Debug, Clone, Serialize)]
+pub struct StoryViewers {
+    pub views: i64,
+    pub likes: i64,
+    /// False: our read receipts are off, so only the people who like the story are listed.
+    pub receipts: bool,
+    /// A public story: `views` is all there is, and `viewers` is always empty.
+    pub count_only: bool,
+    /// Newest first.
+    pub viewers: Vec<StoryViewer>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StoryViewer {
+    pub account_id: String,
+    pub name: String,
+    pub avatar_path: Option<String>,
+    pub viewed_at: Option<i64>,
+    pub liked: bool,
+}
+
+/// What `phone_confirm_available` returns.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PhoneConfirmInfo {
+    pub enabled: bool,
+    /// The number the code is sent to, "+...".
+    pub our_number: Option<String>,
+}
+
+/// A code to send from the phone number being confirmed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PhoneConfirmCode {
+    pub code: String,
+    /// Milliseconds since the epoch.
+    pub expires_at: i64,
+    pub our_number: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PhoneConfirmStatus {
+    /// A code is waiting to arrive.
+    pub pending: bool,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// Why the last message with the code did not count: "other_number" | "no_number".
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// The number confirmed on the account.
+    #[serde(default)]
+    pub verified_phone: Option<String>,
 }
 
 /// A live location as the UI sees it (engine/live_location.rs).

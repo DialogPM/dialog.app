@@ -212,6 +212,7 @@ impl Inner {
         out.extend(self.referenced_scheduled_media()?);
         out.extend(self.referenced_avatars()?);
         out.extend(self.referenced_notice_media()?);
+        out.extend(self.referenced_story_media()?);
         out.extend(self.referenced_partials()?);
         Ok(out)
     }

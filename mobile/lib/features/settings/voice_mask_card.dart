@@ -14,6 +14,7 @@ import 'package:record/record.dart';
 import '../../app/globals.dart';
 import '../../l10n/i18n.dart';
 import '../../services/media.dart';
+import '../../services/microphone.dart';
 import '../../state/prefs.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/toast.dart';
@@ -51,7 +52,7 @@ class _VoiceMaskCardState extends ConsumerState<VoiceMaskCard> {
   }
 
   Future<void> _tryIt() async {
-    final rec = AudioRecorder();
+    var rec = newRecorder();
     try {
       if (!await rec.hasPermission()) {
         showToast(tr('mobile.micDenied'), error: true);
@@ -63,7 +64,14 @@ class _VoiceMaskCardState extends ConsumerState<VoiceMaskCard> {
         _step = _Step.recording;
       });
       final path = await appTempPath('voice-sample.wav');
-      await rec.start(const RecordConfig(encoder: AudioEncoder.wav, numChannels: 1, sampleRate: 16000), path: path);
+      await startMicrophone(
+        start: () => rec.start(const RecordConfig(encoder: AudioEncoder.wav, numChannels: 1, sampleRate: 16000), path: path),
+        renew: () {
+          unawaited(rec.dispose().catchError((_) {}));
+          rec = newRecorder();
+        },
+        wanted: () => mounted,
+      );
       await Future<void>.delayed(_sample);
       final recorded = await rec.stop() ?? path;
       _original = recorded;

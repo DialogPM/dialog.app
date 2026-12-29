@@ -22,6 +22,8 @@ pub(super) const DEVICE_NAME_PLACEHOLDER: &str = "Dialog";
 /// (device id, created_at) of the account's devices at the last check.
 const KNOWN_DEVICES_KEY: &str = "known_devices";
 const DEVICE_ALERTS_KEY: &str = "device_alerts";
+/// (when our phone number went to another account, whether the user dismissed that).
+const PHONE_MOVED_KEY: &str = "phone_moved";
 /// This device's real name, until it is stored encrypted on the server.
 const DEVICE_NAME_KEY: &str = "device_name";
 const MAX_DEVICE_ALERTS: usize = 20;
@@ -143,8 +145,12 @@ impl Inner {
         #[derive(Deserialize)]
         struct Resp {
             devices: Vec<DeviceInfoDto>,
+            /// When another account confirmed our phone number; an older server does not say.
+            #[serde(default)]
+            phone_moved_at: Option<i64>,
         }
         let r: Resp = self.session()?.api.get("/v1/devices").await?;
+        self.note_phone_moved(r.phone_moved_at)?;
         Ok(r.devices)
     }
 
@@ -211,6 +217,36 @@ impl Inner {
     pub fn dismiss_device_alerts(&self) -> Result<()> {
         self.db.borrow().kv_delete(DEVICE_ALERTS_KEY)?;
         self.emit("device_alerts", &Vec::<NewDeviceAlert>::new());
+        Ok(())
+    }
+
+    /// What the server says of our phone number: when it went to another account, None: it did not,
+    /// or we have confirmed one since.
+    fn note_phone_moved(&self, at: Option<i64>) -> Result<()> {
+        let before: Option<(i64, bool)> = self.db.borrow().kv_get_json(PHONE_MOVED_KEY)?;
+        if before.map(|b| b.0) == at {
+            return Ok(());
+        }
+        match at {
+            Some(at) => self.db.borrow().kv_set_json(PHONE_MOVED_KEY, &(at, false))?,
+            None => self.db.borrow().kv_delete(PHONE_MOVED_KEY)?,
+        }
+        self.emit("phone_moved", &self.phone_moved()?);
+        Ok(())
+    }
+
+    /// Whether to say that our phone number went to another account: until it is dismissed on this
+    /// device.
+    pub fn phone_moved(&self) -> Result<bool> {
+        Ok(self.db.borrow().kv_get_json::<(i64, bool)>(PHONE_MOVED_KEY)?.is_some_and(|(_, dismissed)| !dismissed))
+    }
+
+    pub fn dismiss_phone_moved(&self) -> Result<()> {
+        let moved: Option<(i64, bool)> = self.db.borrow().kv_get_json(PHONE_MOVED_KEY)?;
+        if let Some((at, _)) = moved {
+            self.db.borrow().kv_set_json(PHONE_MOVED_KEY, &(at, true))?;
+        }
+        self.emit("phone_moved", &false);
         Ok(())
     }
 
@@ -444,6 +480,35 @@ mod tests {
                 params![format!("00000000-0000-4000-8000-{n:012}"), PEER, outgoing, kind, body, n, deleted, view_once],
             )
             .unwrap();
+    }
+
+    /// Shown until it is dismissed, again when the number goes once more, and not after we
+    /// confirmed one.
+    #[tokio::test]
+    async fn the_phone_number_went_to_another_account() {
+        use crate::engine::backup::test_support::core;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = core(dir.path());
+        core.run(|i| async move {
+            i.note_phone_moved(None)?;
+            assert!(!i.phone_moved()?);
+            i.note_phone_moved(Some(5))?;
+            i.note_phone_moved(Some(5))?;
+            assert!(i.phone_moved()?);
+            i.dismiss_phone_moved()?;
+            i.note_phone_moved(Some(5))?;
+            assert!(!i.phone_moved()?);
+            i.note_phone_moved(Some(9))?;
+            assert!(i.phone_moved()?);
+            i.note_phone_moved(None)?;
+            assert!(!i.phone_moved()?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let told: Vec<bool> = events.named("phone_moved").iter().map(|v| v == &json!(true)).collect();
+        assert_eq!(told, [true, false, true, false]);
+        core.shutdown().await;
     }
 
     #[tokio::test]

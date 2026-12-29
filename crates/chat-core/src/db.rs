@@ -534,6 +534,84 @@ ALTER TABLE messages ADD COLUMN everyone_json TEXT;
 ALTER TABLE messages ADD COLUMN everyone_alert INTEGER NOT NULL DEFAULT 0;
 -- The replies to a message, shown again when it arrives or goes (engine/messages.rs).
 CREATE INDEX messages_reply_to ON messages (reply_to_id) WHERE reply_to_id IS NOT NULL;
+"#, r#"
+-- 43: stories (engine/stories.rs), ours and our contacts', kept until `expires_at`. `photo_json`
+-- describes the photo (its key included), `photo_file` is its name in the media folder.
+-- `audience_json`: the accounts a story of ours went to.
+CREATE TABLE stories (
+    id            TEXT PRIMARY KEY,
+    author        TEXT NOT NULL,
+    outgoing      INTEGER NOT NULL,
+    kind          TEXT NOT NULL,
+    text          TEXT,
+    background    TEXT,
+    link          TEXT,
+    photo_json    TEXT,
+    photo_file    TEXT,
+    photo_state   TEXT,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    seen_at       INTEGER,
+    liked         INTEGER NOT NULL DEFAULT 0,
+    state         TEXT,
+    audience_json TEXT
+);
+CREATE INDEX stories_expiry ON stories (expires_at);
+-- Who saw or liked a story of ours.
+CREATE TABLE story_viewers (
+    story_id   TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    viewed_at  INTEGER,
+    liked_at   INTEGER,
+    PRIMARY KEY (story_id, account_id)
+);
+CREATE TRIGGER story_viewers_story_gone AFTER DELETE ON stories BEGIN
+    DELETE FROM story_viewers WHERE story_id = OLD.id;
+END;
+-- Stories taken back by their author, kept until the story would have ended anyway: a copy
+-- that comes after its deletion is dropped.
+CREATE TABLE stories_deleted (
+    author     TEXT NOT NULL,
+    id         TEXT NOT NULL,
+    until      INTEGER NOT NULL,
+    PRIMARY KEY (author, id)
+);
+-- The story a direct message answers. `checked`: the story was here, written by the person of
+-- that chat or by us as the message says.
+CREATE TABLE story_quotes (
+    message_id TEXT PRIMARY KEY,
+    story_id   TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    quote_text TEXT,
+    checked    INTEGER NOT NULL
+);
+CREATE TRIGGER story_quotes_message_gone AFTER DELETE ON messages BEGIN
+    DELETE FROM story_quotes WHERE message_id = OLD.id;
+END;
+"#, r#"
+-- 44: public stories (engine/public_stories.rs). `public_views`: how many accounts saw one of
+-- ours, as the server counts them.
+ALTER TABLE stories ADD COLUMN public INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE stories ADD COLUMN public_views INTEGER NOT NULL DEFAULT 0;
+"#, r#"
+-- 45: `stories.id` names a story on this device only; `wire_id` is the id its author gave it, and
+-- belongs to that author: another author's story may have the same one.
+ALTER TABLE stories ADD COLUMN wire_id TEXT;
+UPDATE stories SET wire_id = id;
+CREATE UNIQUE INDEX stories_author ON stories (author, wire_id);
+-- The author of the story, when it was here; `story_id` is its `wire_id`.
+ALTER TABLE story_quotes ADD COLUMN author TEXT;
+-- The time on the envelope of our story to each account: another one for each, so that they do
+-- not show that they belong together. A request to send it again names it.
+CREATE TABLE story_sends (
+    story_id   TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    sent_at    INTEGER NOT NULL,
+    PRIMARY KEY (story_id, account_id)
+);
+CREATE TRIGGER story_sends_story_gone AFTER DELETE ON stories BEGIN
+    DELETE FROM story_sends WHERE story_id = OLD.id;
+END;
 "#];
 
 pub struct Db {

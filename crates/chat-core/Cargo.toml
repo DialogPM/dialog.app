@@ -109,6 +109,15 @@ required-features = ["insecure-test-hooks"]
 name = "e2e_view_once_text"
 required-features = ["insecure-test-hooks"]
 
+# Makes stories older, and posts what a modified app would (engine/stories.rs `insecure_*`).
+[[test]]
+name = "e2e_stories"
+required-features = ["insecure-test-hooks"]
+
+[[test]]
+name = "e2e_public_stories"
+required-features = ["insecure-test-hooks"]
+
 
 # The messaging findings of the review of 17 December 2026: a member with a modified client.
 [[test]]

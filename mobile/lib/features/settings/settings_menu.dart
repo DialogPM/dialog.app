@@ -1,5 +1,7 @@
 // Settings menu (tab of the phone layout): profile row, sections, switch account, log out.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -14,6 +16,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/official_badge.dart';
 import '../../widgets/ui.dart';
+import '../chats/qr_sheet.dart';
 import '../../services/user_links.dart';
 import 'invite_friends.dart';
 import 'logout.dart';
@@ -168,7 +171,10 @@ class SettingsMenu extends ConsumerWidget {
                 style: ts(13.5, color: t.muted),
               ),
             ]),
-            trailing: AppIcon('chevron', size: 18, color: t.faint),
+            trailing: Padding(
+              padding: const EdgeInsetsDirectional.only(start: 12),
+              child: IconBtn('qr', size: 44, iconSize: 21, color: t.accentText, bg: t.sunk, tooltip: context.t('qr.myCode'), onPressed: () => unawaited(showQrSheet(context))),
+            ),
           ),
           const SizedBox(height: 8),
           for (final (key, icon) in kSettingsSections) _SectionRow(section: key, icon: icon, hint: hint(key)),

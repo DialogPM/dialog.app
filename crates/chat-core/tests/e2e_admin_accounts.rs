@@ -845,6 +845,61 @@ async fn the_admin_deletes_an_account_for_good() {
     assert_eq!(gone(&stats_own), gone(&stats_after) + 1);
 }
 
+/// The reason given when an account is deleted from the app reaches the operator without the
+/// account; without one, or with one the server does not know, the account is deleted as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_can_say_why() {
+    if skip() {
+        return;
+    }
+    let _one = ONE_AT_A_TIME.lock().await;
+    const PATH: &str = "/v1/admin/deletion-reasons?days=7";
+    let count = |v: &Value, reason: &str| v["reasons"].as_array().unwrap().iter().find(|r| r["reason"] == reason).unwrap()["count"].as_i64().unwrap();
+    let n = |v: &Value, field: &str| v[field].as_i64().unwrap();
+    let (status, before) = admin_get(PATH).await;
+    assert_eq!(status, 200, "{before}");
+
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let words = format!("no polls {tag}");
+    let mut ids = Vec::new();
+    // Through the call the apps make, which hands the answer over as it is.
+    for answer in [
+        serde_json::json!({"password": PASSWORD, "reason": "missing_feature", "comment": format!(" {words}\n")}),
+        serde_json::json!({"password": PASSWORD}),
+        serde_json::json!({"password": PASSWORD, "reason": "made_up", "comment": "x"}),
+    ] {
+        let c = Client::new("android");
+        let id = c.register().await;
+        // The password is checked before anything is kept.
+        let wrong = c.core.run(|i| async move { i.delete_account_because("not the password", Some("privacy"), None).await }).await;
+        assert!(wrong.is_err());
+        chat_core::rpc::dispatch(&c.core, "delete_account", answer).await.unwrap();
+        assert_eq!(sql(&format!("SELECT COUNT(*) FROM accounts WHERE id = '{id}'")), "0");
+        ids.push(id);
+    }
+
+    let (_, after) = admin_get(PATH).await;
+    assert_eq!(n(&after, "deleted"), n(&before, "deleted") + 3);
+    assert_eq!(n(&after, "no_reason"), n(&before, "no_reason") + 2);
+    assert_eq!(count(&after, "missing_feature"), count(&before, "missing_feature") + 1);
+    assert_eq!(count(&after, "privacy"), count(&before, "privacy"));
+    let items = after["comments"]["items"].as_array().unwrap();
+    let item = items.iter().find(|i| i["comment"] == words.as_str()).expect("the comment, on one line");
+    assert_eq!((&item["reason"], &item["system"], &item["age_from_days"]), (&"missing_feature".into(), &"android".into(), &0.into()));
+    // Nothing kept or answered names the account.
+    let kept = sql("SELECT * FROM deletion_reasons") + &after.to_string();
+    for id in &ids {
+        let number = sql(&format!("SELECT number FROM account_numbers WHERE account_id = '{id}'"));
+        assert!(!kept.contains(id.as_str()) && !kept.contains(&number));
+    }
+    // Pages.
+    let (_, page) = admin_get("/v1/admin/deletion-reasons?days=7&limit=1&offset=1000").await;
+    assert_eq!((page["comments"]["items"].as_array().unwrap().len(), &page["comments"]["total"]), (0, &after["comments"]["total"]));
+    for bad in ["days=0", "days=366", "limit=0", "limit=101"] {
+        assert_eq!(admin_get(&format!("/v1/admin/deletion-reasons?{bad}")).await.0, 400, "{bad}");
+    }
+}
+
 /// `GET /v1/admin/groups/list` and `/v1/admin/groups/{id}`: each classic group with its creator,
 /// its members by number and username, its link and its public name; found by public name, by
 /// a member and by the start of its id.

@@ -15,7 +15,7 @@ lib/
   core/models.dart        data types (mirror of types.ts) with fromJson
   core/backend.dart       typed commands, typed event streams, parseError
   state/                  Riverpod store (normalized, updated by core events), actions, preferences
-  features/               onboarding, home (tab bar), chats, conversation, info, settings, devices, lock
+  features/               onboarding, home (tab bar), chats, stories, conversation, info, settings, devices, lock
   services/               local notifications, optional Firebase push, file pick / save / share
   theme/                  design tokens (ThemeExtension), oklch avatar colors, ThemeData
   widgets/                design primitives (icons, buttons, fields, dialogs, QR, emoji picker)

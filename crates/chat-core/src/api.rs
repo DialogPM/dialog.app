@@ -166,6 +166,23 @@ pub struct ServerInfoDto {
     /// chosen (engine/call_settings.rs); absent on older servers.
     #[serde(default)]
     pub defaults: Option<ClientDefaultsDto>,
+    /// The server keeps envelopes and attachments for a chosen short time, which stories need
+    /// (engine/stories.rs). Absent on older servers: no stories.
+    #[serde(default)]
+    pub stories_enabled: bool,
+    /// Stories for everyone, of the accounts the operator marked (engine/public_stories.rs).
+    /// Absent on older servers: none.
+    #[serde(default)]
+    pub public_stories: bool,
+    /// The server takes the note that an account posted a story (POST /v1/stories/posted).
+    #[serde(default)]
+    pub story_reports: bool,
+    /// Phone numbers can be confirmed by sending a code to `phone_confirm_number`
+    /// (engine/phone_confirm.rs). Absent on older servers: no.
+    #[serde(default)]
+    pub phone_confirm_enabled: bool,
+    #[serde(default)]
+    pub phone_confirm_number: Option<String>,
 }
 
 /// The `defaults` key of /v1/info: each value absent = the app's own default.
@@ -415,6 +432,10 @@ pub struct SendReq {
     /// ignored by older servers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// How long the server keeps the message if it is not delivered (stories). Absent: as long
+    /// as any message; ignored by older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -826,7 +847,7 @@ impl ApiClient {
     pub async fn upload_attachment(&self, data: Vec<u8>, kind: &str) -> Result<String> {
         let size = data.len() as u64;
         let (id, _) = self
-            .create_attachment(size, kind, false)
+            .create_attachment(size, kind, false, None)
             .await
             .map_err(|e| e.context("creating the attachment (POST /v1/attachments)"))?;
         self.put_attachment(&id, data.into(), size)
@@ -836,8 +857,9 @@ impl ApiClient {
     }
 
     /// Announces an attachment. `resumable` asks to send it in pieces; false back: an older
-    /// server, which wants it whole (`put_attachment`).
-    pub async fn create_attachment(&self, size: u64, kind: &str, resumable: bool) -> Result<(String, bool)> {
+    /// server, which wants it whole (`put_attachment`). `ttl`: seconds the server keeps it;
+    /// None: as long as any attachment.
+    pub async fn create_attachment(&self, size: u64, kind: &str, resumable: bool, ttl: Option<i64>) -> Result<(String, bool)> {
         #[derive(Deserialize)]
         struct Created {
             id: String,
@@ -847,6 +869,9 @@ impl ApiClient {
         let mut req = serde_json::json!({ "size": size, "kind": kind });
         if resumable {
             req["resumable"] = true.into();
+        }
+        if let Some(t) = ttl {
+            req["ttl_seconds"] = t.into();
         }
         let created: Created = self.post("/v1/attachments", &req).await?;
         // It goes into paths.

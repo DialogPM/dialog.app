@@ -370,6 +370,11 @@ impl Inner {
         self.vault_notify.notify_one();
     }
 
+    /// Whether a change of this record made here is still to be uploaded.
+    fn is_dirty(&self, lid: &str) -> Result<bool> {
+        Ok(self.db.borrow().conn.query_row("SELECT EXISTS(SELECT 1 FROM vault_dirty WHERE logical_id = ?1)", [lid], |r| r.get(0))?)
+    }
+
     pub fn vault_put_message(&self, id: &str) {
         if !self.backup_enabled() || self.temporary_mode() {
             return;
@@ -720,6 +725,12 @@ impl Inner {
         // record cannot be served in place of another.
         if crypto::vault_record_id(key, &lid) != record_id {
             return Err(crate::error::CoreError::internal("stored under another record's id"));
+        }
+        // Deleted here a moment ago, and written by another device of ours before it learned of
+        // that: it does not come back. The deletion is still to be uploaded, above this version.
+        if matches!(&rec, Record::Message(m) if self.message_row(&m.id)?.is_none()) && self.is_dirty(&lid)? {
+            self.vault_set_version(record_id, version, Some(&lid), true)?;
+            return Ok(false);
         }
         if let Err(e) = self.apply_record(rec, vouched).await {
             log::warn!("vault apply: {e}");
@@ -1907,6 +1918,63 @@ mod tests {
         .unwrap();
         a.shutdown().await;
         b.shutdown().await;
+    }
+
+    /// A message deleted here while another device of ours was still writing it to the vault.
+    #[tokio::test]
+    async fn a_message_deleted_here_does_not_come_back_before_the_deletion_is_uploaded() {
+        use super::super::backup::test_support::{add_chat, core, uuid};
+        use super::super::messages::NewMessage;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(|i| async move {
+            let key = [3u8; 32];
+            let (peer, id) = (uuid(1), uuid(21));
+            add_chat(&i, &peer, "a")?;
+            i.insert_message(NewMessage {
+                id: id.clone(),
+                conversation_id: "a".into(),
+                sender_account_id: peer.clone(),
+                sender_device: 1,
+                outgoing: false,
+                body: Some("hi".into()),
+                attachments: vec![],
+                location: None,
+                contacts: vec![],
+                mentions: vec![],
+                reply_to_id: None,
+                forwarded: false,
+                status: "delivered".into(),
+                sent_at: 1,
+                received_at: 1,
+                expires_in: 0,
+                expires_at: None,
+                system: None,
+                assistant: None,
+                wants_human: false,
+                assistant_meta: None,
+                session_id: None,
+            })?;
+            let lid = format!("msg:{id}");
+            let record_id = crypto::vault_record_id(&key, &lid);
+            let plain = i.backup_record(&lid)?.unwrap();
+            let written = |n: u64| b64(seal_record(&key, &record_id, (n, 2), &plain).unwrap());
+
+            i.delete_messages_local(std::slice::from_ref(&id))?;
+            assert!(!i.vault_take(&key, &record_id, &written(11)).await?);
+            assert!(i.message_row(&id)?.is_none(), "it stays deleted");
+            assert!(i.is_dirty(&lid)? && i.build_record(&lid)?.is_none(), "what goes up is the deletion");
+            assert_eq!(i.vault_clock()?, 11, "above the version received");
+
+            // Nothing of ours to upload: a message this device does not have is taken.
+            i.db.borrow().conn.execute("DELETE FROM vault_dirty", [])?;
+            assert!(i.vault_take(&key, &record_id, &written(12)).await?);
+            assert!(i.message_row(&id)?.is_some());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
     }
 
     /// A device of ours on an app from before a part of a record rewrites the record without

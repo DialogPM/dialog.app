@@ -205,8 +205,9 @@ async fn the_rules_of_an_upload_in_pieces() {
     // Not past the size announced, nor complete before it is all there, nor sent whole.
     assert_eq!(a.piece(&up, MB, &vec![9; MB + 101]).await.0, 413);
     assert_eq!(a.complete(&up, &data).await.0, 409);
-    // (Refused before the body is read: the answer may be lost with the connection.)
-    let whole = a.http.put(format!("{}{up}", server())).bearer_auth(&a.token).body(data.clone()).send().await;
+    // (Refused before the body is read: the answer may be lost with the connection, which the
+    // server then closes. On a client of its own, so that no later request goes out on it.)
+    let whole = reqwest::Client::new().put(format!("{}{up}", server())).bearer_auth(&a.token).body(data.clone()).send().await;
     assert!(whole.is_err() || whole.is_ok_and(|r| r.status() == 409));
     assert_eq!(a.send(Method::GET, &up, vec![]).await.status(), 404, "not served before it is complete");
     // The same piece twice at once: it counts once.

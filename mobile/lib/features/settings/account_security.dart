@@ -1,6 +1,6 @@
-// Account security prompts over the home screen: a banner when a new device joined the account
-// (until dismissed) and approval of new password logins (when the account requires it).
-// Driven by the core events device_alerts and login_requests (crates/chat-core/src/engine/security.rs).
+// Account security prompts over the home screen: a banner when a new device joined the account or
+// its phone number went to another one (until dismissed) and approval of new password logins (when the account requires it).
+// Driven by the core events device_alerts, phone_moved and login_requests (crates/chat-core/src/engine/security.rs).
 
 import 'dart:async';
 
@@ -73,6 +73,60 @@ class _NewDeviceBannerState extends State<NewDeviceBanner> {
           ChipBtn(label: context.t('security.review'), tone: 'danger', onPressed: () => openSettingsSection('devices')),
           ChipBtn(label: context.t('security.dismiss'), tone: 'pane', onPressed: () => attempt(() => backend.dismissDeviceAlerts())),
         ]),
+      ]),
+    );
+  }
+}
+
+/// "Another account confirmed your phone number"; stays until dismissed.
+class PhoneMovedBanner extends StatefulWidget {
+  const PhoneMovedBanner({super.key});
+
+  @override
+  State<PhoneMovedBanner> createState() => _PhoneMovedBannerState();
+}
+
+class _PhoneMovedBannerState extends State<PhoneMovedBanner> {
+  bool _moved = false;
+  StreamSubscription<bool>? _sub;
+
+  void _set(bool moved) {
+    if (mounted) setState(() => _moved = moved);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = backend.onPhoneMoved.listen(_set);
+    unawaited(backend.phoneMoved().then(_set, onError: (_) {}));
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_moved) return const SizedBox.shrink();
+    final t = context.tk;
+    return Container(
+      color: Color.alphaBlend(t.danger.withValues(alpha: .12), t.pane),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          AppIcon('alert', size: 16, color: t.danger),
+          const SizedBox(width: 8),
+          Expanded(child: Text(context.t('security.phoneMovedTitle'), style: ts(13, weight: 600, color: t.danger))),
+        ]),
+        const SizedBox(height: 4),
+        Text(context.t('security.phoneMovedBody'), style: ts(12.5, color: t.danger)),
+        const SizedBox(height: 8),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: ChipBtn(label: context.t('security.dismiss'), tone: 'pane', onPressed: () => attempt(() => backend.dismissPhoneMoved())),
+        ),
       ]),
     );
   }

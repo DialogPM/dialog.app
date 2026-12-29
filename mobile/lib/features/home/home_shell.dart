@@ -1,11 +1,13 @@
 // Main screen of the phone layout: the chat list or the settings menu, with the bottom tab bar
-// (Chats / Calls / QR code / Settings, pill-highlighted icons) and the connection banner. The
+// (Chats / Calls / Stories / Settings, pill-highlighted icons) and the connection banner. The
 // Calls tab shows only with a core that knows the call log; its badge counts missed calls not
-// seen yet, and opening it marks them seen.
+// seen yet, and opening it marks them seen. The Stories tab shows only while the server offers
+// stories (its operator's switch), and comes and goes with it.
 
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -16,12 +18,12 @@ import '../../services/battery.dart';
 import '../../services/share_in.dart';
 import '../../services/user_links.dart';
 
-import '../chats/qr_sheet.dart';
 import '../lock/data_lock_screen.dart';
 import '../../core/models.dart' show connectionKey;
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart' show attempt;
 import '../../state/store.dart';
+import '../../state/stories.dart';
 import '../../state/system_call_back.dart';
 import '../../theme/app_theme.dart';
 import '../../util/version.dart';
@@ -34,6 +36,7 @@ import '../../state/call_log.dart';
 import '../settings/account_security.dart';
 import '../settings/key_transparency.dart';
 import '../settings/settings_menu.dart';
+import '../stories/stories_page.dart';
 
 class HomeShell extends ConsumerStatefulWidget {
   const HomeShell({super.key});
@@ -43,19 +46,28 @@ class HomeShell extends ConsumerStatefulWidget {
 }
 
 class _HomeShellState extends ConsumerState<HomeShell> {
-  /// 0 chats, 1 settings, 3 calls (2 is the QR sheet in the tab bar).
+  /// 0 chats, 1 settings, 2 stories, 3 calls.
   int _tab = 0;
-  bool _qrOpen = false;
 
   void _setTab(int tab) {
     if (tab == _tab) return;
     setState(() => _tab = tab);
     setCallsTabOpen(tab == 3);
+    if (tab == 2) unawaited(stories.refresh().catchError((Object e) => debugPrint('stories: $e')));
+  }
+
+  final ValueListenable<bool> _storiesOn = stories.supported;
+
+  /// The Stories tab appeared or went away; whoever was on it goes to the chats.
+  void _storiesSwitched() {
+    if (!_storiesOn.value && _tab == 2) _tab = 0;
+    setState(() {});
   }
 
   @override
   void initState() {
     super.initState();
+    _storiesOn.addListener(_storiesSwitched);
     // A username link that opened the app (services/user_links.dart) is handled from here.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       userLinks.home(true);
@@ -67,17 +79,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   void dispose() {
+    _storiesOn.removeListener(_storiesSwitched);
     if (_tab == 3) setCallsTabOpen(false);
     userLinks.home(false);
     shareIn.home(false);
     systemCallBack.home(false);
     super.dispose();
-  }
-
-  Future<void> _openQr() async {
-    setState(() => _qrOpen = true);
-    await showQrSheet(context);
-    if (mounted) setState(() => _qrOpen = false);
   }
 
   /// The version whose update prompt is on screen, and the one the user postponed ("Later"
@@ -239,20 +246,26 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             const ConnectionBanner(),
             const KtAlertBanner(),
             const NewDeviceBanner(),
+            const PhoneMovedBanner(),
             const LiveLocationBanner(),
             const LoginRequestWatcher(),
             Expanded(
               child: SafeArea(
                 bottom: false,
                 top: false,
-                child: IndexedStack(index: _tab == 3 ? 2 : _tab, children: const [ChatsPane(), SettingsMenu(), CallsPane()]),
+                child: IndexedStack(index: _tab, children: [
+                  const ChatsPane(),
+                  const SettingsMenu(),
+                  _storiesOn.value ? const StoriesPane() : const SizedBox.shrink(),
+                  const CallsPane(),
+                ]),
               ),
             ),
-            _TabBar(
-              index: _qrOpen ? 2 : _tab,
+            HomeTabBar(
+              index: _tab,
               onChats: () => _setTab(0),
               onCalls: () => _setTab(3),
-              onQr: _openQr,
+              onStories: () => _setTab(2),
               onSettings: () => _setTab(1),
             ),
           ],
@@ -363,13 +376,14 @@ class _ConnectionBannerState extends ConsumerState<ConnectionBanner> {
   }
 }
 
-class _TabBar extends ConsumerWidget {
-  const _TabBar({required this.index, required this.onChats, required this.onCalls, required this.onQr, required this.onSettings});
+/// [index]: the tab on screen, numbered as in [HomeShell].
+class HomeTabBar extends ConsumerWidget {
+  const HomeTabBar({super.key, required this.index, required this.onChats, required this.onCalls, required this.onStories, required this.onSettings});
 
   final int index;
   final VoidCallback onChats;
   final VoidCallback onCalls;
-  final VoidCallback onQr;
+  final VoidCallback onStories;
   final VoidCallback onSettings;
 
   @override
@@ -438,7 +452,10 @@ class _TabBar extends ConsumerWidget {
             valueListenable: callLogState,
             builder: (context, s, _) => s.supported ? tab(context.t('calls.title'), 'phone', index == 3, onCalls, s.unseen) : const SizedBox.shrink(),
           ),
-          tab(context.t('qr.title'), 'qr', index == 2, onQr),
+          ValueListenableBuilder<bool>(
+            valueListenable: stories.supported,
+            builder: (context, on, _) => on ? tab(context.t('mobile.story.title'), 'stories', index == 2, onStories) : const SizedBox.shrink(),
+          ),
           tab(context.t('settings.title'), 'gear', index == 1, onSettings),
         ],
       ),

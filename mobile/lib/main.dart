@@ -29,6 +29,10 @@ import 'state/actions.dart';
 import 'state/call_identity.dart';
 import 'state/call_system.dart';
 import 'state/events.dart';
+import 'state/phone_confirm.dart';
+import 'state/phone_confirm_engine.dart';
+import 'state/stories.dart';
+import 'state/stories_engine.dart';
 import 'state/prefs.dart';
 import 'state/push_handling.dart';
 import 'state/system_call_back.dart';
@@ -82,6 +86,8 @@ Future<void> main() async {
     // Subscribe to events before the core starts so that nothing is missed. The stream stays
     // the same across account switches: only the active profile's core forwards its events.
     backend = Backend((cmd, req) => core.invoke(cmd: cmd, reqJson: req), core.events(), secrets: const SystemSecretStorage());
+    stories = EngineStoriesSource(backend);
+    phoneConfirm = EnginePhoneConfirmSource(backend);
     startEventBridge();
     // Starts on the start screen (a blank profile). The accounts saved on this phone live in
     // dataDir/profiles/<id>/; an account of a version before profiles stays in dataDir itself

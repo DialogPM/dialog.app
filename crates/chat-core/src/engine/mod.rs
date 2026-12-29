@@ -49,6 +49,9 @@ mod link;
 mod media;
 pub mod media_settings;
 mod private_replies;
+pub mod phone_confirm;
+pub mod public_stories;
+pub mod stories;
 pub(crate) mod local_lock;
 mod local_ui;
 mod mark_unread;
@@ -400,6 +403,8 @@ pub struct Inner {
     pub(crate) session_clock_ahead: Cell<std::time::Duration>,
     /// When the own aliases were last asked of the server because of a claim (engine/aliases.rs).
     pub(crate) aliases_refreshed_at: Cell<i64>,
+    /// When `/v1/info` was last read (ms), 0: not yet (engine/net.rs `server_info_loop`).
+    pub(crate) server_info_at: Cell<i64>,
     /// A push said messages are waiting: reconnect now, or check that the socket still lives.
     pub net_wake: Rc<Notify>,
     /// Mobile app in the background (engine/net.rs): the socket closes at this deadline and opens
@@ -421,6 +426,10 @@ pub struct Inner {
     pub kt_lock: Rc<tokio::sync::Mutex<()>>,
     /// One download of a notice's video at a time (engine/operator.rs).
     pub(crate) notice_media_lock: Rc<tokio::sync::Mutex<()>>,
+    /// One reading of the list of public stories at a time (engine/public_stories.rs).
+    pub(crate) public_stories_lock: Rc<tokio::sync::Mutex<()>>,
+    /// The server said the list changed, and it is about to be read for that.
+    pub(crate) public_stories_due: Cell<bool>,
     /// The server refused the report of the notices read here (an older one does not know it):
     /// not tried again until the next connection (engine/operator.rs).
     pub(crate) notice_reads_refused: Cell<bool>,
@@ -503,6 +512,7 @@ impl Inner {
             vault_healed: RefCell::new(HashMap::new()),
             session_clock_ahead: Cell::new(std::time::Duration::ZERO),
             aliases_refreshed_at: Cell::new(0),
+            server_info_at: Cell::new(0),
             net_wake: Rc::new(Notify::new()),
             bg_deadline: Cell::new(None),
             away_since: Cell::new(None),
@@ -513,6 +523,8 @@ impl Inner {
             send_lock: Rc::new(tokio::sync::Mutex::new(())),
             kt_lock: Rc::new(tokio::sync::Mutex::new(())),
             notice_media_lock: Rc::new(tokio::sync::Mutex::new(())),
+            public_stories_lock: Rc::new(tokio::sync::Mutex::new(())),
+            public_stories_due: Cell::new(false),
             notice_reads_refused: Cell::new(false),
             no_other_devices: Cell::new(false),
             link: RefCell::new(None),
@@ -619,8 +631,13 @@ impl Inner {
     /// Starts the WebSocket loop, the outbox worker and periodic maintenance.
     pub fn start_background(self: Rc<Self>) {
         self.stop_background();
+        // Of this account's server, not of the one before.
+        self.server_info_at.set(0);
         if let Err(e) = self.reset_stuck_downloads() {
             log::warn!("interrupted downloads: {e}");
+        }
+        if let Err(e) = self.reset_story_downloads() {
+            log::warn!("interrupted story downloads: {e}");
         }
         let mut tasks = Vec::new();
         tasks.push(crate::platform::rt::spawn_local(self.clone().connection_loop()));

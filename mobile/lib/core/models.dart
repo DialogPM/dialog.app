@@ -40,6 +40,13 @@ class ServerInfo {
   /// Versions older than this must update before the app can be used.
   final String? clientMin;
 
+  /// The server carries stories.
+  final bool storiesEnabled;
+
+  /// A phone number can be confirmed by sending a code from it to [phoneConfirmNumber].
+  final bool phoneConfirmEnabled;
+  final String? phoneConfirmNumber;
+
   const ServerInfo({
     required this.url,
     required this.name,
@@ -50,6 +57,9 @@ class ServerInfo {
     required this.maxDevices,
     this.clientLatest,
     this.clientMin,
+    this.storiesEnabled = false,
+    this.phoneConfirmEnabled = false,
+    this.phoneConfirmNumber,
   });
 
   factory ServerInfo.fromJson(Json j) => ServerInfo(
@@ -62,6 +72,276 @@ class ServerInfo {
         maxDevices: _int(j['max_devices']),
         clientLatest: _str(j['client_latest']),
         clientMin: _str(j['client_min']),
+        storiesEnabled: _bool(j['stories_enabled']),
+        phoneConfirmEnabled: _bool(j['phone_confirm_enabled']),
+        phoneConfirmNumber: _str(j['phone_confirm_number']),
+      );
+}
+
+/// Whether a phone number can be confirmed by sending a code from it, and to which number
+/// (crates/chat-core/src/engine/phone_confirm.rs).
+class PhoneConfirmOffer {
+  final bool enabled;
+  final String? ourNumber;
+
+  const PhoneConfirmOffer({required this.enabled, this.ourNumber});
+
+  factory PhoneConfirmOffer.fromJson(Json j) => PhoneConfirmOffer(enabled: _bool(j['enabled']), ourNumber: _str(j['our_number']));
+}
+
+/// The code to send from the number being confirmed.
+class PhoneConfirmTicket {
+  final String code;
+  final int expiresAt;
+  final String ourNumber;
+
+  const PhoneConfirmTicket({required this.code, required this.expiresAt, required this.ourNumber});
+
+  factory PhoneConfirmTicket.fromJson(Json j) =>
+      PhoneConfirmTicket(code: _str(j['code']) ?? '', expiresAt: _int(j['expires_at']), ourNumber: _str(j['our_number']) ?? '');
+}
+
+/// What the server knows of the code last asked for.
+class PhoneConfirmProgress {
+  /// A code is waiting to arrive.
+  final bool pending;
+  final String? phone;
+  final int? expiresAt;
+
+  /// Why the last message with the code did not count: "other_number" | "no_number".
+  final String? problem;
+
+  /// The number confirmed on the account.
+  final String? verifiedPhone;
+
+  const PhoneConfirmProgress({this.pending = false, this.phone, this.expiresAt, this.problem, this.verifiedPhone});
+
+  factory PhoneConfirmProgress.fromJson(Json j) => PhoneConfirmProgress(
+        pending: _bool(j['pending']),
+        phone: _str(j['phone']),
+        expiresAt: _intOrNull(j['expires_at']),
+        problem: _str(j['problem']),
+        verifiedPhone: _str(j['verified_phone']),
+      );
+}
+
+/// The photo of a [Story].
+class StoryPhoto {
+  final int? width;
+  final int? height;
+  final int size;
+
+  /// Tiny preview as a data: URL.
+  final String? thumbnail;
+
+  /// A media file of the core (encrypted); null until downloaded.
+  final String? localPath;
+
+  /// "pending" | "downloading" | "done" | "failed"
+  final String downloadState;
+
+  const StoryPhoto({this.width, this.height, this.size = 0, this.thumbnail, this.localPath, this.downloadState = 'pending'});
+
+  factory StoryPhoto.fromJson(Json j) => StoryPhoto(
+        width: _intOrNull(j['width']),
+        height: _intOrNull(j['height']),
+        size: _int(j['size']),
+        thumbnail: _str(j['thumbnail']),
+        localPath: _str(j['local_path']),
+        downloadState: _str(j['download_state']) ?? 'pending',
+      );
+}
+
+/// A story as the core gives it (crates/chat-core/src/engine/stories.rs).
+class Story {
+  final String id;
+  final String authorId;
+  final bool isMe;
+
+  /// "photo" | "text"
+  final String kind;
+
+  /// The text, or the caption of the photo.
+  final String? text;
+
+  /// Text stories: "#rrggbb".
+  final String? background;
+  final String? link;
+  final StoryPhoto? photo;
+  final int createdAt;
+  final int expiresAt;
+  final bool seen;
+  final bool liked;
+
+  /// Ours: "sending" | "sent" | "failed"; null on others.
+  final String? state;
+
+  /// Ours: how many people saw it (0 with read receipts off) and like it; null on others.
+  final int? views;
+  final int? likes;
+
+  /// Every user of the server sees it, not only the author's contacts. Of ours [views] is then
+  /// the server's count.
+  final bool public;
+
+  /// Not ours, nor a public one.
+  final bool canLike;
+
+  const Story({
+    required this.id,
+    required this.authorId,
+    this.isMe = false,
+    required this.kind,
+    this.text,
+    this.background,
+    this.link,
+    this.photo,
+    required this.createdAt,
+    required this.expiresAt,
+    this.seen = false,
+    this.liked = false,
+    this.state,
+    this.views,
+    this.likes,
+    this.public = false,
+    this.canLike = true,
+  });
+
+  factory Story.fromJson(Json j) => Story(
+        id: _str(j['id']) ?? '',
+        authorId: _str(j['author_id']) ?? '',
+        isMe: _bool(j['is_me']),
+        kind: _str(j['kind']) ?? 'text',
+        text: _str(j['text']),
+        background: _str(j['background']),
+        link: _str(j['link']),
+        photo: _map(j['photo']) == null ? null : StoryPhoto.fromJson(_map(j['photo'])!),
+        createdAt: _int(j['created_at']),
+        expiresAt: _int(j['expires_at']),
+        seen: _bool(j['seen']),
+        liked: _bool(j['liked']),
+        state: _str(j['state']),
+        views: _intOrNull(j['views']),
+        likes: _intOrNull(j['likes']),
+        public: _bool(j['public']),
+        canLike: j['can_like'] is bool ? _bool(j['can_like']) : !_bool(j['is_me']),
+      );
+}
+
+/// Someone's stories, oldest first.
+class StoriesOf {
+  final String accountId;
+  final String name;
+  final String? avatarPath;
+
+  /// Badge label of an official account (checked by the core), null otherwise.
+  final String? official;
+  final List<Story> stories;
+
+  const StoriesOf({required this.accountId, required this.name, this.avatarPath, this.official, this.stories = const []});
+
+  factory StoriesOf.fromJson(Json j) => StoriesOf(
+        accountId: _str(j['account_id']) ?? '',
+        name: _str(j['name']) ?? '',
+        avatarPath: _str(j['avatar_path']),
+        official: _official(j['official']),
+        stories: _list(j['stories'], Story.fromJson),
+      );
+}
+
+/// Every story on this device ([Backend.storiesFeed]).
+class Stories {
+  /// We can post.
+  final bool supported;
+
+  /// We may post stories that every user of the server sees.
+  final bool canPostPublic;
+
+  /// How long such a story may last, in seconds: the choices, shortest first.
+  final List<int> publicDurations;
+  final List<Story> mine;
+
+  /// People with a public story first, then those with something new, then the latest.
+  final List<StoriesOf> authors;
+
+  const Stories({this.supported = false, this.canPostPublic = false, this.publicDurations = const [], this.mine = const [], this.authors = const []});
+
+  factory Stories.fromJson(Json j) => Stories(
+        supported: _bool(j['supported']),
+        canPostPublic: _bool(j['can_post_public']),
+        publicDurations: [if (j['public_durations'] case final List l) for (final s in l) if (_int(s) > 0) _int(s)],
+        mine: _list(j['mine'], Story.fromJson),
+        authors: _list(j['authors'], StoriesOf.fromJson),
+      );
+}
+
+class StoryViewerEntry {
+  final String accountId;
+  final String name;
+  final String? avatarPath;
+
+  /// Null: they like it, but our read receipts are off.
+  final int? viewedAt;
+  final bool liked;
+
+  const StoryViewerEntry({required this.accountId, required this.name, this.avatarPath, this.viewedAt, this.liked = false});
+
+  factory StoryViewerEntry.fromJson(Json j) => StoryViewerEntry(
+        accountId: _str(j['account_id']) ?? '',
+        name: _str(j['name']) ?? '',
+        avatarPath: _str(j['avatar_path']),
+        viewedAt: _intOrNull(j['viewed_at']),
+        liked: _bool(j['liked']),
+      );
+}
+
+/// Who saw one of our stories, newest first.
+class StoryViewers {
+  final int views;
+  final int likes;
+
+  /// False: our read receipts are off, so only the people who like the story are listed.
+  final bool receipts;
+
+  /// A public story: only the number is known, and [viewers] is empty.
+  final bool countOnly;
+  final List<StoryViewerEntry> viewers;
+
+  const StoryViewers({this.views = 0, this.likes = 0, this.receipts = true, this.countOnly = false, this.viewers = const []});
+
+  factory StoryViewers.fromJson(Json j) => StoryViewers(
+        views: _int(j['views']),
+        likes: _int(j['likes']),
+        receipts: _bool(j['receipts']),
+        countOnly: _bool(j['count_only']),
+        viewers: _list(j['viewers'], StoryViewerEntry.fromJson),
+      );
+}
+
+/// The story a message answers.
+class QuotedStory {
+  final String storyId;
+
+  /// "photo" | "text"
+  final String kind;
+
+  /// The beginning of its text, caption or link.
+  final String? text;
+
+  /// [text] and [kind] are the story's own; false: only the sender of the message says so.
+  final bool checked;
+
+  /// The story is still here and can be opened.
+  final bool available;
+
+  const QuotedStory({required this.storyId, required this.kind, this.text, this.checked = false, this.available = false});
+
+  factory QuotedStory.fromJson(Json j) => QuotedStory(
+        storyId: _str(j['story_id']) ?? '',
+        kind: _str(j['kind']) ?? 'text',
+        text: _str(j['text']),
+        checked: _bool(j['checked']),
+        available: _bool(j['available']),
       );
 }
 
@@ -1030,6 +1310,9 @@ class Message {
   /// Groups: the sender's member label ("🎤 Host"), if any.
   final String? senderLabel;
 
+  /// The story it answers, if any.
+  final QuotedStory? story;
+
   bool get isAssistantReply => assistant == 'reply';
   bool get isAssistantNotice => assistant == 'notice';
 
@@ -1081,6 +1364,7 @@ class Message {
     this.deletedBy,
     this.liveLocation,
     this.senderLabel,
+    this.story,
   });
 
   factory Message.fromJson(Json j) => Message(
@@ -1125,6 +1409,7 @@ class Message {
         deletedBy: _str(j['deleted_by']),
         liveLocation: LiveLocationView.fromJson(_map(j['live_location'])),
         senderLabel: _str(j['sender_label']),
+        story: _map(j['story']) == null ? null : QuotedStory.fromJson(_map(j['story'])!),
       );
 }
 

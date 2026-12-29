@@ -45,6 +45,11 @@ const Map<String, List<String>> kIconPaths = {
   'timer': ['M12 3a9 9 0 1 1-8.6 6.3', '*M4.6 6.4h0', '*M7.6 3.9h0', 'M12 8v4.5l3 1.8'],
   // Note to Self (our conversation with ourselves).
   'bookmark': ['M6 3h12v18l-6-4.5L6 21z'],
+  // Stories: the tab, a text story, and "like" (empty and given).
+  'stories': ['M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8z', 'M12 3a9 9 0 0 1 7.8 4.5', 'M21 12a9 9 0 0 1-4.5 7.8', 'M12 21a9 9 0 0 1-7.8-4.5', 'M3 12a9 9 0 0 1 4.5-7.8'],
+  'text': ['M5 8V5h14v3', 'M12 5v14', 'M9 19h6'],
+  'heart': ['M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z'],
+  'heartfill': ['#M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z'],
   'clock': ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z', 'M12 7v5l3 2'],
   'chevron': ['M9 6l6 6-6 6'],
   'moon': ['M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'],

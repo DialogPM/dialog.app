@@ -354,11 +354,16 @@ impl Inner {
         // Only someone we shared an accepted chat or group with can have our profile key
         // (engine/requests.rs): blocking a stranger's message request needs no rotation.
         let had_key = self.shares_accepted_chat(account_id);
+        let got_stories = blocked && !was_blocked && self.story_reaches(account_id);
         self.db.borrow().conn.execute(
             // Blocking also forgets an earlier accepted chat (engine/requests.rs).
             "UPDATE contacts SET blocked = ?2, chat_accepted = CASE WHEN ?2 THEN 0 ELSE chat_accepted END, updated_at = ?3 WHERE account_id = ?1",
             params![account_id, blocked, now_ms()],
         )?;
+        if blocked {
+            self.forget_stories_of(account_id)?;
+            self.take_stories_back_from(account_id, got_stories)?;
+        }
         if blocked && !was_blocked && had_key {
             // They keep no access to our future profile, avatar, presence or sealed delivery.
             self.request_profile_key_rotation()?;

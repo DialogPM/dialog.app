@@ -214,6 +214,7 @@ impl Inner {
         let mut used = scheduled;
         used.extend(self.referenced_avatars()?);
         used.extend(self.referenced_notice_media()?);
+        used.extend(self.referenced_story_media()?);
         used.extend(self.referenced_partials()?);
         let rest = disk
             .into_iter()

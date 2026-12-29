@@ -37,6 +37,7 @@ import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
 import '../chats/chat_list.dart';
 import '../groups/invite_pages.dart';
+import '../stories/story_view.dart' show openQuotedStory;
 import 'assistant.dart';
 import 'attachments.dart';
 import 'location.dart';
@@ -133,6 +134,32 @@ class QuoteBlock extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The story a message answers, above its text; a tap opens it while it lasts.
+class StoryQuoteBlock extends StatelessWidget {
+  const StoryQuoteBlock({super.key, required this.story, required this.bg, required this.bar, this.enabled = true});
+
+  final QuotedStory story;
+  final Color bg;
+  final Color bar;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) => Opacity(
+        opacity: story.available ? 1 : .6,
+        child: QuoteBlock(
+          q: QuotedMessage(
+            id: story.storyId,
+            senderName: context.t('mobile.story.one'),
+            kind: story.kind == 'photo' ? 'image' : 'text',
+            text: story.available ? story.text : context.t('mobile.story.gone'),
+          ),
+          bg: bg,
+          bar: bar,
+          onTap: enabled && story.available ? () => unawaited(openQuotedStory(context, story.storyId)) : null,
+        ),
+      );
 }
 
 /// A tap on a quote: goes to the original, or says that it is gone.
@@ -419,7 +446,7 @@ class MessageRow extends ConsumerWidget {
     final videos = live.where((a) => a.isVideo && a != note).toList();
     final voice = m.kind == 'voice' && live.isNotEmpty ? live.first : null;
     final files = live.where((a) => !a.isImage && !a.isVideo && a != voice).toList();
-    final emojiOnly = m.kind == 'text' && !m.deleted && m.replyTo == null && (m.text?.isNotEmpty ?? false) && isEmojiOnly(m.text!);
+    final emojiOnly = m.kind == 'text' && !m.deleted && m.replyTo == null && m.story == null && (m.text?.isNotEmpty ?? false) && isEmojiOnly(m.text!);
     final media = !m.deleted && (images.isNotEmpty || videos.isNotEmpty || note != null || m.kind == 'location');
     final showName = group && !out && first;
     final overlayMeta = media && (m.text?.isEmpty ?? true) && m.kind != 'location';
@@ -486,6 +513,7 @@ class MessageRow extends ConsumerWidget {
           onTap: selecting || m.replyTo!.groupId != null ? null : () => _openQuoted(m.replyTo!),
         ));
       }
+      if (m.story != null) children.add(StoryQuoteBlock(story: m.story!, bg: c.replyBg, bar: c.replyBar, enabled: !selecting));
       if (viewOnce) children.add(ViewOnceBody(m: m, fg: c.fg, meta: c.meta, accent: t.accent, enabled: !selecting));
       if (note != null) {
         // Who wrote it and what it answers keep a bubble of their own above the circle.

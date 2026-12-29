@@ -78,15 +78,13 @@ struct CachedCertificate {
 }
 
 impl Inner {
-    /// Pins the trust root and publishes our access key (each time the connection starts).
+    /// Pins the trust root and publishes our access key (each time the session starts).
     /// Like the zkgroup parameters and the key transparency key, the trust root is pinned on
     /// first contact and a changed one is refused: a server that swaps it could vouch for
     /// certificates it never issued before.
     pub(super) async fn sealed_setup(&self) -> Result<()> {
         let s = self.session()?;
-        let info = s.api.info().await?;
-        self.db.borrow().kv_set_json("max_attachment_bytes", &info.max_attachment_bytes)?;
-        self.db.borrow().kv_set_json("attachment_resumable", &info.attachment_resumable)?;
+        let info = self.read_server_info().await?;
         if let Some(root) = info.sealed_sender_trust_root {
             let key = unb64(&root)?;
             PublicKey::deserialize(&key)?;

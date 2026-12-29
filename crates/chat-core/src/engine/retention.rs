@@ -349,6 +349,8 @@ impl Inner {
         let mut avatars = self.referenced_avatars()?;
         avatars.extend(self.referenced_scheduled_media()?);
         avatars.extend(self.referenced_notice_media()?);
+        // Photos of stories go with their story, after a day (engine/stories.rs).
+        avatars.extend(self.referenced_story_media()?);
         // Downloads to be continued: they have their own, shorter, limit.
         avatars.extend(self.referenced_partials()?);
         let now = crate::platform::time::now();

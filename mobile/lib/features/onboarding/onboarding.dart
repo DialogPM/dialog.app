@@ -4,6 +4,7 @@
 // recover), or open a hidden account by its number.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +17,7 @@ import '../../core/backend.dart' show parseError;
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart';
+import '../../state/phone_confirm.dart';
 import '../../state/prefs.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
@@ -61,6 +63,7 @@ class _OnboardingState extends ConsumerState<Onboarding> {
   @override
   void initState() {
     super.initState();
+    unawaited(loadPhoneConfirm(serverUrl: _serverUrl));
     if (widget.resumeAccount == null) {
       _loadProfiles();
       remoteWipeVersion.addListener(_loadProfiles);
@@ -92,6 +95,7 @@ class _OnboardingState extends ConsumerState<Onboarding> {
       _server = null;
       _proxyEpoch++;
     });
+    unawaited(loadPhoneConfirm(serverUrl: _serverUrl));
   }
 
   @override
@@ -106,10 +110,13 @@ class _OnboardingState extends ConsumerState<Onboarding> {
           defaultServer: widget.defaultServer,
           serverUrl: _serverUrl,
           server: _server,
-          onServer: (url, info) => setState(() {
-            _serverUrl = url;
-            _server = info;
-          }),
+          onServer: (url, info) {
+            if (url != _serverUrl) unawaited(loadPhoneConfirm(serverUrl: url));
+            setState(() {
+              _serverUrl = url;
+              _server = info;
+            });
+          },
           onPick: (s) => setState(() {
             _regStage = 0;
             _step = s;
@@ -196,8 +203,8 @@ class OnboardingTopBar extends ConsumerWidget {
             child: Tap(onTap: onTap, radius: BorderRadius.circular(10), semanticLabel: label, child: Center(child: child)),
           ),
         );
-    return Row(children: [
-      if (steps != null) _Steps(current: steps!),
+    Widget bar(Widget? lead) => Row(children: [
+      ?lead,
       const Spacer(),
       if (proxyServerUrl != null) ...[
         _ProxyButton(serverUrl: proxyServerUrl!, onSaved: onProxySaved),
@@ -235,6 +242,20 @@ class OnboardingTopBar extends ConsumerWidget {
         child: AppIcon(t.dark ? 'sun' : 'moon', size: 17, color: t.muted),
       ),
     ]);
+    final current = steps;
+    if (current == null) return bar(null);
+    // Four steps do not fit beside the buttons: they get a row of their own.
+    return ValueListenableBuilder<PhoneConfirmInfo>(
+      valueListenable: phoneConfirmInfo,
+      // Someone already on the fourth step keeps seeing it, whatever the server says later.
+      builder: (context, info, _) => info.enabled || current > 2
+          ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              bar(null),
+              const SizedBox(height: 14),
+              OnboardingSteps(current: current, withPhone: true),
+            ])
+          : bar(OnboardingSteps(current: current)),
+    );
   }
 }
 
@@ -284,20 +305,33 @@ class _ProxyButtonState extends State<_ProxyButton> {
   }
 }
 
-/// "1 Account — 2 Recovery" indicator of the registration screens (mobile: only the current label).
-class _Steps extends StatelessWidget {
-  const _Steps({required this.current});
+/// "1 Account — 2 — 3" indicator of the registration screens (only the current step has its label).
+/// With the phone step it takes the whole width.
+class OnboardingSteps extends StatelessWidget {
+  const OnboardingSteps({super.key, required this.current, this.withPhone = false});
   final int current;
+  final bool withPhone;
+
+  static const _dot = 24.0;
+  static const _gap = 8.0;
+  static const _minLine = 12.0;
 
   @override
   Widget build(BuildContext context) {
     final t = context.tk;
-    final labels = [context.t('onboarding.steps.account'), context.t('onboarding.steps.recovery'), context.t('onboarding.steps.profile')];
-    return Row(children: [
+    final labels = [
+      context.t('onboarding.steps.account'),
+      context.t('onboarding.steps.recovery'),
+      context.t('onboarding.steps.profile'),
+      if (withPhone) context.t('mobile.phoneStep.step'),
+    ];
+    Widget line(int i) => Container(height: 1.5, color: withPhone && i < current ? t.accent : t.line);
+    Widget row(double labelWidth) => Row(children: [
       for (var i = 0; i < labels.length; i++) ...[
         Container(
-          width: 24,
-          height: 24,
+          key: ValueKey('onboarding-step-$i'),
+          width: _dot,
+          height: _dot,
           decoration: BoxDecoration(shape: BoxShape.circle, color: i <= current ? t.accent : t.sunk),
           child: Center(
             child: i < current
@@ -305,14 +339,31 @@ class _Steps extends StatelessWidget {
                 : Text('${i + 1}', style: ts(12, weight: 700, color: i <= current ? t.onAccent : t.muted)),
           ),
         ),
-        if (i == current) ...[const SizedBox(width: 8), Text(labels[i], style: ts(13, weight: 600, color: t.ink))],
+        if (i == current) ...[
+          const SizedBox(width: _gap),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: labelWidth),
+            child: Text(labels[i], maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(13, weight: 600, color: t.ink)),
+          ),
+        ],
         if (i < labels.length - 1) ...[
-          const SizedBox(width: 8),
-          Container(width: 18, height: 1.5, color: t.line),
-          const SizedBox(width: 8),
+          const SizedBox(width: _gap),
+          if (withPhone) Expanded(child: line(i)) else SizedBox(width: 18, child: line(i)),
+          const SizedBox(width: _gap),
         ],
       ],
     ]);
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: '${context.t('setup.progress', args: {'current': current + 1, 'total': labels.length})}: ${labels[current]}',
+      child: withPhone
+          ? LayoutBuilder(builder: (context, c) {
+              final lines = labels.length - 1;
+              return row(math.max(0, c.maxWidth - labels.length * _dot - _gap - lines * (_minLine + 2 * _gap)));
+            })
+          : row(double.infinity),
+    );
   }
 }
 

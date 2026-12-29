@@ -319,6 +319,14 @@ async fn sessions_across_devices() {
         done.then_some(Value::Null)
     })
     .await;
+    // And they stay gone, once the devices have exchanged their backups (which hold the messages
+    // until the deletion is uploaded).
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    for (core, c) in [(&phone, &conv), (&laptop, &laptop_conv)] {
+        let left = messages(core, c, None).await;
+        assert!(left.iter().all(|m| m["kind"] == "system"), "deleted messages came back: {:?}", texts(&left));
+        assert_eq!(list(core, c, None).await.len(), 1);
+    }
     let at_peer = texts(&messages(&peer, &peer_conv, None).await);
     for t in ["hello Ana", "hi there", "a passing topic", "late reply", "still here"] {
         assert!(at_peer.contains(&t.to_string()), "{t} at the peer: {at_peer:?}");

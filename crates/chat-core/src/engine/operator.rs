@@ -301,7 +301,7 @@ impl Inner {
 
     /// The identity key a badge of `account_id` must be signed over: ours for our account, the
     /// pinned Signal identity for anyone else (None when there is none yet).
-    fn badge_identity(&self, account_id: &str) -> Option<Vec<u8>> {
+    pub(super) fn badge_identity(&self, account_id: &str) -> Option<Vec<u8>> {
         let s = self.session().ok()?;
         if super::sealed::same_account(account_id, &s.account.account_id) {
             return Some(s.keys.identity.identity_key().serialize().to_vec());

@@ -459,6 +459,7 @@ abstract final class Events {
   static const groupCallSignal = 'group_call_signal';
   static const groupCallKey = 'group_call_key';
   static const deviceAlerts = 'device_alerts';
+  static const phoneMoved = 'phone_moved';
   static const loginRequests = 'login_requests';
   static const ktAlerts = 'kt_alerts';
   static const liveLocations = 'live_locations';
@@ -485,6 +486,8 @@ abstract final class Events {
   static const nearbyPeers = 'nearby_peers';
   static const nearbySettingsChanged = 'nearby_settings_changed';
   static const scheduledChanged = 'scheduled_changed';
+  static const storiesChanged = 'stories_changed';
+  static const phoneConfirmed = 'phone_confirmed';
 }
 
 /// Signaling message of a call (see crates/chat-core/src/engine/calls.rs).
@@ -786,6 +789,7 @@ class Backend {
   Stream<Profile> get onProfileUpdated => _on(Events.profileUpdated, (e) => Profile.fromJson(e.json));
   Stream<void> get onDevicesChanged => _on(Events.devicesChanged, (e) {});
   /// Current new-device alerts (empty after dismissing).
+  Stream<bool> get onPhoneMoved => _on(Events.phoneMoved, (e) => e.payload == true);
   Stream<List<NewDeviceAlert>> get onDeviceAlerts => _on(Events.deviceAlerts, (e) => _jsonList(e.payload).map(NewDeviceAlert.fromJson).toList());
   /// Current logins waiting for approval.
   Stream<List<LoginRequestInfo>> get onLoginRequests =>
@@ -867,6 +871,10 @@ class Backend {
       _on(Events.nearbyLinkClose, (e) => (linkId: '${e.json['link_id']}', reason: '${e.json['reason']}'));
   Stream<List<NearbyPeer>> get onNearbyPeers => _on(Events.nearbyPeers, (e) => _jsonList(e.json['peers']).map(NearbyPeer.fromJson).toList());
   Stream<NearbySettings> get onNearbySettingsChanged => _on(Events.nearbySettingsChanged, (e) => NearbySettings.fromJson(e.json));
+  /// The stories changed (a new one, one that ended, its photo, who saw ours): read them again.
+  Stream<void> get onStoriesChanged => _on(Events.storiesChanged, (e) {});
+  /// Our phone number was confirmed by the code sent from it (payload: the number).
+  Stream<String> get onPhoneConfirmed => _on(Events.phoneConfirmed, (e) => '${e.json['phone'] ?? ''}');
   Stream<LoggedOutEvent> get onLoggedOut => _on(Events.loggedOut, (e) => LoggedOutEvent.fromJson(e.json));
 
   Future<void> dispose() async {
@@ -1232,7 +1240,8 @@ class Backend {
   Future<AccountDetails> getAccountDetails() async => AccountDetails.fromJson(await _obj('get_account_details'));
   Future<void> changePassword({required String oldPassword, required String newPassword}) =>
       call('change_password', {'old_password': oldPassword, 'new_password': newPassword});
-  Future<void> deleteAccount(String password) => call('delete_account', {'password': password});
+  Future<void> deleteAccount(String password, {String? reason, String? comment}) =>
+      call('delete_account', {'password': password, 'reason': reason, 'comment': comment});
   Future<List<String>> revealMnemonic(String password) async =>
       ((await call('reveal_mnemonic', {'password': password})) as List).map((e) => '$e').toList();
   Future<PrivacySettings> setPrivacy({String? lastSeen, bool? readReceipts, bool? typingIndicators, MessagesFrom? messagesFrom}) async =>
@@ -1351,6 +1360,13 @@ class Backend {
   Future<void> requestPhoneCode(String phone) => call('request_phone_code', {'phone': phone});
   Future<void> verifyPhone({required String phone, required String code}) => call('verify_phone', {'phone': phone, 'code': code});
   Future<void> removePhone() => call('remove_phone');
+
+  // Confirming the number by a code sent from it (crates/chat-core/src/engine/phone_confirm.rs).
+  Future<PhoneConfirmOffer> phoneConfirmAvailable() async => PhoneConfirmOffer.fromJson(await _obj('phone_confirm_available'));
+  /// Asks for a code for [phone] (E.164); one asked for before no longer counts.
+  Future<PhoneConfirmTicket> phoneConfirmStart(String phone) async => PhoneConfirmTicket.fromJson(await _obj('phone_confirm_start', {'phone': phone}));
+  Future<PhoneConfirmProgress> phoneConfirmStatus() async => PhoneConfirmProgress.fromJson(await _obj('phone_confirm_status'));
+  Future<void> phoneConfirmCancel() => call('phone_confirm_cancel');
   Future<void> setDiscoverable(bool discoverable) => call('set_discoverable', {'discoverable': discoverable});
 
   /// After how many days without any connection the server deletes the account (0 = never).
@@ -1363,6 +1379,10 @@ class Backend {
   /// Devices added to the account since this one joined (event: device_alerts).
   Future<List<NewDeviceAlert>> deviceAlerts() async => (await _list('device_alerts')).map(NewDeviceAlert.fromJson).toList();
   Future<void> dismissDeviceAlerts() => call('dismiss_device_alerts');
+
+  /// Whether to say that another account confirmed our phone number (event: phone_moved).
+  Future<bool> phoneMoved() async => await call('phone_moved') == true;
+  Future<void> dismissPhoneMoved() => call('dismiss_phone_moved');
   /// After `login` failed with "approval_required": resolves once another device approved
   /// (errors: "login_denied", "gone" = expired or cancelled).
   Future<AccountInfo> loginWaitApproval() async => AccountInfo.fromJson(await _obj('login_wait_approval'));
@@ -1710,6 +1730,30 @@ class Backend {
       ScheduledMessage.fromJson(await _obj('update_scheduled_message', {'id': id, 'send_at': ?sendAt, 'text': ?text}));
   Future<Message> sendScheduledNow(String id) async => Message.fromJson(await _obj('send_scheduled_now', {'id': id}));
   Future<void> deleteScheduledMessage(String id) => call('delete_scheduled_message', {'id': id});
+
+  // Stories (crates/chat-core/src/engine/stories.rs).
+  Future<Stories> storiesFeed() async => Stories.fromJson(await _obj('stories_feed'));
+  /// [kind]: "photo" (with [photoPath]) or "text". [background]: "#rrggbb". When it completes the
+  /// core has its own copy of the photo, without its metadata. [publicFor]: for every user of the
+  /// server, for that many seconds ([Stories.publicDurations]); null: for our contacts, a day.
+  Future<Story> storyPost({required String kind, String? text, String? background, String? link, String? photoPath, int? publicFor}) async =>
+      Story.fromJson(await _obj('story_post', {
+        'kind': kind,
+        'text': ?text,
+        'background': ?background,
+        'link': ?link,
+        if (photoPath != null) 'photo': {'path': photoPath},
+        if (publicFor != null) ...{'audience': 'everyone', 'duration_seconds': publicFor},
+      }));
+  /// Sends again one of ours that failed.
+  Future<Story> storyRetry(String storyId) async => Story.fromJson(await _obj('story_retry', {'story_id': storyId}));
+  Future<void> storyDelete(String storyId) => call('story_delete', {'story_id': storyId});
+  Future<Story> storyDownload(String storyId) async => Story.fromJson(await _obj('story_download', {'story_id': storyId}));
+  Future<void> storyMarkSeen(String storyId) => call('story_mark_seen', {'story_id': storyId});
+  Future<Story> storyLike(String storyId, bool liked) async => Story.fromJson(await _obj('story_like', {'story_id': storyId, 'liked': liked}));
+  /// The private message that was sent.
+  Future<Message> storyReply(String storyId, String text) async => Message.fromJson(await _obj('story_reply', {'story_id': storyId, 'text': text}));
+  Future<StoryViewers> storyViewers(String storyId) async => StoryViewers.fromJson(await _obj('story_viewers', {'story_id': storyId}));
 
   /// Opens incoming view-once media (once): marks it opened everywhere and returns the
   /// attachment with its local path. Call [viewOnceDone] when the viewer closes.

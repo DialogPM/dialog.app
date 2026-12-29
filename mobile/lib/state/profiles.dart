@@ -27,6 +27,7 @@ import 'notices.dart';
 import 'auto_answer.dart' show resetAutoAnswer;
 import 'push_handling.dart' show onPushSessionEnded;
 import 'store.dart';
+import 'stories.dart' show stories;
 import 'video_note_drafts.dart' show videoNoteDrafts;
 import 'voice_drafts.dart' show voiceDrafts;
 
@@ -75,6 +76,7 @@ Future<void> reloadAfterProfileSwitch({required bool opened}) async {
   // The other account's notices must not show for a moment under this one.
   resetNotices();
   resetCallLog();
+  stories.reset();
   resetCallLinks();
   resetChatBackgrounds();
   try {

@@ -281,6 +281,17 @@ impl Inner {
     /// message and attachment it is for, an interrupted upload goes on the next time; None when
     /// that message was deleted meanwhile.
     pub(super) async fn upload_media(&self, path: &Path, size: Option<u64>, of: Option<(&str, &str)>) -> Result<Option<Uploaded>> {
+        self.upload_media_for(path, size, of, None).await
+    }
+
+    /// [`Self::upload_media`]; `ttl`: seconds the server keeps the file.
+    pub(super) async fn upload_media_for(
+        &self,
+        path: &Path,
+        size: Option<u64>,
+        of: Option<(&str, &str)>,
+        ttl: Option<i64>,
+    ) -> Result<Option<Uploaded>> {
         let len = self.open_media(path)?.len().min(size.unwrap_or(u64::MAX));
         let padded = crypto::padded_attachment_size(len as usize, self.max_attachment_bytes()) as u64;
         let total = sealed_len(padded);
@@ -294,7 +305,7 @@ impl Inner {
                 Some(u) => u,
                 None => {
                     let (id, in_pieces) = api
-                        .create_attachment(total, "message", resumable)
+                        .create_attachment(total, "message", resumable, ttl)
                         .await
                         .map_err(|e| e.context("creating the attachment (POST /v1/attachments)"))?;
                     let up = Upload {

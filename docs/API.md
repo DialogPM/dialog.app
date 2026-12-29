@@ -37,6 +37,11 @@ Conventions
   "version": "1.0.0",
   "registration_enabled": true,
   "phone_verification_enabled": true,
+  "phone_confirm_enabled": false,
+  "phone_confirm_number": null,
+  "stories_enabled": false,
+  "public_stories": false,
+  "story_reports": false,
   "max_attachment_bytes": 104857600,
   "attachment_resumable": true,
   "max_devices": 6,
@@ -54,6 +59,15 @@ Conventions
 
 `attachment_resumable` (server-rs): attachments can be uploaded in pieces (§10, "Uploads in
 pieces"). Absent on an older server: the app sends them whole.
+
+`stories_enabled` (server-rs): the operator offers stories (admin setting, off by default), and the
+server honours `ttl_seconds` on messages (§7) and attachments (§10), which stories need. While it is
+`false` the apps show nothing of them; an app asks again on connecting and while connected, when its
+last answer is 15 minutes old. `public_stories` and `story_reports` (server-rs), both true exactly while
+stories are on: the server has public stories, and takes the note that an account posted a story (§7,
+"Public stories" and "Story reports"). `phone_confirm_enabled` and `phone_confirm_number` (server-rs): a phone
+number can be confirmed by a code sent from it to that number (§2, "Confirmation by inbound
+message"); the number is `null` while it is off. All absent on an older server: apps offer neither.
 
 `client_versions` (server-rs) is what the operator announces in the admin settings, per platform
 (`desktop`, `android`, `ios`), as plain `major.minor.patch` versions; the object, a platform or
@@ -426,6 +440,16 @@ keys, queued messages, profile, vault, phone; removes the account from all group
 `group_updated`). Attachments owned by the account are deleted from object storage.
 The account number is never reused (keep a tombstone row).
 
+The apps ask why first and add the answer to the same request, both fields optional: `reason`, one
+of `not_using`, `contacts_not_here`, `missing_feature`, `problems`, `too_complicated`, `privacy`,
+`second_account`, `notifications`, `other`; `reason_comment`, what the person wrote (control
+characters become spaces, 500 characters at most, the rest is cut; ignored without a known
+`reason`). A missing, unknown or malformed answer never stops the deletion, and a server older than
+these fields ignores them, so nothing about them is in `/v1/info`. The answer is kept apart from
+the account: only the reason, the comment, the UTC day, the system of the app and the range of the
+account's age (from 0, 1, 7, 30, 90 or 365 days), in a row with a random id, for 12 months. Only
+this endpoint records one: not a deletion by the operator or for inactivity.
+
 ### Phone number (optional, for contact discovery)
 
 `POST /v1/account/phone` (auth) — `{ "phone": "+40722000000" }` (E.164, validated with
@@ -435,9 +459,55 @@ Response `{ "sent": true }`.
 
 `POST /v1/account/phone/verify` (auth) — `{ "phone": "...", "code": "123456" }`. On success the
 phone is stored as verified together with `phone_hash = sha256(phone)` (raw 32 bytes). If
-another account had the same verified phone, it is removed from that account.
+another account had the same verified phone, it is removed from that account, which is told: its
+connected devices get the WebSocket event `{"kind":"phone_moved"}`, and `GET /v1/devices` (§3) has the
+time in `phone_moved_at` until the account confirms or removes a number. The apps say so until it is
+dismissed.
 
-`DELETE /v1/account/phone` (auth)
+`DELETE /v1/account/phone` (auth). Also ends a confirmation by inbound message in progress.
+
+#### Confirmation by inbound message (server-rs only, optional)
+
+Instead of getting a code by SMS, the user sends one: the server gives a one-time code, the user
+sends it, from the number being confirmed, to the server's own number in a messenger whose
+provider has a business webhook, and the provider tells the server. Off by default
+(`CHATAPP_PHONE_CONFIRM_ENABLED`, or the admin setting `phone_confirm_enabled`); while off the
+endpoints answer `403` and the webhook `404`.
+
+`POST /v1/account/phone/confirm` (auth) — `{ "phone": "+40722000000" }` →
+`{ "code": "K7M2QXWA", "expires_at": 1760000000000, "our_number": "+40700000000" }`. The code has 8
+characters, capital letters and digits without `0`, `O`, `1` and `I`, and is valid for 10 minutes.
+One per account: asking again replaces it. Only an HMAC-SHA256 of it under the server secret is stored.
+The app writes the message to send: it says that sending it links the number to an account, and not to
+send it unasked, with the code on the last line.
+
+`GET /v1/account/phone/confirm` (auth) →
+`{ "pending": bool, "phone": "+..."|null, "expires_at": ms|null, "problem": null|"other_number"|"no_number", "verified_phone": "+..."|null }`.
+`problem` is about the last message that carried the code while it still waits: `other_number`, it
+came from another number; `no_number`, the provider did not say from which number (its users may
+hide it). Neither uses the code up.
+
+`DELETE /v1/account/phone/confirm` (auth) → `204`: gives it up.
+
+`GET|POST /v1/phone-confirm/webhook` is for the provider. `GET` is its handshake, answered only with
+the right verify token. `POST` must carry the HMAC-SHA256 of the body under the app secret
+(compared in constant time), or it is `403`; otherwise it is always `200`, whatever is in it, so
+that the provider does not repeat it. Only messages to our number count: `metadata.display_phone_number`
+must have the digits of the one the apps show (`phone_confirm_number`), and a call that does not say to
+which number it is about is ignored, because one app secret signs for all the numbers of the provider
+account. A live code anywhere in the text (among its first 8 words that could be codes; capitals or not)
+from exactly the claimed number confirms it: the number is stored as with an SMS code (same fields, taken
+from another account that had it), the code is used up, and every connected device of the account
+gets the WebSocket event `{"kind":"phone_confirmed","phone":"+..."}`; an app that was away asks with
+`GET`. Numbers and codes are never written to the log in full. The provider is behind a small trait
+(`server-rs/src/confirm_channel.rs`).
+
+| Variable | |
+|---|---|
+| `CHATAPP_PHONE_CONFIRM_ENABLED` | `true` turns it on; requires the two secrets. Default of the admin setting `phone_confirm_enabled`. |
+| `CHATAPP_PHONE_CONFIRM_NUMBER` | Our number, E.164. Default of the admin setting `phone_confirm_number`; without either it is not offered. |
+| `CHATAPP_PHONE_CONFIRM_VERIFY_TOKEN` | The word the provider repeats in the handshake. |
+| `CHATAPP_PHONE_CONFIRM_APP_SECRET` | The provider's secret that signs its calls. |
 
 `PUT /v1/account/discoverable` (auth) — `{ "discoverable": true }`. Being findable by phone
 number (search box and other people's address book imports) is **off** until the account owner
@@ -485,8 +555,12 @@ Response `{ "inactive_delete_days": 365 }`. Any other value is a `400 bad_reques
 
 ```json
 { "devices": [ { "device_id": 1, "name": "...", "platform": "desktop",
-                 "created_at": 0, "last_seen_at": 0, "current": true } ] }
+                 "created_at": 0, "last_seen_at": 0, "current": true } ],
+  "phone_moved_at": null }
 ```
+
+`phone_moved_at` (server-rs): when another account confirmed this account's phone number, ms; `null` when
+that did not happen or the account has confirmed or removed a number since.
 
 `DELETE /v1/devices/{device_id}` (auth) — unlink a device (a device may delete itself =
 logout). Deletes its token, keys and queue, closes its WebSocket, pushes `devices_changed`
@@ -861,6 +935,135 @@ keeps everything.
   screenshot notices off". On by default; kept per device and in the conversation's vault record
   (members who join a group later start from on).
 
+### Short-lived messages (server-rs)
+
+`PUT /v1/messages/{account}` and `PUT /v1/sealed/messages/{account}` take `"ttl_seconds": n`: an
+envelope not delivered within that time (counted as at least an hour) is not delivered any more and
+is deleted by the background job. Absent: `CHATAPP_MESSAGE_TTL_DAYS`. An older server ignores it.
+
+### Stories (client side, informative)
+
+A photo or a text, each with an optional link, that the author's contacts see for 24 hours; rules in
+crates/chat-core/src/engine/stories.rs. End-to-end encrypted content like the above, sent pairwise
+(sealed where a message would be), never to a group; the server has no endpoint for it. Those of
+"Public stories" below are something else: public content, kept by the server.
+
+* `{"t":"story","a":"post","id","kind":"photo"|"text","text"?,"background"?,"link"?,"photo"?,"created_at"}`:
+  a new story. `text` is the text or the caption (up to 500 characters), `background` is `#rrggbb`
+  (text only), `link` an http or https address without a user name in it (up to 2 048), `photo` an
+  attachment pointer as in a message, the same for everyone (uploaded once, `ttl_seconds` 86400).
+  The envelope's `timestamp` is another one for each account it goes to (apps up to 1.0.39 and desktop
+  0.2.35: `created_at` for all), the same when that copy is sent again; a `resend_request` names it.
+  `"audience": [account ids]` is only in the copy for the author's own other devices.
+* `id` is unique for its author only: whatever names a story means the one of its author.
+* `{"t":"story","a":"delete","id"}`: from the author, takes it back; remembered, in case the story
+  itself comes later. Also sent to an account the author blocks, for each story it has.
+* `{"t":"story","a":"viewed","id"}`: to the author, once, and only while the viewer has read receipts
+  on (the author sees viewers only with their own on). `{"t":"story","a":"like","id","liked":bool}`:
+  to the author, whatever the receipts.
+* A reply is an ordinary direct message with
+  `DataMessage.story = {"id","kind","text"?}` (up to 300 characters of the story). When the story is
+  still on the author's device its own text is shown, not what the reply claims.
+* All are sent with `"no_push": true` and `ttl_seconds`: what is left of the story in whole hours,
+  or a day.
+* While `stories_enabled` (§1) is false an author's app refuses to post, and the server refuses the
+  photo (§10). Envelopes are taken: the server cannot tell a new story from one being taken back.
+* Contacts are the people of a direct chat both accepted (the author holds their profile key).
+  Receivers drop stories of anyone whose chat they have not accepted, of blocked accounts, over 24
+  hours old (counted at the latest from when the server got the envelope), and beyond 30 of one author.
+* Apps from before stories cannot decode the kind `story` and drop it; a reply is an ordinary message
+  to them. Unknown `a` values are ignored.
+
+### Public stories (server-rs)
+
+A story for every user of the server, posted by an account the operator marked in the admin app
+(docs/ADMIN-API.md). It is public content, like a notice: **not end-to-end encrypted**, stored once, and
+erased when it ends. All endpoints need a login and, except the deletion, `stories_enabled`
+(`403 forbidden` without it; `404` for a view).
+
+`GET /v1/stories/public` →
+
+```json
+{
+  "version": "5f0c…",
+  "stories": [{"id": "…uuid…", "account_id": "…uuid…", "body": "{…}", "signature": "base64 (64 bytes)", "views": 12}],
+  "can_post": false,
+  "max_ttl_seconds": 604800
+}
+```
+
+The newest 200 that have not ended, of accounts still marked and not banned. `views` is there only on
+the asking account's own. `can_post`: the asking account is marked. `max_ttl_seconds`: the longest a story
+can last (7 days, or `CHATAPP_ATTACHMENT_TTL_DAYS` when that is shorter). `version` names this answer:
+with `?version=…`, while it would be the same, the answer is only `{"unchanged": true, "version": "…"}`.
+A server from before this ignores the parameter and has no `version`.
+
+`POST /v1/stories/public` `{"body": "<string>", "signature": "base64"}` →
+`{"id", "created_at", "expires_at"}`. `body` is a JSON text (at most 16 KiB), kept and handed out byte for
+byte, because it is what the signature covers:
+
+```json
+{"id": "…uuid…", "author": "…account id…", "kind": "text" | "photo", "text": "…"?, "background": "#rrggbb"?,
+ "link": "https://…"?, "photo": {"cdn_id", "key", "digest", "size", "mime", …}?,
+ "created_at": 1790000000000, "ttl_seconds": 172800,
+ "name": "…"?, "avatar": {"cdn_id", "key", "digest"}?}
+```
+
+The same limits as a story for contacts (text 500 characters, link 2 048). `ttl_seconds`: 3 600 to
+`max_ttl_seconds`. `created_at`: within an hour of the server's clock. `photo` is an ordinary encrypted
+attachment (§10) of the author, uploaded before; its key is in the public body, so it is public too; the
+server keeps it until the story ends. `name` and `avatar`: the author's profile as people who do not hold
+their profile key are to see it. `signature`: XEd25519, by the author's identity key, over
+`dialog-public-story-v1\n` followed by the body. `403` for an account that is not marked or is not
+`author`; `400` for a body outside the limits, a wrong signature or a photo that is not there; `409` when
+the id is another story's or the account has 30 now. Repeating a request answers as the first time.
+
+`DELETE /v1/stories/public/{id}` → **204**, by the author, also while stories are off; the photo goes too
+(its row stays until a day after the upload, for the daily quota). The same answer when there is none.
+
+`POST /v1/stories/public/{id}/view` → **204** (`404` when it is not in the list: it is over, its author is not
+marked any more or is banned; also while stories are off). Counts the account once, the author never. To tell
+a second report the server keeps an HMAC of story and account, under a key of its own, until the story ends;
+it gives out the count only.
+
+A connected client learns that the list changed from the event `public_stories` (§8) and reads it after a
+random time of up to 30 seconds, once for all the events until then; the others ask when they connect. No
+push is sent.
+
+**What a client checks.** `author` is the `account_id`, `id` is the `id`, and the signature is by the
+identity key it holds for that account (pinned if it knows it, otherwise the directory's, checked against
+the key transparency log, §19). What fails is dropped: a server can hide a public story, not write one.
+A client that reports views does so only with read receipts on. There are no likes; an answer is an
+ordinary direct message with `DataMessage.story`, as for other stories.
+
+### Story reports (server-rs)
+
+`POST /v1/stories/posted` `{"kind": "text" | "photo" | "link"}` → **204**: the logged-in account has just
+posted a story for its contacts (`link`: a text story that is only a link). The operator sees how much
+stories are used and by whom (docs/ADMIN-API.md, "Stories"). Nothing else can be sent: another field is
+`400`, so neither the content nor the number of people it went to is ever there. Kept 90 days. `403` while
+stories are off. The server stores the day (UTC), not the time. A client sends it 5 to 60 minutes after the
+story went out, from its outbox (tried again like the rest there; lost only in temporary mode, when the app
+closes first). Public stories are recorded by their own endpoint.
+
+### Stories in the core (commands)
+
+* `stories_feed` → `{"supported", "can_post_public", "public_durations", "mine": [Story], "authors": [StoryAuthor]}`.
+  `public_durations`: seconds to offer for a public story, those of 86400, 172800, 259200 and 604800 the
+  server allows; empty when `can_post_public` is false. Public authors come first, then those with
+  something unseen, then the latest.
+  `StoryAuthor`: `{"account_id", "name", "avatar_path", "official", "public", "has_new", "stories"}`
+  (`official`: the operator's label or null; `public`: has a public story now). A `Story` has `"public"`
+  and `"can_like"`; of one's own public story `views` is the server's count and `likes` is 0.
+* `story_post` `{"kind", "text"?, "background"?, "link"?, "photo"?, "audience"?, "duration_seconds"?}` →
+  `Story`. `audience`: `"contacts"` (default) or `"everyone"`. `duration_seconds`: for everyone 3 600 to
+  the server's most (default 86 400); for contacts only 86 400. `forbidden` when the account may not.
+* `story_delete`, `story_retry`, `story_mark_seen`, `story_download`, `story_reply`: the same for both.
+  `story_like` refuses a public story (`invalid_input`).
+* `story_viewers` `{"story_id"}` → `{"views", "likes", "receipts", "count_only", "viewers"}`; for a public
+  story `count_only` is true and `viewers` empty.
+* Event `stories_changed` (no payload): read the feed again.
+
 ---
 
 ## 8. WebSocket
@@ -892,6 +1095,8 @@ Server → client
 { "type": "event", "event": { "kind": "keys_low" } }
 { "type": "event", "event": { "kind": "group_updated", "group_id": "...", "revision": 3 } }
 { "type": "event", "event": { "kind": "account_deleted" } }
+{ "type": "event", "event": { "kind": "public_stories" } }   // the list of §7 "Public stories" changed
+{ "type": "event", "event": { "kind": "phone_moved" } }      // another account confirmed our phone number (§3)
 { "type": "pong" }
 ```
 
@@ -1054,6 +1259,11 @@ upload; the server streams opaque bytes to/from MinIO (S3 API). Object key = att
 `POST /v1/attachments` (auth) — `{ "size": 12345, "kind": "message" | "avatar" }`
 → `{ "id": "<32 hex chars>" }` (`413` if `size > max_attachment_bytes`).
 
+With `kind = message`, `"ttl_seconds": n` (server-rs) keeps it for that time only, counted as at
+least a day: after that it cannot be downloaded and the background job deletes it. Only stories use
+it: `403 forbidden` while they are off (`stories_enabled` of `/v1/info`). An older server ignores it. The
+photo of a public story (§7) is kept as long as the story.
+
 `PUT /v1/attachments/{id}` (auth, only the creator, only once) — raw body
 (`Content-Type: application/octet-stream`), must be exactly `size` bytes.
 
@@ -1156,6 +1366,7 @@ contact record's `trust_origin` (§5, "Contact link and QR code").
 | directory lookups (by number, by username, by account id) | 60 / min / account, one shared budget |
 | directory phones | 10 / hour / account and 3 000 hashes / day / account |
 | phone code send | 5 / hour / account and 3 / hour / destination number |
+| confirmation by inbound message | start: 10 / hour / account and 30 / hour / IP; messages looked at: 20 / hour per sending number |
 | two-step codes (login, enable, disable) | 10 / 10 min and 30 / day / account |
 | password checks of a logged-in account (change password, delete account) | 10 / 10 min / account |
 | sealed sender delivery | 600 / min / IP; anonymous pre-key fetch 60 / min / IP |
@@ -1171,6 +1382,8 @@ contact record's `trust_origin` (§5, "Contact link and QR code").
 | device-linking sessions | 20 / 10 min / IP, at most 10 000 open at once |
 | device revocation checks | 60 / 10 min / IP |
 | attachment uploads | `CHATAPP_ATTACHMENT_DAILY_BYTES` per account and 24 h (`429 quota_exceeded`), by the announced size, also of uploads in pieces that are never completed; 8 requests with a body at once per account |
+| public stories (§7) | posts: 30 / hour, at most 30 at a time; reading the list: 600 / hour; views: 600 / hour, per account |
+| story reports (`POST /v1/stories/posted`) | 60 / hour / account |
 | map tiles (`GET /v1/tiles/…`, §23) | 600 / min / IP (`CHATAPP_TILES_PER_IP_PER_MINUTE`); upstream fetches 300 / min for the whole server |
 | everything else (authenticated) | 600 / min / device |
 

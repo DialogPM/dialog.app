@@ -1,9 +1,14 @@
 // The settings menu: conversations, appearance, language, the proxy and "about" sit one level
 // down, on the page the "Settings" row opens.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:chatapp/app/globals.dart';
+import 'package:chatapp/core/backend.dart';
 import 'package:chatapp/features/settings/settings_menu.dart';
 import 'package:chatapp/l10n/i18n.dart';
 import 'package:chatapp/theme/app_theme.dart';
@@ -31,5 +36,24 @@ void main() {
     }
     expect(find.text(translate('en', 'settings.title')), findsOneWidget);
     expect(find.text('English'), findsOneWidget);
+  });
+
+  testWidgets('the profile row opens our QR code', (tester) async {
+    container = ProviderContainer();
+    addTearDown(container.dispose);
+    backend = Backend((_, _) async => 'null', const Stream.empty());
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: buildTheme(ChatTokens.build(Direction.a, dark: false)),
+        builder: (_, child) => L10n(lang: 'en', child: child!),
+        home: const Scaffold(body: SettingsMenu()),
+      ),
+    ));
+    expect(find.text(translate('en', 'qr.title')), findsNothing);
+    await tester.tap(find.byTooltip(translate('en', 'qr.myCode')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text(translate('en', 'qr.title')), findsOneWidget);
   });
 }

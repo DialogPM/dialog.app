@@ -73,10 +73,16 @@ enum ServerEvent {
     AccountDeleted,
     /// The operator published a notice for us or for everyone (engine/operator.rs).
     OperatorNotice,
+    /// The public stories changed, or who may post them (engine/public_stories.rs).
+    PublicStories,
     /// The chat with a bot was started or stopped on another of our devices (engine/bots.rs).
     BotChat { bot_id: String, state: String },
     /// A bot we talked to was deleted.
     BotDeleted { bot_id: String },
+    /// Our phone number was confirmed by the code we sent from it (engine/phone_confirm.rs).
+    PhoneConfirmed { phone: String },
+    /// Our phone number was confirmed by another account (engine/security.rs).
+    PhoneMoved,
     #[serde(other)]
     Unknown,
 }
@@ -86,6 +92,11 @@ enum ServerEvent {
 const BG_GRACE: Duration = Duration::from_secs(30);
 const BG_PUSH_WINDOW: Duration = Duration::from_secs(20);
 const BG_MESSAGE_WINDOW: Duration = Duration::from_secs(10);
+/// While connected, how often the server is asked what it offers: an operator's change (stories
+/// turned on or off, the attachment limit) reaches a running app within this time.
+const SERVER_INFO_EVERY_MS: i64 = 15 * 60 * 1000;
+/// The same after an attempt that failed.
+const SERVER_INFO_RETRY_MS: i64 = 60 * 1000;
 /// Bound on the WebSocket handshake (TCP connect, TLS and upgrade together).
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -307,6 +318,7 @@ impl Inner {
                 }
             })
         };
+        let server_info = crate::platform::rt::spawn_local(self.clone().server_info_loop());
         self.send_presence_subscription();
 
         let mut end = SocketEnd::Closed;
@@ -394,6 +406,7 @@ impl Inner {
                     // Notices published while we were offline, and those read meanwhile.
                     self.notice_reads_refused.set(false);
                     self.spawn_notices_fetch();
+                    self.spawn_public_stories_refresh();
                     // Bots started or stopped on our other devices meanwhile.
                     self.spawn_bot_chats_sync();
                     let me = self.clone();
@@ -439,8 +452,11 @@ impl Inner {
                         });
                     }
                     ServerEvent::OperatorNotice => self.spawn_notices_fetch(),
+                    ServerEvent::PublicStories => self.public_stories_announced(),
                     ServerEvent::BotChat { bot_id, state } => self.on_bot_chat_event(bot_id, state),
                     ServerEvent::BotDeleted { bot_id } => self.on_bot_deleted_event(&bot_id),
+                    ServerEvent::PhoneMoved => self.spawn_device_check(),
+                    ServerEvent::PhoneConfirmed { phone } => self.emit("phone_confirmed", &serde_json::json!({ "phone": phone })),
                     ServerEvent::AccountDeleted => {
                         end = SocketEnd::AccountDeleted;
                         break;
@@ -451,6 +467,7 @@ impl Inner {
             }
         }
         pinger.abort();
+        server_info.abort();
         *self.ws_out.borrow_mut() = None;
         writer.abort();
         if matches!(end, SocketEnd::Closed) {
@@ -464,6 +481,41 @@ impl Inner {
             }
         }
         Ok(end)
+    }
+
+    /// Asks the server what it offers and keeps what the engine goes by.
+    pub(super) async fn read_server_info(&self) -> Result<crate::api::ServerInfoDto> {
+        let info = self.session()?.api.info().await?;
+        {
+            let db = self.db.borrow();
+            db.kv_set_json("max_attachment_bytes", &info.max_attachment_bytes)?;
+            db.kv_set_json("attachment_resumable", &info.attachment_resumable)?;
+        }
+        self.note_story_features(info.public_stories, info.story_reports)?;
+        self.note_stories_supported(info.stories_enabled)?;
+        self.server_info_at.set(crate::util::now_ms());
+        Ok(info)
+    }
+
+    /// Runs while the socket is open: reads the server's info again when the last answer is old,
+    /// right after connecting too. A phone that connects for every push does not ask each time.
+    async fn server_info_loop(self: Rc<Self>) {
+        loop {
+            let mut wait = server_info_wait(self.server_info_at.get(), crate::util::now_ms());
+            if wait == 0 {
+                wait = match self.read_server_info().await {
+                    Ok(_) => {
+                        self.spawn_public_stories_refresh();
+                        SERVER_INFO_EVERY_MS
+                    }
+                    Err(e) => {
+                        log::info!("server info: {e}");
+                        SERVER_INFO_RETRY_MS
+                    }
+                };
+            }
+            crate::platform::rt::sleep(Duration::from_millis(wait as u64)).await;
+        }
     }
 
     /// (Re)subscribes to presence of accepted direct-chat peers (not message requests) plus
@@ -515,9 +567,27 @@ impl Inner {
     }
 }
 
+/// How long until the server's info is asked for again (ms). A clock set back since asks now.
+fn server_info_wait(read_at: i64, now: i64) -> i64 {
+    match now - read_at {
+        age if (0..SERVER_INFO_EVERY_MS).contains(&age) => SERVER_INFO_EVERY_MS - age,
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod os_tests {
     use super::*;
+
+    #[test]
+    fn the_servers_info_is_read_again_when_old() {
+        let now = 1_700_000_000_000;
+        assert_eq!(server_info_wait(0, now), 0, "never read");
+        assert_eq!(server_info_wait(now, now), SERVER_INFO_EVERY_MS);
+        assert_eq!(server_info_wait(now - 60_000, now), SERVER_INFO_EVERY_MS - 60_000);
+        assert_eq!(server_info_wait(now - SERVER_INFO_EVERY_MS, now), 0);
+        assert_eq!(server_info_wait(now + 5, now), 0, "the clock went back");
+    }
 
     #[test]
     fn only_a_desktop_names_its_system_and_only_in_one_word() {

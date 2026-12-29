@@ -37,6 +37,20 @@ pub enum Job {
     Group { group_id: String, content: Content },
     /// Finish a pending profile key rotation (engine/profile_key.rs).
     RotateProfileKey,
+    // Stories (engine/stories.rs). Their names begin with "story": such jobs wait for all the
+    // others (`process_outbox`).
+    /// Uploads the photo of a story of ours, then queues a `StoryTo` for everyone it is for.
+    StoryPost { story_id: String },
+    /// Our story, to one account (our own: to our other devices).
+    StoryTo { story_id: String, account_id: String },
+    /// Anything else about a story, to one account.
+    StoryNote { account_id: String, content: Content },
+    /// Takes a public story of ours off the server (engine/public_stories.rs).
+    StoryPublicDelete { story_id: String },
+    /// We saw a public story: one more in its count.
+    StoryPublicViewed { story_id: String },
+    /// Tells the server that we posted a story of this kind, some time after it.
+    StoryReport { kind: String },
 }
 
 const MAX_ATTEMPTS: i64 = 8;
@@ -64,9 +78,14 @@ fn account_error(e: ApiErrorOrNet) -> CoreError {
 
 impl Inner {
     pub fn enqueue(&self, job: &Job) -> Result<()> {
+        self.enqueue_at(job, 0)
+    }
+
+    /// [`Self::enqueue`], not to run before `at`.
+    pub(super) fn enqueue_at(&self, job: &Job, at: i64) -> Result<()> {
         self.db.borrow().conn.execute(
-            "INSERT INTO outbox (job, attempts, next_attempt_at, created_at) VALUES (?1, 0, 0, ?2)",
-            params![serde_json::to_string(job)?, now_ms()],
+            "INSERT INTO outbox (job, attempts, next_attempt_at, created_at) VALUES (?1, 0, ?2, ?3)",
+            params![serde_json::to_string(job)?, at, now_ms()],
         )?;
         self.outbox_notify.notify_one();
         Ok(())
@@ -124,8 +143,10 @@ impl Inner {
             let now = now_ms();
             let next: Option<(i64, String, i64, i64)> = {
                 let db = self.db.borrow();
+                // A story goes to every contact, one by one: whatever else is due goes first.
                 let mut st = db.conn.prepare(
-                    "SELECT id, job, attempts, created_at FROM outbox WHERE next_attempt_at <= ?1 ORDER BY id LIMIT 1",
+                    "SELECT id, job, attempts, created_at FROM outbox WHERE next_attempt_at <= ?1
+                     ORDER BY substr(job, 1, 11) = '{\"k\":\"story', id LIMIT 1",
                 )?;
                 let mut rows = st.query([now])?;
                 match rows.next()? {
@@ -232,6 +253,9 @@ impl Inner {
                     }
                     if give_up {
                         self.db.borrow().conn.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+                        if let Job::StoryPost { story_id } = &job {
+                            self.set_story_state(story_id, "failed")?;
+                        }
                         if let Job::Message { message_id } = &job {
                             if e.code == ErrorCode::AccountGone {
                                 self.set_status_reason(message_id, Some("account_gone"))?;
@@ -270,6 +294,12 @@ impl Inner {
                 self.send_to_account(&me, content, false).await
             }
             Job::RotateProfileKey => self.rotate_profile_key().await,
+            Job::StoryPost { story_id } => self.publish_story(story_id).await,
+            Job::StoryTo { story_id, account_id } => self.deliver_story(story_id, account_id).await,
+            Job::StoryNote { account_id, content } => self.send_to_account(account_id, content, false).await,
+            Job::StoryPublicDelete { story_id } => self.delete_public_story(story_id).await,
+            Job::StoryPublicViewed { story_id } => self.report_public_view(story_id).await,
+            Job::StoryReport { kind } => self.report_story_posted(kind).await,
         }
     }
 
@@ -522,11 +552,12 @@ impl Inner {
     /// Encrypts `content` for every device of `account_id` and sends it.
     /// For our own account, it goes to our other devices only.
     pub async fn send_to_account(&self, account_id: &str, content: &Content, online: bool) -> Result<()> {
-        self.send_to_account_as(account_id, content, online, is_silent(content)).await
+        self.send_to_account_as(account_id, content, content_timestamp(content), online, is_silent(content)).await
     }
 
-    /// [`Self::send_to_account`]; `quiet`: a push the server sends for it makes no sound.
-    async fn send_to_account_as(&self, account_id: &str, content: &Content, online: bool, quiet: bool) -> Result<()> {
+    /// [`Self::send_to_account`]; `timestamp`: the time on the envelope; `quiet`: a push the server
+    /// sends for it makes no sound.
+    pub(super) async fn send_to_account_as(&self, account_id: &str, content: &Content, timestamp: i64, online: bool, quiet: bool) -> Result<()> {
         if self.is_bot(account_id) {
             // No keys, no devices: text goes through the server (engine/bots.rs).
             return self.send_to_bot(account_id, content).await;
@@ -541,7 +572,10 @@ impl Inner {
             Content::Call(c) if c.kind == "offer" && !is_self && !online => Some(c.call_id.clone()),
             _ => None,
         };
-        let no_push = call_signal_without_push(content);
+        // Nothing about a story wakes a phone or shows a notification, and neither does a
+        // receipt: a phone that cannot run the app for a push would show "New message" for it.
+        let no_push = call_signal_without_push(content) || matches!(content, Content::Story(_)) || updates_quietly(content);
+        let ttl_seconds = super::stories::ttl_seconds(content, now_ms());
         if !is_self {
             // An identity pinned from their first message may not have been checked against the
             // key transparency log yet: nothing goes out for it before it is.
@@ -591,7 +625,7 @@ impl Inner {
                 Some((_, cert)) => self.seal_for(account_id, &devices, &plaintext, cert).await?,
                 None => self.encrypt_for(account_id, &devices, &plaintext).await?,
             };
-            let req = SendReq { timestamp: content_timestamp(content), online, messages, call_id: call_push.clone(), no_push, quiet: quiet && !is_self };
+            let req = SendReq { timestamp, online, messages, call_id: call_push.clone(), no_push, quiet: quiet && !is_self, ttl_seconds };
             let sent = match &sealed {
                 Some((key, _)) => s.api.put_sealed_messages(account_id, key, &req).await,
                 None => s.api.put_messages(account_id, &req).await,
@@ -717,7 +751,7 @@ impl Inner {
         let skdm = create_sender_key_distribution_message(&s.local_address(), dist, &mut store, &mut rand::rng()).await?;
         let content = Content::SenderKey { group_id: group_id.to_string(), skdm: b64(skdm.serialized()) };
         for (account, devices) in needing {
-            match self.send_to_account_as(&account, &content, false, quiet).await {
+            match self.send_to_account_as(&account, &content, content_timestamp(&content), false, quiet).await {
                 Ok(()) => {
                     // send_to_account may have discovered more devices; mark what we have sessions for.
                     let mut all = self.session_devices(&account)?;
@@ -868,13 +902,21 @@ fn call_signal_without_push(content: &Content) -> bool {
     }
 }
 
+/// Delivered, read and opened receipts: they reach the other side when its app next connects,
+/// without a push. A changed profile still wakes a device: it carries the new profile key,
+/// without which that device's sealed messages to us are refused.
+fn updates_quietly(content: &Content) -> bool {
+    matches!(content, Content::Receipt { .. })
+}
+
 /// A message sent without sound (`DataMessage::silent`).
 fn is_silent(content: &Content) -> bool {
     matches!(content, Content::Data(d) if d.silent)
 }
 
 /// Envelope timestamp: for data messages it equals `sent_at`, so that a recipient that fails to
-/// decrypt can ask for exactly that message again (see `ResendRequest`).
+/// decrypt can ask for exactly that message again (see `ResendRequest`). A story has another one
+/// for each account (`deliver_story`).
 pub(super) fn content_timestamp(content: &Content) -> i64 {
     match content {
         Content::Data(d) => d.sent_at,
@@ -912,9 +954,21 @@ mod no_push_tests {
         }
         assert!(!call_signal_without_push(&Content::Typing { typing: true, group_id: None, status: None }));
         // The flag is absent from the request unless set (older servers ignore it anyway).
-        let req = |no_push| SendReq { timestamp: 1, online: false, messages: Vec::new(), call_id: None, no_push, quiet: false };
+        let req = |no_push| SendReq { timestamp: 1, online: false, messages: Vec::new(), call_id: None, no_push, quiet: false, ttl_seconds: None };
         assert!(!serde_json::to_string(&req(false)).unwrap().contains("no_push"));
         assert!(serde_json::to_string(&req(true)).unwrap().contains("\"no_push\":true"));
+    }
+
+    #[test]
+    fn receipts_ask_for_no_push() {
+        use crate::content::ReceiptKind;
+        for kind in [ReceiptKind::Delivered, ReceiptKind::Read, ReceiptKind::Viewed] {
+            assert!(updates_quietly(&Content::Receipt { kind, ids: vec!["m".into()] }));
+        }
+        assert!(!updates_quietly(&Content::ProfileUpdated { profile_key: "k".into() }));
+        let dm = DataMessage { id: "m".into(), body: Some("x".into()), sent_at: 1, ..Default::default() };
+        assert!(!updates_quietly(&Content::Data(dm)));
+        assert!(!updates_quietly(&call("offer", false)));
     }
 
     #[test]
@@ -924,7 +978,7 @@ mod no_push_tests {
         // The copy for our own devices is never pushed: the server is told nothing.
         assert!(!is_silent(&Content::Sync(SyncMessage::Sent { destination: "a".into(), message: dm(true) })));
         assert!(!is_silent(&call("offer", false)));
-        let req = |quiet| SendReq { timestamp: 1, online: false, messages: Vec::new(), call_id: None, no_push: false, quiet };
+        let req = |quiet| SendReq { timestamp: 1, online: false, messages: Vec::new(), call_id: None, no_push: false, quiet, ttl_seconds: None };
         assert!(!serde_json::to_string(&req(false)).unwrap().contains("quiet"));
         assert!(serde_json::to_string(&req(true)).unwrap().contains("\"quiet\":true"));
         let group = |quiet| GroupSendReq { timestamp: 1, online: false, content: String::new(), recipients: Vec::new(), quiet };

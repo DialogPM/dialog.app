@@ -57,6 +57,8 @@ impl Inner {
         if self.locked.get() {
             return Ok(0);
         }
+        // Stories last a day at most: they go too.
+        self.purge_stories();
         let ids: Vec<String> = {
             let db = self.db.borrow();
             let mut st = db.conn.prepare("SELECT id FROM messages WHERE view_once != 0 OR expires_in > 0 OR expires_at IS NOT NULL")?;
@@ -119,6 +121,7 @@ impl Inner {
         if self.locked.get() {
             return Ok(0);
         }
+        self.purge_stories();
         let ids: Vec<String> = {
             let db = self.db.borrow();
             let mut st = db.conn.prepare("SELECT id FROM conversations")?;

@@ -21,6 +21,7 @@ import 'package:record/record.dart';
 
 import '../../app/globals.dart';
 import '../../services/media.dart';
+import '../../services/microphone.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart';
@@ -98,7 +99,8 @@ class VoiceRecorder extends StatefulWidget {
 }
 
 class VoiceRecorderState extends State<VoiceRecorder> implements HeldRecorder {
-  final _rec = AudioRecorder();
+  // Replaced by a new one when it could not start (services/microphone.dart).
+  var _rec = newRecorder();
   final _levels = <double>[];
   final _all = <double>[];
   StreamSubscription<Amplitude>? _ampSub;
@@ -133,6 +135,8 @@ class VoiceRecorderState extends State<VoiceRecorder> implements HeldRecorder {
   @override
   void initState() {
     super.initState();
+    // What plays in the chat would be recorded too.
+    pausePlayback();
     _start();
   }
 
@@ -182,24 +186,36 @@ class VoiceRecorderState extends State<VoiceRecorder> implements HeldRecorder {
       final encoder = _mask ? AudioEncoder.wav : AudioEncoder.aacLc;
       _mime = _mask ? 'audio/wav' : 'audio/mp4';
       _ext = _mask ? 'wav' : 'm4a';
-      final path = await appTempPath('voice.$_ext');
-      await _rec.start(
-        RecordConfig(
-          encoder: encoder,
-          numChannels: 1,
-          sampleRate: _mask ? 16000 : 48000,
-          bitRate: 32000,
-          // A connected Bluetooth headset records through its own microphone when it is the
-          // active input: Android opens the headset's SCO link for the recording, iOS allows
-          // the hands-free route (preferred over A2DP, which has no microphone).
-          androidConfig: const AndroidRecordConfig(manageBluetooth: true),
-          iosConfig: const IosRecordConfig(categoryOptions: [
-            IosAudioCategoryOption.defaultToSpeaker,
-            IosAudioCategoryOption.allowBluetooth,
-            IosAudioCategoryOption.allowBluetoothA2DP,
-          ]),
-        ),
-        path: path,
+      final config = RecordConfig(
+        encoder: encoder,
+        numChannels: 1,
+        sampleRate: _mask ? 16000 : 48000,
+        bitRate: 32000,
+        // A connected Bluetooth headset records through its own microphone when it is the
+        // active input: Android opens the headset's SCO link for the recording, iOS allows
+        // the hands-free route (preferred over A2DP, which has no microphone).
+        androidConfig: const AndroidRecordConfig(manageBluetooth: true),
+        iosConfig: const IosRecordConfig(categoryOptions: [
+          IosAudioCategoryOption.defaultToSpeaker,
+          IosAudioCategoryOption.allowBluetooth,
+          IosAudioCategoryOption.allowBluetoothA2DP,
+        ]),
+      );
+      await startMicrophone(
+        start: () async {
+          final path = await appTempPath('voice.$_ext');
+          try {
+            await _rec.start(config, path: path);
+          } catch (_) {
+            await deleteTempCopy(path);
+            rethrow;
+          }
+        },
+        renew: () {
+          unawaited(_rec.dispose().catchError((_) {}));
+          _rec = newRecorder();
+        },
+        wanted: () => !_finishing && mounted,
       );
       if (_finishing || !mounted) {
         await _rec.cancel().catchError((_) {});
@@ -224,7 +240,8 @@ class VoiceRecorderState extends State<VoiceRecorder> implements HeldRecorder {
       });
     } catch (e) {
       showToast(tr('voice.micError'), error: true);
-      widget.onCancel();
+      // Already closed when it was let go meanwhile.
+      if (mounted && !_finishing) widget.onCancel();
     }
   }
 

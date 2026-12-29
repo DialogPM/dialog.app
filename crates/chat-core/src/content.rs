@@ -75,6 +75,93 @@ pub enum Content {
     /// (engine/group_admin.rs; shown as deleted by that admin). Receivers check that the sender
     /// is an attested admin. Older apps drop it.
     GroupMemberMessagesDeleted { group_id: String, account: String, before: i64 },
+    /// Stories (engine/stories.rs), always sent pairwise. Older apps cannot decode it and
+    /// drop it.
+    Story(StoryMessage),
+}
+
+/// What is said about a story, by its author (`post`, `delete`) or to its author (`viewed`,
+/// `like`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "a", rename_all = "snake_case")]
+pub enum StoryMessage {
+    /// A new story of the sender's.
+    Post(StoryPost),
+    /// The author takes the story back.
+    Delete { id: String },
+    /// The sender saw the recipient's story (only with read receipts on).
+    Viewed { id: String },
+    /// The sender likes the recipient's story, or no longer does.
+    Like { id: String, liked: bool },
+    /// An action added later: ignored.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A story as its author sends it. It ends 24 hours after `created_at`, whatever happens on
+/// the way.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StoryPost {
+    /// UUID chosen by the author.
+    pub id: String,
+    /// "photo" | "text"
+    pub kind: String,
+    /// The text of a text story, or the caption of a photo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Background of a text story, "#rrggbb".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    /// An http or https address shown with the story.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// The photo, uploaded once for everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<AttachmentPointer>,
+    pub created_at: i64,
+    /// The accounts the story went to. Only in the copy for the author's own other devices,
+    /// so that any of them can take it back from everyone; never sent to a contact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<Vec<String>>,
+}
+
+/// A story for everyone (engine/public_stories.rs): the text its author signs, which the server
+/// keeps and passes on as it is. It has no recipients: the key of the photo is public too.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicStory {
+    /// UUID chosen by the author.
+    pub id: String,
+    /// The author's account.
+    pub author: String,
+    /// "photo" | "text", with the fields of [`StoryPost`].
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<AttachmentPointer>,
+    pub created_at: i64,
+    /// How long it lasts from `created_at`.
+    pub ttl_seconds: i64,
+    /// The author's profile name and picture, for people who do not hold their profile key.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<AvatarRef>,
+}
+
+/// The story a private message answers (engine/stories.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct StoryQuote {
+    pub id: String,
+    /// "photo" | "text"
+    pub kind: String,
+    /// The beginning of its text, caption or link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// A member's label in a group (engine/group_admin.rs).
@@ -142,6 +229,10 @@ pub struct DataMessage {
     /// ignore it and show the quote as an ordinary one when they have the message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_quote: Option<PrivateQuote>,
+    /// Reply to a story of the recipient's (engine/stories.rs). Direct chats only; older apps
+    /// ignore it and show an ordinary message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<StoryQuote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<ReactionAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

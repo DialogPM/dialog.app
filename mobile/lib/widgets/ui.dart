@@ -800,6 +800,7 @@ class SoftBadge extends StatelessWidget {
     final (bg, fg) = switch (tone) {
       'danger' => (t.danger.withValues(alpha: .12), t.danger),
       'muted' => (t.sunk, t.muted),
+      'warn' => (t.sysBg, t.sysFg),
       _ => (t.accentSoft, t.accentText),
     };
     return Container(

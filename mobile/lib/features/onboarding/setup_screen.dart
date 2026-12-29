@@ -1,18 +1,24 @@
 // First-run setup, right after creating an account (port of
-// app/src/features/onboarding/SetupScreen.tsx): the name others see, an optional username and
-// the look of the app. Every step can be skipped; the account works without them.
+// app/src/features/onboarding/SetupScreen.tsx): the name others see, an optional username, the
+// look of the app and, where the server offers to confirm it, the phone number (phone_step.dart).
+// Every step can be skipped; the account works without them.
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/globals.dart';
 import '../../l10n/i18n.dart';
-import '../../state/actions.dart' show errorText;
+import '../../state/actions.dart' show errorText, refreshDetails;
+import '../../state/phone_confirm.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/ui.dart';
 import '../settings/settings_pages.dart' show AppearanceSection;
 import 'onboarding.dart' show OnboardingTopBar;
+import 'phone_step.dart';
 
+/// The steps of the profile; the phone number comes after them, on its own.
 const _steps = ['name', 'username', 'look'];
 
 /// Validation message key for a username (without "@"), or null when valid.
@@ -44,6 +50,17 @@ class _SetupScreenState extends State<SetupScreen> {
   bool _busy = false;
   String? _error;
 
+  /// On the phone step, after the profile.
+  bool _phone = false;
+  final _phoneKey = GlobalKey<PhoneStepState>();
+  late final Future<void> _phoneInfo;
+
+  @override
+  void initState() {
+    super.initState();
+    _phoneInfo = loadPhoneConfirm(serverUrl: appData.appState?.account?.serverUrl);
+  }
+
   @override
   void dispose() {
     _name.dispose();
@@ -55,8 +72,20 @@ class _SetupScreenState extends State<SetupScreen> {
     setState(() => _error = null);
     if (_step < _steps.length - 1) {
       setState(() => _step++);
+    } else if (phoneConfirmInfo.value.enabled) {
+      setState(() => _phone = true);
     } else {
-      prefsNotifier.update((p) => p.copyWith(setupPending: {...p.setupPending}..remove(widget.accountId)));
+      _finish();
+    }
+  }
+
+  void _finish() => prefsNotifier.update((p) => p.copyWith(setupPending: {...p.setupPending}..remove(widget.accountId)));
+
+  void _goBack() {
+    if (!_phone) {
+      if (_step > 0) setState(() => _step--);
+    } else if (!(_phoneKey.currentState?.goBack() ?? false)) {
+      setState(() => _phone = false);
     }
   }
 
@@ -90,19 +119,80 @@ class _SetupScreenState extends State<SetupScreen> {
         if (_usernameProblem(u) != null) return;
         await _run(() async => backend.setUsername(u));
       default:
+        // A slow server does not hold the user here: without an answer there is no phone step.
+        setState(() => _busy = true);
+        await _phoneInfo.timeout(const Duration(seconds: 3), onTimeout: () {});
+        if (!mounted) return;
+        setState(() => _busy = false);
         _next();
     }
+  }
+
+  /// The current step of the profile; [withPhone]: the phone step comes after the last one.
+  Widget _profile(BuildContext context, bool withPhone) {
+    final t = context.tk;
+    final kind = _steps[_step];
+    final problem = kind == 'username' ? _usernameProblem(_username.text) : null;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(context.t('setup.progress', args: {'current': _step + 1, 'total': _steps.length}),
+          style: ts(13.5, weight: 700, color: t.accentText)),
+      const SizedBox(height: 6),
+      Text(context.t('setup.$kind.title'), style: ts(27, weight: 700, color: t.ink, letterSpacing: -0.54)),
+      const SizedBox(height: 6),
+      Text(context.t('setup.$kind.lead'), style: ts(14.5, color: t.muted, height: 1.5)),
+      const SizedBox(height: 20),
+      if (kind == 'name')
+        AppField(
+          key: const ValueKey('name'),
+          controller: _name,
+          label: context.t('setup.name.label'),
+          hint: context.t('setup.name.placeholder'),
+          autofocus: true,
+          large: true,
+          maxLength: 64,
+          error: _error,
+          textInputAction: TextInputAction.next,
+          onSubmitted: (_) => _primary(),
+        ),
+      if (kind == 'username')
+        AppField(
+          key: const ValueKey('username'),
+          controller: _username,
+          label: context.t('setup.username.label'),
+          hint: '@${context.t('setup.username.placeholder')}',
+          description: context.t('setup.username.hint'),
+          autofocus: true,
+          large: true,
+          maxLength: 32,
+          keyboardType: TextInputType.visiblePassword,
+          inputFormatters: [
+            TextInputFormatter.withFunction((_, v) => v.copyWith(text: v.text.toLowerCase().replaceAll(RegExp(r'[@\s]'), ''))),
+          ],
+          error: _error ?? (problem != null ? context.t(problem) : null),
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _primary(),
+        ),
+      if (kind == 'look') const AppearanceSection(embedded: true),
+      const SizedBox(height: 20),
+      Btn(
+        label: _busy ? context.t('setup.saving') : context.t(kind == 'look' && !withPhone ? 'setup.start' : 'setup.continue'),
+        busy: _busy,
+        onPressed: problem != null ? null : _primary,
+      ),
+      if (kind != 'look') ...[
+        const SizedBox(height: 14),
+        Center(child: LinkBtn(label: context.t('setup.skip'), onPressed: _busy ? null : _next)),
+      ],
+    ]);
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.tk;
-    final kind = _steps[_step];
-    final problem = kind == 'username' ? _usernameProblem(_username.text) : null;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _step > 0) setState(() => _step--);
+        if (!didPop) _goBack();
       },
       child: Scaffold(
         backgroundColor: t.canvas,
@@ -113,57 +203,12 @@ class _SetupScreenState extends State<SetupScreen> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  const OnboardingTopBar(steps: 2),
+                  OnboardingTopBar(steps: _phone ? 3 : 2),
                   const SizedBox(height: 28),
-                  Text(context.t('setup.progress', args: {'current': _step + 1, 'total': _steps.length}),
-                      style: ts(13.5, weight: 700, color: t.accentText)),
-                  const SizedBox(height: 6),
-                  Text(context.t('setup.$kind.title'), style: ts(27, weight: 700, color: t.ink, letterSpacing: -0.54)),
-                  const SizedBox(height: 6),
-                  Text(context.t('setup.$kind.lead'), style: ts(14.5, color: t.muted, height: 1.5)),
-                  const SizedBox(height: 20),
-                  if (kind == 'name')
-                    AppField(
-                      key: const ValueKey('name'),
-                      controller: _name,
-                      label: context.t('setup.name.label'),
-                      hint: context.t('setup.name.placeholder'),
-                      autofocus: true,
-                      large: true,
-                      maxLength: 64,
-                      error: _error,
-                      textInputAction: TextInputAction.next,
-                      onSubmitted: (_) => _primary(),
-                    ),
-                  if (kind == 'username')
-                    AppField(
-                      key: const ValueKey('username'),
-                      controller: _username,
-                      label: context.t('setup.username.label'),
-                      hint: '@${context.t('setup.username.placeholder')}',
-                      description: context.t('setup.username.hint'),
-                      autofocus: true,
-                      large: true,
-                      maxLength: 32,
-                      keyboardType: TextInputType.visiblePassword,
-                      inputFormatters: [
-                        TextInputFormatter.withFunction((_, v) => v.copyWith(text: v.text.toLowerCase().replaceAll(RegExp(r'[@\s]'), ''))),
-                      ],
-                      error: _error ?? (problem != null ? context.t(problem) : null),
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (_) => _primary(),
-                    ),
-                  if (kind == 'look') const AppearanceSection(embedded: true),
-                  const SizedBox(height: 20),
-                  Btn(
-                    label: _busy ? context.t('setup.saving') : context.t(kind == 'look' ? 'setup.start' : 'setup.continue'),
-                    busy: _busy,
-                    onPressed: problem != null ? null : _primary,
-                  ),
-                  if (kind != 'look') ...[
-                    const SizedBox(height: 14),
-                    Center(child: LinkBtn(label: context.t('setup.skip'), onPressed: _busy ? null : _next)),
-                  ],
+                  if (_phone)
+                    PhoneStep(key: _phoneKey, ourNumber: phoneConfirmInfo.value.ourNumber, onConfirmed: () => unawaited(refreshDetails()), onDone: _finish)
+                  else
+                    ValueListenableBuilder<PhoneConfirmInfo>(valueListenable: phoneConfirmInfo, builder: (context, info, _) => _profile(context, info.enabled)),
                 ]),
               ),
             ),
