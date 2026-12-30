@@ -45,6 +45,10 @@ flutter build apk --dart-define=CHATAPP_DEFAULT_SERVER=https://chat.example.org
 Push notifications need your own Firebase configuration (`android/app/google-services.json`,
 `ios/Runner/GoogleService-Info.plist`); without it the app works and notifies while running.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md); a first pull request asks you to sign the [CLA](CLA.md).
+
 ## License
 
 [GNU Affero General Public License v3.0](LICENSE).

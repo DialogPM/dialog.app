@@ -1,0 +1,209 @@
+name: CLA
+
+# Asks the authors of a pull request to sign the Contributor License Agreement (CLA.md) and
+# sets the commit status "CLA" on the pull request: failing until all of them have signed.
+#
+# A signature is a comment with the exact sentence below, posted by the signer. It is recorded
+# as one file per signer, signatures/v<version>/<GitHub account number>.json, in the branch
+# `cla-signatures`, which only this workflow writes.
+#
+# pull_request_target and issue_comment run this file from the default branch, never the
+# version in a pull request. Nothing here checks out or runs code of a pull request, no secret
+# is used, and text from outside reaches the scripts only as data (context.payload).
+#
+# A new version of CLA.md: change CLA_VERSION too, and everybody is asked to sign again.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  # Only "created": an edited comment, which others may have edited, never counts.
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  CLA_VERSION: "1.0"
+  CLA_BRANCH: cla-signatures
+  # Also written out in the condition of the job `sign`, where `env` is not available.
+  CLA_SENTENCE: I have read the CLA Document and I hereby sign the CLA
+
+jobs:
+  # The only job that can write to the repository; it runs only for the signing sentence.
+  sign:
+    name: Record a signature
+    if: >-
+      github.repository_owner == 'DialogPM' &&
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { CLA_VERSION, CLA_BRANCH, CLA_SENTENCE } = process.env;
+            const { owner, repo } = context.repo;
+            const { comment, issue } = context.payload;
+            const signer = comment.user;
+            if (comment.body.trim() !== CLA_SENTENCE) {
+              core.info("The comment is not exactly the signing sentence.");
+              return;
+            }
+
+            // Only the people whose signature this pull request needs.
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner, repo, pull_number: issue.number, per_page: 100,
+            });
+            if (signer.id !== issue.user.id && !commits.some((c) => c.author?.id === signer.id)) {
+              core.info("The signer is not an author of this pull request.");
+              return;
+            }
+
+            const path = `signatures/v${CLA_VERSION}/${signer.id}.json`;
+            const recorded = async () => {
+              try {
+                await github.rest.repos.getContent({ owner, repo, path, ref: CLA_BRANCH });
+                return true;
+              } catch (e) {
+                if (e.status === 404) return false;
+                throw e;
+              }
+            };
+            // The exact text that was signed: the git blob of CLA.md in the default branch.
+            const cla = await github.rest.repos.getContent({ owner, repo, path: "CLA.md" });
+            const record = {
+              login: signer.login,
+              id: signer.id,
+              cla_version: CLA_VERSION,
+              cla_blob: cla.data.sha,
+              signed_at: comment.created_at,
+              pull_request: issue.number,
+              comment: comment.html_url,
+            };
+            // Two people signing at the same moment: the second write gets a 409 and is repeated.
+            for (let attempt = 1; ; attempt++) {
+              if (await recorded()) return;
+              try {
+                await github.rest.repos.createOrUpdateFileContents({
+                  owner, repo, path, branch: CLA_BRANCH,
+                  message: `CLA v${CLA_VERSION} signed by ${signer.login}`,
+                  content: Buffer.from(JSON.stringify(record, null, 2) + "\n").toString("base64"),
+                });
+                return;
+              } catch (e) {
+                if (e.status === 404) throw new Error(`The branch ${CLA_BRANCH} does not exist or cannot be written.`);
+                if (e.status !== 409 || attempt === 5) throw e;
+                await new Promise((done) => setTimeout(done, attempt * 1000));
+              }
+            }
+
+  check:
+    name: Check signatures
+    needs: sign
+    if: >-
+      !cancelled() &&
+      github.repository_owner == 'DialogPM' &&
+      (github.event_name == 'pull_request_target' || needs.sign.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { CLA_VERSION, CLA_BRANCH, CLA_SENTENCE } = process.env;
+            const BOTS = ["dependabot[bot]", "renovate[bot]", "github-actions[bot]"];
+            const MARKER = "<!-- dialog-cla -->";
+            const { owner, repo } = context.repo;
+            const number = (context.payload.pull_request ?? context.payload.issue).number;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            const claUrl = `${pr.base.repo.html_url}/blob/${pr.base.repo.default_branch}/CLA.md`;
+
+            const found = async (request) => {
+              try {
+                return (await request).data;
+              } catch (e) {
+                if (e.status === 404) return null;
+                throw e;
+              }
+            };
+            const exempt = async (user) => {
+              if (user.type === "Bot" && BOTS.includes(user.login)) return true;
+              if (user.id === pr.user.id && ["OWNER", "MEMBER"].includes(pr.author_association)) return true;
+              // The organisation's owners, also when their membership is private.
+              const level = await found(github.rest.repos.getCollaboratorPermissionLevel({
+                owner, repo, username: user.login,
+              }));
+              return level?.permission === "admin";
+            };
+            const signed = async (user) => null !== await found(github.rest.repos.getContent({
+              owner, repo, path: `signatures/v${CLA_VERSION}/${user.id}.json`, ref: CLA_BRANCH,
+            }));
+
+            // Who opened the pull request (GitHub vouches for that), and the author of every
+            // commit (which is only what the commit says, so it never replaces the first).
+            const people = new Map([[pr.user.id, pr.user]]);
+            const unlinked = [];
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner, repo, pull_number: number, per_page: 100,
+            });
+            for (const c of commits) {
+              if (c.author?.id) people.set(c.author.id, c.author);
+              else unlinked.push(c.sha.slice(0, 10));
+            }
+            const missing = [];
+            for (const user of people.values()) {
+              if (!(await exempt(user)) && !(await signed(user))) missing.push(user.login);
+            }
+            // GitHub lists at most 250 commits of a pull request: the rest cannot be checked.
+            const tooMany = pr.commits > commits.length;
+            const ok = !missing.length && !unlinked.length && !tooMany;
+
+            let description = "Everyone has signed, or does not need to";
+            if (missing.length) description = `Not signed yet: ${missing.join(", ")}`;
+            else if (unlinked.length) description = "A commit has no GitHub account as its author";
+            else if (tooMany) description = "Too many commits to check";
+            await github.rest.repos.createCommitStatus({
+              owner, repo, sha: pr.head.sha, context: "CLA",
+              state: ok ? "success" : "failure",
+              description: description.slice(0, 140),
+              target_url: claUrl,
+            });
+
+            const lines = [MARKER];
+            if (ok) lines.push("The Contributor License Agreement is signed. Thank you.");
+            if (missing.length) {
+              lines.push(
+                `Thank you for the pull request. Before it can be merged, ${missing.map((l) => "@" + l).join(", ")} ` +
+                `must sign the [Contributor License Agreement](${claUrl}): you keep your copyright and allow the ` +
+                "owner of Dialog to license your contribution, also under other licences.",
+                "To sign, read it and post a comment with exactly this sentence:",
+                "```\n" + CLA_SENTENCE + "\n```",
+                "Your GitHub username, account number and the date are recorded in a public branch of this repository.",
+              );
+            }
+            if (unlinked.length) {
+              lines.push(
+                `These commits have an author e-mail that belongs to no GitHub account: ${unlinked.join(", ")}. ` +
+                "Add the address to your account, or change the author of the commits, then push again " +
+                "or close and reopen the pull request.",
+              );
+            }
+            if (tooMany) lines.push("This pull request has too many commits to check. Please squash them or split it.");
+            const body = lines.join("\n\n");
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: number, per_page: 100,
+            });
+            const mine = comments.find((c) => c.user?.login === "github-actions[bot]" && c.body?.startsWith(MARKER));
+            if (!mine && !ok) await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+            else if (mine && mine.body !== body) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
