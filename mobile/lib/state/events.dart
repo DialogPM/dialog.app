@@ -16,6 +16,7 @@ import 'actions.dart';
 import 'auto_answer.dart';
 import 'call_settings.dart';
 import 'chat_folders.dart';
+import 'chat_lock.dart';
 import 'default_timer.dart';
 import 'media_retention.dart';
 import 'media_settings.dart';
@@ -32,6 +33,7 @@ import 'call_log.dart';
 import 'call_identity.dart' show showCallerOn;
 import 'live_location.dart' show startLiveLocations;
 import 'nearby.dart' show startNearby, stopNearby;
+import 'network.dart' show startNetworkWatch, stopNetworkWatch;
 import '../services/backup_folder.dart' show startBackupCopier;
 import '../services/backup_purge.dart' show startBackupPurger;
 
@@ -45,6 +47,8 @@ void startEventBridge() {
   startLiveLocations();
   // Messages to phones nearby over Bluetooth, before the core starts: it must not miss an event.
   startNearby();
+  // The phone lost its networks, or has one again: the core is told.
+  startNetworkWatch();
   // Android: new backups go into the folder the user picked (services/backup_folder.dart).
   startBackupCopier();
   // Android: the emergency password deletes them there too (services/backup_purge.dart).
@@ -69,7 +73,7 @@ void startEventBridge() {
           profile: activeProfile());
       // With sessions on, a message of another session than the one on screen is not seen:
       // it stays unread in its session and is announced like any other.
-      final active = s.activeId == ev.conversationId && messageOnScreen(ev.message);
+      final active = s.activeId == ev.conversationId && !isChatHidden(conv) && messageOnScreen(ev.message);
       if (active && appInForeground) {
         unawaited(backend.markRead(ev.conversationId).catchError((_) {}));
         if (!muted && p.soundInChat && !ev.message.silent) {
@@ -87,7 +91,9 @@ void startEventBridge() {
       final m = ev.message;
       final lang = currentLanguage;
       // "Notification preview" off: never put message content in the notification.
-      final body = !p.notifPreview
+      // A locked chat is announced the same way.
+      final preview = p.notifPreview && !(conv?.locked ?? false);
+      final body = !preview
           ? tr('notifications.hidden')
           : m.deleted
               ? tr('message.deleted')
@@ -101,7 +107,7 @@ void startEventBridge() {
                           : m.isViewOnce
                               ? viewOnceLabel(m.kind, lang)
                               : previewText(m.kind, m.text, lang, note: m.isVideoNote);
-      final title = !p.notifPreview
+      final title = !preview
           ? kBrandName
           : conv?.isGroup == true
               ? '${m.senderName} @ ${conv!.title}'
@@ -124,12 +130,18 @@ void startEventBridge() {
     backend.onTyping.listen(handleTyping),
     backend.onPresence.listen(store.setPresence),
     backend.onConnection.listen((c) {
+      connectionEvents++;
       store.set((d) => d.copyWith(connection: c));
       // Transfers left open by a restart go on as soon as the account is connected.
       if (c == 'online') unawaited(restoreTransfers());
     }),
     backend.onContactUpdated.listen(store.upsertContact),
     backend.onProfileUpdated.listen((p) => store.set((d) => d.copyWith(profile: p))),
+    // Our phone number in the account details: confirmed, or gone to another account.
+    backend.onPhoneConfirmed.listen((_) => unawaited(refreshDetails())),
+    backend.onPhoneMoved.listen((moved) {
+      if (moved) unawaited(refreshDetails());
+    }),
     backend.onDndChanged.listen(applyDnd),
     backend.onCallSettingsChanged.listen(applyCallSettings),
     backend.onAutoAnswerChanged.listen(applyAutoAnswer),
@@ -207,7 +219,7 @@ void _onMissedCall(MissedCallEvent ev) {
     muted: !callNotifies(conv, dnd: false, profile: activeProfile()),
     dnd: dndActive(),
     notify: p.notifications,
-    preview: showCallerOn(p),
+    preview: showCallerOn(p) && !(conv?.locked ?? false),
     brand: kBrandName,
     t: (key, {args}) => tr(key, args: args),
   );
@@ -238,6 +250,7 @@ void _onNotice(Notice n) {
 
 void stopEventBridge() {
   stopNearby();
+  stopNetworkWatch();
   for (final s in _subs) {
     unawaited(s.cancel());
   }

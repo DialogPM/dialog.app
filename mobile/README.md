@@ -125,6 +125,9 @@ How it works in the app:
   sensitive and cleared after 60 s. Temporary plaintext files live in `<temp>/dialog-tmp`, deleted
   after use, at every start and when the app locks. Release builds print no logs (`debugPrint` is
   a no-op).
+- A locked chat (`state/chat_lock.dart`) opens after the account password, or biometrics where they
+  were allowed, and locks again when it is left or the app is hidden. While it is open the screen is
+  protected as above even with the setting off. It is a barrier in the app, not more encryption.
 - iOS data protection: the app data directory uses `CompleteUntilFirstUserAuthentication` (the
   database and media are encrypted by the core with a key derived from the password, and calls /
   push keep working while the screen is locked); the temporary folder uses

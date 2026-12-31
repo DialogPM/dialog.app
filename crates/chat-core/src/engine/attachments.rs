@@ -222,6 +222,8 @@ impl Inner {
             key: None,
             digest: None,
             note: a.note && kind == "video",
+            spoiler: super::spoiler::allowed(a.spoiler, &kind, a.note),
+            revealed: false,
             kind,
             expired_at: None,
         })
@@ -284,6 +286,7 @@ impl Inner {
                     waveform: a.waveform.clone(),
                     thumbnail: a.thumbnail.clone(),
                     note: a.note,
+                    spoiler: a.spoiler,
                 })
             })
             .collect())
@@ -323,6 +326,8 @@ impl Inner {
             key: Some(p.key.clone()),
             digest: Some(p.digest.clone()),
             note: p.note && kind == "video",
+            spoiler: super::spoiler::allowed(p.spoiler, &kind, p.note),
+            revealed: false,
             kind,
             expired_at: None,
         }
@@ -346,6 +351,7 @@ impl Inner {
                     a.mime = "application/octet-stream".into();
                     a.kind = "file".into();
                     a.thumbnail = None;
+                    a.spoiler = false;
                     a.width = None;
                     a.height = None;
                     first_blocked = i == 0;
@@ -427,6 +433,12 @@ impl Inner {
         }
         if a.download_state == "done" && a.local_path.as_ref().map(|p| crate::platform::fs::exists(p)).unwrap_or(false) {
             return Ok(());
+        }
+        // Its file is gone: shown as not downloaded until it is here again.
+        if a.local_path.as_ref().is_some_and(|p| !crate::platform::fs::exists(p)) {
+            let mut atts = row.attachments.clone();
+            atts.iter_mut().filter(|x| x.id == att_id).for_each(|x| x.local_path = None);
+            self.update_attachments(message_id, &atts)?;
         }
         // Defense in depth: local file names only from safe characters.
         if att_id.is_empty() || !att_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -798,6 +810,105 @@ mod tests {
         row.as_object_mut().unwrap().remove("note");
         assert!(!serde_json::from_value::<StoredAttachment>(row).unwrap().note);
         assert!(!request(false, vec![attachment("video", "video/mp4", Value::Null)]).attachments[0].note);
+    }
+
+    #[test]
+    fn a_pointer_says_spoiler_only_when_it_is_one() {
+        let p = AttachmentPointer { kind: "image".into(), mime: "image/jpeg".into(), ..Default::default() };
+        let plain = serde_json::to_string(&p).unwrap();
+        assert!(!plain.contains("spoiler"), "{plain}");
+        assert!(!serde_json::from_str::<AttachmentPointer>(&plain).unwrap().spoiler);
+        let wire = serde_json::to_string(&AttachmentPointer { spoiler: true, ..p }).unwrap();
+        assert!(wire.contains(r#""spoiler":true"#) && serde_json::from_str::<AttachmentPointer>(&wire).unwrap().spoiler);
+
+        // An app from before it: the pointer as it was then, which knows nothing of the field.
+        #[allow(dead_code)]
+        #[derive(serde::Deserialize)]
+        struct Older {
+            cdn_id: String,
+            key: String,
+            digest: String,
+            size: i64,
+            mime: String,
+            file_name: String,
+            kind: String,
+            #[serde(default)]
+            thumbnail: Option<String>,
+            #[serde(default)]
+            note: bool,
+        }
+        assert_eq!(serde_json::from_str::<Older>(&wire).unwrap().kind, "image");
+        // Rows stored, and requests made, before it existed.
+        let row = serde_json::to_string(&StoredAttachment::default()).unwrap();
+        assert!(!row.contains("spoiler") && !row.contains("revealed"));
+        assert!(!serde_json::from_str::<StoredAttachment>(&row).unwrap().spoiler);
+        assert!(!request(false, vec![attachment("image", "image/png", Value::Null)]).attachments[0].spoiler);
+    }
+
+    #[tokio::test]
+    async fn a_spoiler_stays_covered_until_it_is_revealed_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(|i| async move {
+            sign_in(&i)?;
+            add_chat(&i, PEER, "a")?;
+            let spoiler = |kind: &str, mime: &str| {
+                let mut a = attachment(kind, mime, json!(frame(480, 480)));
+                a["spoiler"] = json!(true);
+                a
+            };
+            let received = |p: &AttachmentPointer| i.stored_from_pointer(&uuid(1), 0, p).spoiler;
+
+            // Our own copy is covered too, and so is every item of an album that was marked.
+            let plain = attachment("image", "image/png", Value::Null);
+            let m = i.send_message(request(false, vec![spoiler("image", "image/png"), spoiler("video", "video/mp4"), plain])).await?;
+            assert_eq!(m.attachments.iter().map(|a| (a.spoiler, a.revealed)).collect::<Vec<_>>(), [(true, false), (true, false), (false, false)]);
+            let p = pointers(&i, &m.id).await;
+            assert_eq!(p.iter().map(|p| p.spoiler).collect::<Vec<_>>(), [true, true, false]);
+            assert!(received(&p[0]) && received(&p[1]) && !received(&p[2]));
+
+            // A reply says it quotes a spoiler, without its picture, until it is revealed.
+            let mut reply = request(false, vec![]);
+            (reply.text, reply.reply_to) = (Some("hi".into()), Some(m.id.clone()));
+            let reply = i.send_message(reply).await?;
+            let quoted = reply.reply_to.unwrap();
+            assert!(quoted.spoiler && quoted.thumbnail.is_none());
+            let m = i.reveal_spoiler(&m.id)?;
+            assert_eq!(m.attachments.iter().map(|a| a.revealed).collect::<Vec<_>>(), [true, true, false]);
+            let quoted = i.get_message(&reply.id)?.reply_to.unwrap();
+            assert!(!quoted.spoiler && quoted.thumbnail.is_some());
+            // What was uncovered here is not told to anyone.
+            assert!(!serde_json::to_string(&pointers(&i, &m.id).await)?.contains("revealed"));
+
+            // A forwarded copy starts covered.
+            i.forward_messages(&[m.id.clone()], &["a".into()])?;
+            let id: String = i.db.borrow().conn.query_row("SELECT id FROM messages WHERE forwarded = 1", [], |r| r.get(0))?;
+            let a = &i.get_message(&id)?.attachments[0];
+            assert!(a.spoiler && !a.revealed);
+
+            // Only photos and videos, and not video messages.
+            for (kind, mime) in [("voice", "audio/wav"), ("file", "application/pdf")] {
+                assert!(!i.send_message(request(false, vec![spoiler(kind, mime)])).await?.attachments[0].spoiler, "{kind}");
+                assert!(!received(&AttachmentPointer { kind: kind.into(), mime: mime.into(), spoiler: true, ..Default::default() }), "{kind}");
+            }
+            let mut note = spoiler("video", "video/mp4");
+            note["note"] = json!(true);
+            let note = i.send_message(request(false, vec![note])).await?;
+            assert!(note.attachments[0].note && !note.attachments[0].spoiler);
+
+            // View-once: the mark travels, and there is nothing to uncover before it is opened.
+            let once = i.send_message(request(true, vec![spoiler("image", "image/png")])).await?;
+            assert!(pointers(&i, &once.id).await[0].spoiler);
+            assert!(!i.reveal_spoiler(&once.id)?.attachments[0].revealed);
+            // Scheduled: kept for when it goes.
+            let s = i.schedule_message(request(false, vec![spoiler("image", "image/png")]), crate::util::now_ms() + 3_600_000).await?;
+            let stored: String = i.db.borrow().conn.query_row("SELECT attachments_json FROM scheduled_messages WHERE id = ?1", [&s.id], |r| r.get(0))?;
+            assert!(stored.contains(r#""spoiler":true"#), "{stored}");
+            assert!(i.reveal_spoiler(&uuid(99)).is_err());
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

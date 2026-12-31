@@ -1,6 +1,7 @@
 // "Send to …" screen for picked photos / videos / documents, with a caption.
 
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -9,6 +10,7 @@ import 'package:flutter/material.dart';
 import '../../app/globals.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
+import '../../services/device_class.dart' show maxDisplaySide;
 import '../../services/files.dart';
 import '../../services/media.dart';
 import '../../services/video_frame.dart';
@@ -25,8 +27,8 @@ import 'image_editor.dart';
 import 'scheduled.dart';
 import 'view_once_bubble.dart' show ViewOnceToggle;
 
-void openSendMedia(BuildContext context, String conversationId, List<PickedFile> files, {required bool media}) {
-  Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SendMediaPage(conversationId: conversationId, files: files, media: media)));
+void openSendMedia(BuildContext context, String conversationId, List<PickedFile> files, {required bool media, bool viewOnce = false}) {
+  Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SendMediaPage(conversationId: conversationId, files: files, media: media, viewOnce: viewOnce)));
 }
 
 Future<({int width, int height})?> imageSize(String path) async {
@@ -43,7 +45,7 @@ Future<({int width, int height})?> imageSize(String path) async {
 }
 
 class SendMediaPage extends StatefulWidget {
-  const SendMediaPage({super.key, required this.conversationId, required this.files, required this.media, this.alsoTo = const [], this.caption, this.onSent});
+  const SendMediaPage({super.key, required this.conversationId, required this.files, required this.media, this.alsoTo = const [], this.caption, this.onSent, this.viewOnce = false});
   final String conversationId;
   final List<PickedFile> files;
   final bool media;
@@ -53,6 +55,9 @@ class SendMediaPage extends StatefulWidget {
 
   /// What the caption starts with.
   final String? caption;
+
+  /// "View once" starts turned on.
+  final bool viewOnce;
 
   /// After the files were sent and the page closed.
   final VoidCallback? onSent;
@@ -71,7 +76,9 @@ class _SendMediaPageState extends State<SendMediaPage> {
   /// Videos being shrunk before they are sent.
   ShrinkJob? _job;
   bool _sending = false;
-  bool _viewOnceOn = false;
+  late bool _viewOnceOn = widget.viewOnce;
+  // Photos and videos covered until each person reveals them (not files).
+  bool _spoiler = false;
   // HD: this send in high (or standard) quality instead of the media setting.
   bool _hd = mediaSettings.value.highQuality;
 
@@ -105,6 +112,7 @@ class _SendMediaPageState extends State<SendMediaPage> {
       height: frame?.height,
       durationMs: frame?.durationMs,
       thumbnail: frame?.dataUrl,
+      spoiler: _spoiler,
     );
   }
 
@@ -181,6 +189,7 @@ class _SendMediaPageState extends State<SendMediaPage> {
           width: size?.width,
           height: size?.height,
           hd: f.isImage ? _hd : null,
+          spoiler: _spoiler,
         ),
       ],
       viewOnce: true,
@@ -199,7 +208,7 @@ class _SendMediaPageState extends State<SendMediaPage> {
       final atts = <OutgoingAttachment>[];
       for (final f in images) {
         final size = await imageSize(f.path);
-        atts.add(OutgoingAttachment(path: f.path, fileName: f.name, mime: f.mime, kind: 'image', width: size?.width, height: size?.height, hd: _hd));
+        atts.add(OutgoingAttachment(path: f.path, fileName: f.name, mime: f.mime, kind: 'image', width: size?.width, height: size?.height, hd: _hd, spoiler: _spoiler));
       }
       await sendMessage(conversationId: conversationId, text: text, attachments: atts, silent: silent);
       captionUsed = true;
@@ -287,6 +296,7 @@ class _SendMediaPageState extends State<SendMediaPage> {
           width: size?.width,
           height: size?.height,
           hd: image ? _hd : null,
+          spoiler: image && _spoiler,
         ));
       }
       final text = _caption.text.trim().isEmpty ? null : _caption.text.trim();
@@ -385,7 +395,7 @@ class _SendMediaPageState extends State<SendMediaPage> {
     Widget preview(PickedFile f, {double? height}) => ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: f.isImage
-              ? Image.file(File(f.path), height: height, fit: height == null ? BoxFit.cover : BoxFit.contain, cacheWidth: 1200)
+              ? Image.file(File(f.path), height: height, fit: height == null ? BoxFit.cover : BoxFit.contain, cacheWidth: min(1200, maxDisplaySide))
               : Container(
                   color: t.sunk,
                   child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -447,6 +457,27 @@ class _SendMediaPageState extends State<SendMediaPage> {
         decoration: BoxDecoration(color: t.pane, border: Border(top: BorderSide(color: t.line))),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           if (_job != null) ShrinkBar(job: _job!),
+          if (widget.media)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+              child: Tap(
+                key: const ValueKey('spoiler-toggle'),
+                onTap: _sending ? null : () => setState(() => _spoiler = !_spoiler),
+                radius: BorderRadius.circular(10),
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(children: [
+                  AppIcon('eyeoff', size: 18, color: _spoiler ? t.accentText : t.muted),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(context.t('spoiler.toggle'), style: ts(14, weight: 600, color: t.ink)),
+                      Text(context.t('spoiler.hint'), style: ts(12, color: t.muted)),
+                    ]),
+                  ),
+                  ToggleSwitch(on: _spoiler),
+                ]),
+              ),
+            ),
           Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
             IconBtn('plus', size: 44, iconSize: 20, round: true, bg: t.sunk, color: t.ink, tooltip: context.t('composer.addMore'), onPressed: _sending ? null : _addMore),
             const SizedBox(width: 8),

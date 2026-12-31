@@ -8,6 +8,7 @@ import '../../app/globals.dart';
 import '../../app/nav.dart';
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
+import '../../services/device_class.dart' show lowMemoryDevice;
 import '../../services/files.dart';
 import '../../state/actions.dart';
 import '../../state/default_timer.dart';
@@ -119,7 +120,7 @@ class _NewGroupPageState extends State<NewGroupPage> {
               },
               child: Stack(clipBehavior: Clip.none, children: [
                 _avatar != null
-                    ? ClipOval(child: Image.file(File(_avatar!), width: 96, height: 96, fit: BoxFit.cover))
+                    ? ClipOval(child: Image.file(File(_avatar!), width: 96, height: 96, fit: BoxFit.cover, cacheWidth: lowMemoryDevice ? 400 : null))
                     : Avatar(name: _name.text.isEmpty ? '#' : _name.text, seed: 'new-group', size: 96, group: true),
                 Positioned(
                   right: -4,

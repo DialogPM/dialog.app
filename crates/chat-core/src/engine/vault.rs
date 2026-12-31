@@ -228,6 +228,10 @@ enum Record {
         /// without this, which must not read as "on". Absent then, and nothing changes here.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notify_everyone: Option<bool>,
+        /// The chat is locked (engine/chat_lock.rs). Always written by this version; absent in
+        /// records from older versions, which then leave this device's lock as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
     },
     Message(Box<VaultMessage>),
     /// Versions of the records (messages aside) as a device knew them when it linked another.
@@ -273,7 +277,7 @@ const MAX_LABELS: usize = 1024;
 const LATER_SECTIONS: &[(&str, &[&str])] = &[
     ("settings", &["media", "chat_folders", "notification_profiles"]),
     ("group", &["ended", "labels", "labels_rule"]),
-    ("conversation", &["notify", "unread_mark", "notify_everyone"]),
+    ("conversation", &["notify", "unread_mark", "notify_everyone", "locked"]),
     ("message", &["private_quote", "everyone"]),
 ];
 
@@ -291,6 +295,7 @@ fn lost_sections(received: &serde_json::Value, ours: &Record) -> bool {
         "notify" => serde_json::to_value(super::chat_alerts::ChatNotify::default()).is_ok_and(|d| d == *v),
         "unread_mark" => v["unread"] == false,
         "notify_everyone" => *v == true,
+        "locked" => *v == false,
         _ => false,
     };
     LATER_SECTIONS.iter().filter(|(k, _)| *k == kind).flat_map(|(_, s)| s.iter()).any(|s| {
@@ -558,6 +563,7 @@ impl Inner {
                             notify: Some(self.chat_notify(&r.get::<_, String>(6)?)),
                             unread_mark: Some(super::mark_unread::UnreadMark { unread: r.get(7)?, at: r.get(8)? }).filter(|m| m.at > 0),
                             notify_everyone: Some(self.notify_everyone(&r.get::<_, String>(6)?)),
+                            locked: Some(self.chat_locked(&r.get::<_, String>(6)?)),
                         })
                     },
                 )
@@ -1181,7 +1187,7 @@ impl Inner {
                     }
                 }
             }
-            Record::Conversation { target, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices, notify, unread_mark, notify_everyone } => {
+            Record::Conversation { target, muted_until, archived, pinned, disappearing_seconds, accepted, screenshot_notices, notify, unread_mark, notify_everyone, locked } => {
                 let conv = self.conv_for_target(&target).await?;
                 // Acceptance only ever goes one way (a stale record must not turn a chat back
                 // into a request).
@@ -1196,6 +1202,9 @@ impl Inner {
                 }
                 if let Some(on) = notify_everyone {
                     self.set_notify_everyone(&conv, on)?;
+                }
+                if let Some(on) = locked {
+                    self.set_chat_locked(&conv, on)?;
                 }
                 if let Some(m) = unread_mark {
                     self.merge_unread_mark(&conv, m)?;
@@ -1379,7 +1388,7 @@ fn restored_attachment(a: &StoredAttachment) -> Option<StoredAttachment> {
     if super::retention::is_expired(a) {
         Some(super::retention::expired_attachment(a, a.expired_at.unwrap_or_else(now_ms)))
     } else if a.cdn_id.is_some() {
-        Some(StoredAttachment { local_path: None, download_state: "pending".into(), ..a.clone() })
+        Some(StoredAttachment { local_path: None, download_state: "pending".into(), revealed: false, ..a.clone() })
     } else {
         None
     }
@@ -1785,6 +1794,39 @@ mod tests {
         core.shutdown().await;
     }
 
+    /// The lock of a chat syncs like its mute, both ways; a record from an app that does not
+    /// know it leaves it on.
+    #[tokio::test]
+    async fn the_lock_of_a_chat_reaches_our_other_devices() {
+        use super::super::backup::test_support::{add_chat, core, uuid};
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(|i| async move {
+            let peer = uuid(1);
+            add_chat(&i, &peer, "a")?;
+            let lid = format!("conv:peer:{peer}");
+            let open = i.backup_record(&lid)?.unwrap();
+            i.set_chat_locked("a", true)?;
+            let locked = i.backup_record(&lid)?.unwrap();
+            i.apply_record(serde_json::from_slice(&open)?, false).await?;
+            assert!(!i.chat_locked("a"));
+            i.apply_record(serde_json::from_slice(&locked)?, false).await?;
+            assert!(i.chat_locked("a"));
+
+            let mut older: serde_json::Value = serde_json::from_slice(&open)?;
+            older.as_object_mut().unwrap().remove("locked");
+            let ours: Record = serde_json::from_slice(&locked)?;
+            assert!(lost_sections(&older, &ours), "ours goes up again");
+            assert!(!lost_sections(&older, &serde_json::from_slice(&open)?), "nothing to keep");
+            i.apply_record(serde_json::from_value(older)?, false).await?;
+            assert!(i.chat_locked("a"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
+    }
+
     /// Ignoring mentions of everyone reaches our other devices, and a device on an app that
     /// knows only the older exceptions takes nothing away: it writes `notify` without it.
     #[tokio::test]
@@ -2113,6 +2155,7 @@ mod tests {
             notify: None,
             unread_mark: None,
             notify_everyone: None,
+            locked: None,
         };
         assert_eq!(lid_of(&peer), "conv:peer:p");
         assert_eq!(lid_of(&Record::Deleted { lid: "msg:x".into() }), "msg:x");

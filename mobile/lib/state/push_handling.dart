@@ -80,7 +80,7 @@ Future<void> onPushSessionStarted() async {
     n.launchCallAction = null;
     unawaited(handleCallAction(launchCall.$1, launchCall.$2));
   }
-  final launch = Push.instance.takeLaunchData();
+  final launch = await Push.instance.launchData();
   if (launch != null) _onOpened(launch);
 }
 

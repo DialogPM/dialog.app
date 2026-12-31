@@ -35,6 +35,7 @@ import '../../state/dnd.dart';
 import '../../state/hidden_close.dart';
 import '../../state/media_retention.dart';
 import '../../state/nearby.dart' show nearbyState;
+import '../../state/phone_confirm.dart';
 import '../../state/prefs.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
@@ -63,7 +64,9 @@ import 'aliases_page.dart';
 import 'proxy_page.dart';
 import 'settings_menu.dart' show SettingsGeneralPage;
 import 'storage_page.dart';
+import 'voice_text_page.dart';
 import 'passkeys_page.dart';
+import 'phone_page.dart';
 import 'two_step.dart';
 import 'username_link.dart';
 import 'voice_mask_card.dart';
@@ -759,7 +762,17 @@ class _PhoneCardState extends ConsumerState<_PhoneCard> {
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    phoneConfirmInfo.addListener(_offerChanged);
+    unawaited(loadPhoneConfirm());
+  }
+
+  void _offerChanged() => setState(() {});
+
+  @override
   void dispose() {
+    phoneConfirmInfo.removeListener(_offerChanged);
     _phone.dispose();
     _code.dispose();
     super.dispose();
@@ -785,30 +798,15 @@ class _PhoneCardState extends ConsumerState<_PhoneCard> {
     final details = ref.watch(storeProvider.select((s) => s.details))!;
     final server = ref.watch(storeProvider.select((s) => s.serverInfo));
     final supported = server?.phoneVerificationEnabled ?? true;
-    Widget body;
-    if (!supported) {
-      body = _Hint(context.t('settings.account.phoneUnsupported'));
-    } else if (details.phone != null && details.phoneVerified) {
-      body = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Flexible(child: Text(details.phone!, style: ts(15, weight: 600, color: t.ink))),
-          const SizedBox(width: 10),
-          SoftBadge(context.t('settings.account.verified')),
-          const Spacer(),
-          ChipBtn(
-            label: context.t('common.remove'),
-            tone: 'danger',
-            onPressed: _busy
-                ? null
-                : () => _run(() async {
-                      await backend.removePhone();
-                      await refreshDetails();
-                    }),
-          ),
-        ]),
-        const SizedBox(height: 8),
-        ToggleRow(
-          padding: const EdgeInsets.symmetric(vertical: 8),
+    final verified = details.phone != null && details.phoneVerified;
+    // The number can be confirmed by a code we send (phone_page.dart).
+    final offered = phoneConfirmInfo.value.enabled;
+    Future<void> remove() => _run(() async {
+          await backend.removePhone();
+          await refreshDetails();
+        });
+    ToggleRow discoverable(EdgeInsets padding) => ToggleRow(
+          padding: padding,
           label: context.t('settings.account.discoverable'),
           sub: context.t('settings.account.discoverableHint'),
           on: details.discoverableByPhone,
@@ -818,8 +816,35 @@ class _PhoneCardState extends ConsumerState<_PhoneCard> {
                     await backend.setDiscoverable(!details.discoverableByPhone);
                     await refreshDetails();
                   }),
-        ),
+        );
+    if (offered && verified) {
+      return ListCard(children: [
+        PhoneConfirmRow(phone: details.phone),
+        discoverable(const EdgeInsets.symmetric(horizontal: 16, vertical: 15)),
+        ListRow(icon: 'trash', title: context.t('common.remove'), titleColor: t.danger, chevron: false, onTap: _busy ? null : remove),
+        if (_error != null) Padding(padding: const EdgeInsets.all(16), child: Text(_error!, style: ts(13, color: t.danger))),
       ]);
+    }
+    if (offered && !supported) return const ListCard(children: [PhoneConfirmRow(phone: null)]);
+    Widget body;
+    if (verified) {
+      body = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Flexible(child: Text(details.phone!, style: ts(15, weight: 600, color: t.ink))),
+          const SizedBox(width: 10),
+          SoftBadge(context.t('settings.account.verified')),
+          const Spacer(),
+          ChipBtn(
+            label: context.t('common.remove'),
+            tone: 'danger',
+            onPressed: _busy ? null : remove,
+          ),
+        ]),
+        const SizedBox(height: 8),
+        discoverable(const EdgeInsets.symmetric(vertical: 8)),
+      ]);
+    } else if (!supported) {
+      body = _Hint(context.t('settings.account.phoneUnsupported'));
     } else {
       body = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         AppField(
@@ -892,24 +917,27 @@ class _PhoneCardState extends ConsumerState<_PhoneCard> {
       ]);
     }
     return ListCard(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 15, 16, 12),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Padding(padding: const EdgeInsets.only(top: 2), child: AppIcon('phone', size: 19, color: t.muted)),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Flexible(child: Text(context.t('settings.account.phone'), style: ts(14.5, weight: 600, color: t.ink))),
-                const SizedBox(width: 8),
-                SoftBadge(context.t('common.optional'), tone: 'muted'),
+      if (offered)
+        const PhoneConfirmRow(phone: null)
+      else
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 15, 16, 12),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(padding: const EdgeInsets.only(top: 2), child: AppIcon('phone', size: 19, color: t.muted)),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Flexible(child: Text(context.t('settings.account.phone'), style: ts(14.5, weight: 600, color: t.ink))),
+                  const SizedBox(width: 8),
+                  SoftBadge(context.t('common.optional'), tone: 'muted'),
+                ]),
+                const SizedBox(height: 2),
+                _Hint(context.t('settings.account.phoneHint')),
               ]),
-              const SizedBox(height: 2),
-              _Hint(context.t('settings.account.phoneHint')),
-            ]),
-          ),
-        ]),
-      ),
+            ),
+          ]),
+        ),
       Padding(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -997,6 +1025,7 @@ class _PrivacySection extends ConsumerWidget {
     final localProtected = ref.watch(storeProvider.select((s) => s.appState?.localProtected ?? false));
     final autoUnlock = ref.watch(storeProvider.select((s) => s.appState?.autoUnlock ?? false));
     final autoUnlockPlain = ref.watch(storeProvider.select((s) => s.appState?.autoUnlockPlain ?? false));
+    final anyLocked = ref.watch(storeProvider.select((s) => s.conversations.values.any((c) => c.locked)));
     final p = ref.watch(prefsProvider);
     if (privacy == null) return const Spinner();
     Future<void> update({String? lastSeen, bool? readReceipts, bool? typing, MessagesFrom? messagesFrom}) async {
@@ -1057,11 +1086,12 @@ class _PrivacySection extends ConsumerWidget {
             ),
           if (lockOn) ListRow(title: context.t('mobile.lockNow'), onTap: lockNow),
           // Off unless turned on here: the phone's biometrics are not the account password.
-          if (lockOn && isMobilePlatform)
+          // Locked chats open with them as well, whether the app lock is on or not.
+          if (accountId != null && (lockOn || anyLocked) && isMobilePlatform)
             ToggleRow(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
               label: context.t('mobile.biometricUnlock'),
-              sub: context.t('mobile.biometricUnlockHint'),
+              sub: [if (lockOn) context.t('mobile.biometricUnlockHint'), if (anyLocked) context.t('chatLock.biometricHint')].join('\n'),
               on: p.biometricAccounts.contains(accountId),
               onToggle: () => prefsNotifier.setLockBiometrics(accountId, !p.biometricAccounts.contains(accountId)),
             ),
@@ -1852,6 +1882,11 @@ class _ChatsSectionState extends ConsumerState<_ChatsSection> {
       const BackupsCard(),
       const MediaSettingsCard(),
       ListCard(children: [
+        ListRow(
+          icon: 'transcript',
+          title: context.t('mobile.asr.title'),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const VoiceTextPage())),
+        ),
         ListRow(
           icon: 'server',
           title: context.t('mobile.storage.title'),

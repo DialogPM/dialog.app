@@ -234,7 +234,11 @@ impl Inner {
             ring_calls: None,
             read_incognito: self.read_incognito(&row.id),
             marked_unread: row.marked_unread,
+            locked: self.chat_locked(&row.id),
         };
+        if conv.locked {
+            conv.last_message = conv.last_message.map(super::chat_lock::redacted);
+        }
         let n = self.chat_notify(&row.id);
         (conv.notify_mentions, conv.notify_replies, conv.ring_calls) = (n.mentions, n.replies, n.calls);
         if row.peer_account_id.is_some() {
@@ -387,6 +391,9 @@ impl Inner {
         }
         if let Some(on) = patch.notify_everyone {
             self.set_notify_everyone(&row.id, on)?;
+        }
+        if let Some(on) = patch.locked {
+            self.set_chat_locked(&row.id, on)?;
         }
         self.vault_put_conversation(&row.id);
         let c = self.get_conversation(&row.id)?;

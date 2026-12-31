@@ -124,6 +124,7 @@ class DialogActivity : FlutterFragmentActivity() {
     private var callPip: CallPip? = null
     private var noteRecorder: NoteRecorder? = null
     private var nearby: NearbyLink? = null
+    private var networkWatch: NetworkWatch? = null
 
     // Picture-in-picture during a video call (CallPip.kt).
     override fun onUserLeaveHint() {
@@ -622,8 +623,17 @@ class DialogActivity : FlutterFragmentActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/delivery").setMethodCallHandler(DeliveryCheck(this)::handle)
         // Mobile data or not, for "use less data for calls" (mobile/lib/services/network_type.dart);
         // asked at every call quality check, so a change of network counts within seconds.
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/network").setMethodCallHandler { call, result ->
+        val network = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/network")
+        networkWatch?.stop()
+        val watch = NetworkWatch(applicationContext) { network.invokeMethod("available", it) }
+        networkWatch = watch
+        network.setMethodCallHandler { call, result ->
             when (call.method) {
+                // The network going away and coming back (NetworkWatch.kt).
+                "watch" -> {
+                    watch.start()
+                    result.success(null)
+                }
                 "isCellular" -> {
                     val cm = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
                     val caps = cm.getNetworkCapabilities(cm.activeNetwork)
@@ -652,6 +662,18 @@ class DialogActivity : FlutterFragmentActivity() {
                 // The phone's model and system for the call's statistics ("Pixel 8",
                 // "Android 14"): nothing that names this phone or its owner.
                 "device" -> result.success(mapOf("model" to Build.MODEL, "os" to "Android ${Build.VERSION.RELEASE}"))
+                else -> result.notImplemented()
+            }
+        }
+        // A phone short of memory (mobile/lib/services/device_class.dart): one Android itself
+        // counts as such, or with 3 GB or less.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dialog/device").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "lowMemory" -> {
+                    val manager = getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                    val memory = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+                    result.success(manager.isLowRamDevice || memory.totalMem <= 3L * 1024 * 1024 * 1024)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -775,6 +797,8 @@ class DialogActivity : FlutterFragmentActivity() {
         noteRecorder = null
         nearby?.dispose()
         nearby = null
+        networkWatch?.stop()
+        networkWatch = null
         super.onDestroy()
     }
 

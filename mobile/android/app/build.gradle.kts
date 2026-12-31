@@ -63,6 +63,9 @@ android {
             // Never signed with the debug key: without android/key.properties the release
             // build stops (see the check below).
             if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
+            // The bundle carries the function names of the native libraries in its metadata, where
+            // the Play Console reads them; the libraries that reach the phones are stripped.
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
             // Names asked for at run time (proguard-rules.pro says which and why).
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -121,3 +124,16 @@ gradle.taskGraph.whenReady {
         )
     }
 }
+
+// After a release bundle: checks that it carries the symbols of the Rust library and keeps the
+// unstripped library in dist/android/symbols/<version>-<code>/, for scripts/android-symbolicate.sh.
+val keepNativeSymbols = tasks.register<Exec>("keepNativeSymbols") {
+    val script = rootProject.file("../tool/keep-native-symbols.sh")
+    val bundle = layout.buildDirectory.file("outputs/bundle/release/app-release.aab").get().asFile
+    onlyIf { script.exists() && !System.getProperty("os.name").startsWith("Windows") }
+    commandLine(
+        "bash", script.path, bundle.path, "${flutter.versionName}-${flutter.versionCode}",
+        "${android.sdkDirectory}/ndk/${android.ndkVersion}",
+    )
+}
+tasks.matching { it.name == "bundleRelease" }.configureEach { finalizedBy(keepNativeSymbols) }

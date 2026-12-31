@@ -292,8 +292,14 @@ impl Inner {
             kind: q.kind.clone(),
             // A view-once message is never quoted with its content (engine/view_once.rs).
             text: if q.deleted || q.view_once != 0 { None } else { q.body.clone() },
-            thumbnail: if q.deleted || q.view_once != 0 { None } else { q.attachments.first().and_then(|a| a.thumbnail.clone()) },
+            // Nor one behind a spoiler with its picture (engine/spoiler.rs).
+            thumbnail: if q.deleted || q.view_once != 0 {
+                None
+            } else {
+                q.attachments.first().filter(|a| !super::spoiler::covered(a)).and_then(|a| a.thumbnail.clone())
+            },
             note: !q.deleted && q.attachments.first().is_some_and(|a| a.note),
+            spoiler: !q.deleted && q.view_once == 0 && q.attachments.first().is_some_and(super::spoiler::covered),
             group_id,
             group_name,
             deleted: q.deleted,
@@ -307,6 +313,7 @@ impl Inner {
             text: None,
             thumbnail: None,
             note: false,
+            spoiler: false,
             group_id,
             group_name: None,
             deleted: false,
@@ -344,6 +351,7 @@ impl Inner {
                             text: Some(text),
                             thumbnail: None,
                             note: false,
+                            spoiler: false,
                             group_id: Some(v.group_id),
                             group_name: None,
                             deleted: false,
@@ -1265,7 +1273,7 @@ impl Inner {
                     .attachments
                     .iter()
                     .enumerate()
-                    .map(|(i, a)| StoredAttachment { id: format!("{id}-{i}"), ..a.clone() })
+                    .map(|(i, a)| StoredAttachment { id: format!("{id}-{i}"), revealed: false, ..a.clone() })
                     .collect();
                 self.insert_message(NewMessage {
                     id: id.clone(),
@@ -1430,11 +1438,13 @@ impl Inner {
         }
         let pattern = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
         let limit = limit.unwrap_or(100).clamp(1, 500);
+        // A locked chat is searched only from inside it (engine/chat_lock.rs).
         let rows: Vec<MessageRow> = {
             let db = self.db.borrow();
             let mut st = db.conn.prepare(&format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages WHERE deleted = 0 AND view_once = 0 AND body LIKE ?1 ESCAPE '\\'
-                 AND (?2 IS NULL OR conversation_id = ?2) ORDER BY sent_at DESC LIMIT ?3"
+                 AND CASE WHEN ?2 IS NULL THEN NOT {} ELSE conversation_id = ?2 END ORDER BY sent_at DESC LIMIT ?3",
+                super::chat_lock::sql_locked("conversation_id")
             ))?;
             let rows = st.query_map(params![pattern, conv_id, limit], message_from_row)?;
             rows.collect::<rusqlite::Result<_>>()?

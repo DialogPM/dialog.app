@@ -1,4 +1,5 @@
 // Last step of the setup, where the server offers it: our phone number, so that friends find us.
+// Settings, Account opens it too (features/settings/phone_page.dart).
 // Optional. The number is confirmed by sending the server a code from it through a messenger
 // (state/phone_confirm.dart): the number first, then the code, then the wait until it arrives.
 
@@ -20,7 +21,7 @@ import '../../widgets/ui.dart';
 Future<bool> _openOutside(Uri uri) => launchUrl(uri, mode: LaunchMode.externalApplication);
 
 class PhoneStep extends StatefulWidget {
-  const PhoneStep({super.key, required this.ourNumber, required this.onDone, this.onConfirmed, this.openUrl = _openOutside});
+  const PhoneStep({super.key, required this.ourNumber, required this.onDone, this.onConfirmed, this.closeLabel, this.openUrl = _openOutside});
 
   /// Where the code is sent (E.164).
   final String ourNumber;
@@ -30,6 +31,9 @@ class PhoneStep extends StatefulWidget {
 
   /// The server just confirmed the number.
   final VoidCallback? onConfirmed;
+
+  /// On the buttons that call [onDone], outside the setup; null: "Skip" and "Start".
+  final String? closeLabel;
   final Future<bool> Function(Uri uri) openUrl;
 
   @override
@@ -267,7 +271,7 @@ class PhoneStepState extends State<PhoneStep> {
     ]);
   }
 
-  Widget _skipLink(BuildContext context) => Center(child: LinkBtn(key: const ValueKey('phone-skip'), label: context.t('setup.skip'), onPressed: _busy ? null : _skip));
+  Widget _skipLink(BuildContext context) => Center(child: LinkBtn(key: const ValueKey('phone-skip'), label: widget.closeLabel ?? context.t('setup.skip'), onPressed: _busy ? null : _skip));
 
   Widget _confirm(BuildContext context, PhoneConfirmCode code) {
     final t = context.tk;
@@ -334,7 +338,7 @@ class PhoneStepState extends State<PhoneStep> {
           text: context.t('mobile.phoneStep.doneBody'),
         ),
         const SizedBox(height: 18),
-        Btn(label: context.t('setup.start'), onPressed: widget.onDone),
+        Btn(label: widget.closeLabel ?? context.t('setup.start'), onPressed: widget.onDone),
       ] else ...[
         if (expired) ...[
           NoticeBox(tone: 'danger', icon: 'clock', text: context.t('mobile.phoneStep.expired')),

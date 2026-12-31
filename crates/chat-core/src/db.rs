@@ -820,6 +820,7 @@ impl Db {
             tx.execute("INSERT INTO schema_version (v) VALUES (?1)", params![(i + 1) as i64])?;
             tx.commit()?;
         }
+        conn.execute_batch(crate::engine::transcripts::TRIGGERS)?;
         Ok(Self { conn })
     }
 

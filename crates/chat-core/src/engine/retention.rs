@@ -301,6 +301,7 @@ impl Inner {
                 &format!("UPDATE {} SET attachments_json = ?2 WHERE id = ?1", d.table),
                 params![d.id, serde_json::to_string(&expired)?],
             )?;
+            self.drop_transcript(&d.id)?;
         }
         let files: Vec<PathBuf> = files.into_iter().filter(|f| crate::platform::fs::exists(f)).collect();
         let n_files = files.len();
@@ -342,6 +343,8 @@ impl Inner {
     /// when it ran and how many files it removed.
     pub async fn run_media_check(&self) -> Result<MediaCheck> {
         let limit = std::time::Duration::from_millis(self.media_retention_limit_ms().max(0) as u64);
+        // Paths of a data directory that moved would make every file here look unused.
+        self.adopt_data_dir()?;
         let messages = self.referenced_message_media()?;
         // In use and under no period: avatars, the files of scheduled messages (kept from the
         // moment a message is scheduled until it is sent, engine/scheduled.rs), and the videos of
@@ -456,6 +459,8 @@ mod tests {
             digest: Some("ZGlnZXN0".into()),
             kind: "image".into(),
             note: false,
+            spoiler: false,
+            revealed: false,
             expired_at: None,
         }
     }

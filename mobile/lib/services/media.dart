@@ -13,9 +13,12 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../app/globals.dart';
+import 'device_class.dart';
 import 'security.dart';
 
-const _maxCacheBytes = 64 * 1024 * 1024;
+/// Decrypted bytes kept in memory (fewer on a low-memory device).
+int get mediaCacheLimit => (lowMemoryDevice ? 12 : 64) * 1024 * 1024;
+
 // Map literals keep insertion order: the first key is the least recently used.
 final _cache = <String, Uint8List>{};
 final _inflight = <String, Future<Uint8List?>>{};
@@ -31,9 +34,11 @@ Future<Uint8List?> loadMedia(String path) {
   return _inflight[path] ??= () async {
     try {
       final bytes = await backend.readMedia(path);
+      // One file larger than everything that may be kept: only for whoever asked.
+      if (lowMemoryDevice && bytes.length > mediaCacheLimit) return bytes;
       _cache[path] = bytes;
       _cacheBytes += bytes.length;
-      while (_cacheBytes > _maxCacheBytes && _cache.length > 1) {
+      while (_cacheBytes > mediaCacheLimit && _cache.length > 1) {
         final oldest = _cache.keys.first;
         _cacheBytes -= _cache.remove(oldest)!.length;
       }
@@ -48,6 +53,17 @@ Future<Uint8List?> loadMedia(String path) {
   }();
 }
 
+@visibleForTesting
+int get mediaCacheBytes => _cacheBytes;
+
+/// The system is short of memory: drops the decrypted files and decoded images kept only to be
+/// quick (app.dart). What is on screen stays, and the rest is read again when it is needed.
+void dropMemoryCaches() {
+  _cache.clear();
+  _cacheBytes = 0;
+  PaintingBinding.instance.imageCache.clear();
+}
+
 // ---------------------------------------------------------------------------
 // Decoding limits ("decompression bombs")
 // ---------------------------------------------------------------------------
@@ -56,9 +72,6 @@ Future<Uint8List?> loadMedia(String path) {
 /// 50 000 x 50 000 image that takes gigabytes once decoded).
 const kMaxImagePixels = 40 * 1000 * 1000;
 const kMaxImageSide = 16384;
-
-/// Decoded images are never larger than this on their longest side (enough for the lightbox).
-const kMaxDisplaySide = 4096;
 
 /// Size read from the image header only (nothing is decoded); null when unreadable.
 Future<({int width, int height})?> imageHeaderSize(Uint8List bytes) async {
@@ -96,7 +109,7 @@ Future<({int width, int height})?> safeImageSize(Uint8List bytes) {
 }
 
 /// Image.memory for bytes received from others: the header is checked first (size limits
-/// above) and the image is decoded at most at [kMaxDisplaySide] (or [cacheWidth]).
+/// above) and the image is decoded at most at [maxDisplaySide] (or [cacheWidth]).
 class SafeMemoryImage extends StatefulWidget {
   const SafeMemoryImage(this.bytes, {super.key, this.fit, this.width, this.height, this.cacheWidth, this.placeholder});
   final Uint8List bytes;
@@ -168,11 +181,12 @@ class _SafeMemoryImageState extends State<SafeMemoryImage> {
     }
     int? cw = widget.cacheWidth;
     int? ch;
-    if (cw == null && (s.width > kMaxDisplaySide || s.height > kMaxDisplaySide)) {
+    final side = maxDisplaySide;
+    if (cw == null && (s.width > side || s.height > side)) {
       if (s.width >= s.height) {
-        cw = kMaxDisplaySide;
+        cw = side;
       } else {
-        ch = kMaxDisplaySide;
+        ch = side;
       }
     }
     return Image.memory(widget.bytes,
@@ -292,6 +306,9 @@ bool _ownRoot(String root) => Platform.isAndroid || Platform.isIOS || root != Di
 
 // Pickers open now: what they are writing is not swept.
 var _picking = 0;
+
+/// A system picker or the camera, opened by the app, is on screen.
+bool get isPicking => _picking > 0;
 
 /// Runs [pick], which opens a picker or the camera. A lock coming on meanwhile (the camera app
 /// was in front for long) leaves the files of the pickers alone.
@@ -417,7 +434,12 @@ Future<File> exportMedia(String path, String fileName, {bool inUse = true}) asyn
   if (inUse) _openExports.add(dir.path);
   final safe = fileName.replaceAll(RegExp(r'[/\\:*?"<>|]'), '_');
   final dest = File('${dir.path}/${safe.isEmpty ? 'file' : safe}');
-  await backend.exportMedia(path, dest.path);
+  try {
+    await backend.exportMedia(path, dest.path);
+  } catch (_) {
+    await discardExport(dest);
+    rethrow;
+  }
   return dest;
 }
 

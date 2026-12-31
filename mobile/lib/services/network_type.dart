@@ -3,10 +3,13 @@
 // quality check, so a switch between Wi-Fi and mobile data counts within seconds. Anywhere else
 // (and if the question fails) the answer is "not on mobile data". The same channel tells the
 // type of network and the phone's model and system for the call's statistics
-// (state/call_stats.dart); unknown there when the question fails.
+// (state/call_stats.dart); unknown there when the question fails. It also says when the phone
+// loses its networks and when one is back ([watch], state/network.dart).
 
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class NetworkType {
@@ -23,6 +26,20 @@ class NetworkType {
       return false;
     }
   }
+
+  /// From now on [onChange] is told whether the phone has a network: soon after this call, and
+  /// at every change. True again while it was true: another network took over.
+  static void watch(void Function(bool available) onChange) {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    listen(onChange);
+    unawaited(_channel.invokeMethod<void>('watch').catchError((Object _) {}));
+  }
+
+  @visibleForTesting
+  static void listen(void Function(bool available) onChange) => _channel.setMethodCallHandler((call) async {
+        final available = call.arguments;
+        if (call.method == 'available' && available is bool) onChange(available);
+      });
 
   /// The type of the network in use: wifi, cellular, ethernet, other or none; null if unknown.
   static Future<String?> kind() async {

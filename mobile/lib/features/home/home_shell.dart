@@ -22,6 +22,7 @@ import '../lock/data_lock_screen.dart';
 import '../../core/models.dart' show connectionKey;
 import '../../l10n/i18n.dart';
 import '../../state/actions.dart' show attempt;
+import '../../state/network.dart';
 import '../../state/store.dart';
 import '../../state/stories.dart';
 import '../../state/system_call_back.dart';
@@ -279,7 +280,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 ///
 /// Connecting is normal when the app opens or comes back from the background (the connection
 /// is closed there, state/background.dart): the banner shows only when the app has not been
-/// online for [_connectionGrace], i.e. when connecting really is slow or failing.
+/// online for [_connectionGrace], i.e. when connecting really is slow or failing. Without any
+/// network (state/network.dart) there is nothing to wait for: it shows at once.
 class ConnectionBanner extends ConsumerStatefulWidget {
   const ConnectionBanner({super.key});
 
@@ -294,7 +296,18 @@ class _ConnectionBannerState extends ConsumerState<ConnectionBanner> {
   bool _showConnection = false;
 
   @override
+  void initState() {
+    super.initState();
+    networkAvailable.addListener(_networkChanged);
+  }
+
+  void _networkChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    networkAvailable.removeListener(_networkChanged);
     _grace?.cancel();
     super.dispose();
   }
@@ -306,6 +319,10 @@ class _ConnectionBannerState extends ConsumerState<ConnectionBanner> {
       _grace = null;
       // Called from build: this build already uses the new value.
       _showConnection = false;
+    } else if (!networkAvailable.value) {
+      _grace?.cancel();
+      _grace = null;
+      _showConnection = true;
     } else if (_grace == null && !_showConnection) {
       _grace = Timer(_connectionGrace, () {
         _grace = null;

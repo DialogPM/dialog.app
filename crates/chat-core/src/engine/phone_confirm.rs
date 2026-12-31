@@ -38,11 +38,17 @@ impl Inner {
         Ok(offered(self.session()?.api.info().await?))
     }
 
-    /// Asks for a code for `phone`. One asked for before no longer counts.
-    pub async fn phone_confirm_start(&self, phone: &str) -> Result<PhoneConfirmCode> {
+    /// Asks for a code for `phone`. One asked for before no longer counts. `lang`: the app's
+    /// language, for the message the server may answer with once the number is confirmed; servers
+    /// from before it ignore it.
+    pub async fn phone_confirm_start(&self, phone: &str, lang: Option<&str>) -> Result<PhoneConfirmCode> {
         let phone = crate::util::normalize_phone(phone, None)
             .ok_or_else(|| CoreError::invalid("phone number must be in international format, e.g. +40722123456"))?;
-        self.session()?.api.post(PATH, &json!({ "phone": phone })).await.map_err(not_offered)
+        let mut req = json!({ "phone": phone });
+        if let Some(lang) = lang {
+            req["lang"] = lang.into();
+        }
+        self.session()?.api.post(PATH, &req).await.map_err(not_offered)
     }
 
     pub async fn phone_confirm_status(&self) -> Result<PhoneConfirmStatus> {

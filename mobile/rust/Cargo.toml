@@ -18,9 +18,13 @@ hex = "0.4"
 log = "0.4"
 # Live voice effects and noise reduction of the call microphone (src/voice_fx.rs).
 voice-fx = { path = "../../crates/voice-fx" }
-# The phone's secret store as the core's (src/secrets.rs).
+# Speech to text for voice messages and dictation (src/asr.rs).
+voice-text = { path = "../../crates/voice-text" }
+base64 = "0.22"
+# The phone's secret store as the core's (src/secrets.rs); the bridge's own threads
+# (src/handler.rs).
 async-trait = "0.1"
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 # JNI entry points for Android (compiled everywhere, so they are checked on every build).
 jni-sys = "0.3"
 

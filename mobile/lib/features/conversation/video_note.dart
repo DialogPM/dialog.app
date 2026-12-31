@@ -1,9 +1,8 @@
 // Video messages: short round clips recorded with the front camera from the composer, like a
 // voice message with the face, and played inside the chat in the same circle.
 //
-// The gestures are those of voice messages (voice.dart): holding the button records while held
-// (let go to send, slide up to lock, slide aside to cancel); a tap records locked, with pause,
-// the other camera, "stop and watch" (a draft, state/video_note_drafts.dart) and send. At the end
+// Started from the attachment panel (attach_panel.dart), it records with buttons for pause, the
+// other camera, "stop and watch" (a draft, state/video_note_drafts.dart) and send. At the end
 // of the minute the recording becomes a draft, as a voice message does at its limit. Leaving the
 // app while recording gives the recording up.
 //
@@ -66,7 +65,7 @@ class VideoNoteRecorder extends StatefulWidget {
   final VoidCallback onCancel;
   final void Function(OutgoingAttachment att) onSend;
 
-  /// Started by holding the button (see [HeldRecorder] and composer.dart).
+  /// Started by holding a button (see [HeldRecorder]). The attachment panel starts it with a tap.
   final bool holding;
 
   @override
@@ -397,6 +396,7 @@ class VideoNoteBubble extends StatelessWidget {
       poster: VideoStill(message: message, a: a, placeholder: ColoredBox(color: context.tk.sunk)),
       open: path == null || !isMobilePlatform ? null : () => exportMedia(path, 'note-${a.id}.mp4'),
       onCopy: (copy) => storeFrameOfOpenVideo(message, a, copy),
+      onFailed: () => showPlaybackFailure(message, a, tr('mobile.videoFailed')),
       // Not here yet: downloaded first. On a computer the system's player opens it.
       onTap: () => path == null ? downloadAttachment(message, a) : unawaited(openAttachment(message, a)),
       badge: path != null
@@ -417,7 +417,7 @@ class VideoNoteBubble extends StatelessWidget {
 /// at a time (voice messages included); it stops when scrolled away, when another page covers the
 /// chat and when the app is left.
 class NoteCircle extends StatefulWidget {
-  const NoteCircle({super.key, required this.size, required this.durationMs, required this.poster, required this.open, this.onCopy, this.onTap, this.badge, this.badgeLabel});
+  const NoteCircle({super.key, required this.size, required this.durationMs, required this.poster, required this.open, this.onCopy, this.onFailed, this.onTap, this.badge, this.badgeLabel});
   final double size;
   final int durationMs;
 
@@ -430,6 +430,9 @@ class NoteCircle extends StatefulWidget {
 
   /// Gets the path of that copy once it plays.
   final Future<void> Function(String path)? onCopy;
+
+  /// It did not play; without this a short message says so.
+  final VoidCallback? onFailed;
   final VoidCallback? onTap;
 
   /// In place of the play sign, and what a screen reader says for it.
@@ -565,7 +568,12 @@ class _NoteCircleState extends State<NoteCircle> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('video note: $e');
       if (mine != _turn) return;
-      showToast(tr('mobile.videoFailed'), error: true);
+      final onFailed = widget.onFailed;
+      if (onFailed != null) {
+        onFailed();
+      } else {
+        showToast(tr('mobile.videoFailed'), error: true);
+      }
       _stop();
     }
   }

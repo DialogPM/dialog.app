@@ -87,6 +87,15 @@ class Prefs {
     this.serverCallShowCaller,
     this.serverCallSystemHistory,
     this.chatSwipe = true,
+    this.voiceText = false,
+    this.voiceTextAuto = false,
+    this.voiceTextDictation = true,
+    this.voiceTextMicDictates = false,
+    this.voiceTextWifiOnly = true,
+    this.voiceTextLang,
+    this.voiceTextSpeed,
+    this.voiceTextFull,
+    this.voiceTextLive,
   });
 
   final Direction direction;
@@ -186,6 +195,29 @@ class Prefs {
   /// Swiping a chat in the list archives it or uncovers quick actions (features/chats/swipe_row.dart).
   final bool chatSwipe;
 
+  /// Voice to text (state/voice_text.dart): on at all, received voice messages by themselves,
+  /// dictation, and packs over Wi-Fi only.
+  final bool voiceText;
+  final bool voiceTextAuto;
+  final bool voiceTextDictation;
+
+  /// What a tap on the mic does, as last chosen in its menu: dictation (true) or a voice message.
+  final bool voiceTextMicDictates;
+  final bool voiceTextWifiOnly;
+
+  /// The language spoken, as chosen (null: the app's own).
+  final String? voiceTextLang;
+
+  /// How the speed test of this phone went (state/voice_text.dart, [VoiceText]): "ok", "text"
+  /// (fast enough for voice messages, not for dictation), or "below" and the version of the app
+  /// that found it too slow. Anything else counts as not tested; "slow" and a version is what
+  /// a test that could fail on a fast phone left behind.
+  final String? voiceTextSpeed;
+
+  /// What the last test measured: times faster than speech, for voice messages and for dictation.
+  final double? voiceTextFull;
+  final double? voiceTextLive;
+
   Prefs copyWith({
     Direction? direction,
     ThemePref? theme,
@@ -223,6 +255,15 @@ class Prefs {
     Object? serverCallShowCaller = _keep,
     Object? serverCallSystemHistory = _keep,
     bool? chatSwipe,
+    bool? voiceText,
+    bool? voiceTextAuto,
+    bool? voiceTextDictation,
+    bool? voiceTextMicDictates,
+    bool? voiceTextWifiOnly,
+    String? voiceTextLang,
+    String? voiceTextSpeed,
+    double? voiceTextFull,
+    double? voiceTextLive,
   }) =>
       Prefs(
         direction: direction ?? this.direction,
@@ -260,6 +301,15 @@ class Prefs {
         serverCallShowCaller: identical(serverCallShowCaller, _keep) ? this.serverCallShowCaller : serverCallShowCaller as bool?,
         serverCallSystemHistory: identical(serverCallSystemHistory, _keep) ? this.serverCallSystemHistory : serverCallSystemHistory as bool?,
         chatSwipe: chatSwipe ?? this.chatSwipe,
+        voiceText: voiceText ?? this.voiceText,
+        voiceTextAuto: voiceTextAuto ?? this.voiceTextAuto,
+        voiceTextDictation: voiceTextDictation ?? this.voiceTextDictation,
+        voiceTextMicDictates: voiceTextMicDictates ?? this.voiceTextMicDictates,
+        voiceTextWifiOnly: voiceTextWifiOnly ?? this.voiceTextWifiOnly,
+        voiceTextLang: voiceTextLang ?? this.voiceTextLang,
+        voiceTextSpeed: voiceTextSpeed ?? this.voiceTextSpeed,
+        voiceTextFull: voiceTextFull ?? this.voiceTextFull,
+        voiceTextLive: voiceTextLive ?? this.voiceTextLive,
       );
 
   Map<String, dynamic> toJson() => {
@@ -298,6 +348,15 @@ class Prefs {
         'serverCallShowCaller': serverCallShowCaller,
         'serverCallSystemHistory': serverCallSystemHistory,
         'chatSwipe': chatSwipe,
+        'voiceText': voiceText,
+        'voiceTextAuto': voiceTextAuto,
+        'voiceTextDictation': voiceTextDictation,
+        'voiceTextMicDictates': voiceTextMicDictates,
+        'voiceTextWifiOnly': voiceTextWifiOnly,
+        'voiceTextLang': voiceTextLang,
+        'voiceTextSpeed': voiceTextSpeed,
+        'voiceTextFull': voiceTextFull,
+        'voiceTextLive': voiceTextLive,
       };
 
   factory Prefs.fromJson(Map<String, dynamic> j) {
@@ -339,6 +398,15 @@ class Prefs {
       serverCallShowCaller: _optBool(j['serverCallShowCaller']),
       serverCallSystemHistory: _optBool(j['serverCallSystemHistory']),
       chatSwipe: j['chatSwipe'] != false,
+      voiceText: j['voiceText'] == true,
+      voiceTextAuto: j['voiceTextAuto'] == true,
+      voiceTextDictation: j['voiceTextDictation'] != false,
+      voiceTextMicDictates: j['voiceTextMicDictates'] == true,
+      voiceTextWifiOnly: j['voiceTextWifiOnly'] != false,
+      voiceTextLang: j['voiceTextLang'] is String ? j['voiceTextLang'] as String : null,
+      voiceTextSpeed: j['voiceTextSpeed'] is String ? j['voiceTextSpeed'] as String : null,
+      voiceTextFull: j['voiceTextFull'] is num ? (j['voiceTextFull'] as num).toDouble() : null,
+      voiceTextLive: j['voiceTextLive'] is num ? (j['voiceTextLive'] as num).toDouble() : null,
     );
   }
 }
@@ -384,8 +452,8 @@ class PrefsNotifier extends Notifier<Prefs> {
   void setLock(String accountId, bool enabled) => update((p) {
         final s = {...p.lockedAccounts};
         enabled ? s.add(accountId) : s.remove(accountId);
-        // A lock that is turned off and on again starts without biometrics.
-        return p.copyWith(lockedAccounts: s, biometricAccounts: enabled ? null : ({...p.biometricAccounts}..remove(accountId)));
+        // A lock starts without biometrics, also when they were allowed before for locked chats.
+        return p.copyWith(lockedAccounts: s, biometricAccounts: {...p.biometricAccounts}..remove(accountId));
       });
 
   /// The account was deleted from this phone: nothing here names it any more.

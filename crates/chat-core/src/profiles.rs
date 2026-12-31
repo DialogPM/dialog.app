@@ -421,6 +421,20 @@ impl EventSink for ProfileEvents {
     }
 }
 
+/// Waits for the check of the account's password (`real`) and of the emergency password
+/// (`duress`), each a full Argon2id run (64 MiB). At the same time, or, with `one_at_a_time` (a
+/// device short of memory, crate::device), one after the other so that only one of them is in
+/// memory. Then both still always run, and always in this order, whatever the first one found:
+/// how long the answer takes says nothing about which password it was.
+async fn check_both<R, D>(real: impl std::future::Future<Output = R>, duress: impl std::future::Future<Output = D>, one_at_a_time: bool) -> (R, D) {
+    if one_at_a_time {
+        let duress = duress.await;
+        (real.await, duress)
+    } else {
+        tokio::join!(real, duress)
+    }
+}
+
 #[derive(Clone)]
 struct Active {
     core: Core,
@@ -788,8 +802,8 @@ impl Profiles {
     /// One password typed on the start screen (the switch lock is held). `entry`: the profile
     /// it should open (None: no profile matches, e.g. an unknown account number; the answer is
     /// then a wrong password). The attempt is counted before anything is checked; the account
-    /// and the emergency password are checked at the same time (the answer takes as long
-    /// either way):
+    /// and the emergency password are both checked, always ([`check_both`]: the answer takes as
+    /// long either way):
     /// - the account's password: opens it, the count goes back to 0;
     /// - else the emergency password: every hidden profile is destroyed (also `entry` if it is
     ///   hidden), then `entry` opens if this device can open it without its password (its key
@@ -799,6 +813,7 @@ impl Profiles {
     /// - else a wrong password, and when it is the last one allowed, the wipe.
     async fn password_attempt(&self, entry: Option<&ProfileEntry>, password: &str, remember: bool) -> Result<(), String> {
         let wrong = || err("invalid_password", "wrong account number or password");
+        let one_at_a_time = crate::device::low_memory();
         let before = self.begin_attempt();
         let guard = self.store.read(|r| r.guard.clone());
         let pw = password.to_string();
@@ -806,10 +821,19 @@ impl Profiles {
         let real = async {
             match entry {
                 Some(e) => self.try_unlock(e, password, remember).await,
-                None => Err(wrong()),
+                None => {
+                    if one_at_a_time {
+                        // The run a profile would have had: in parallel it is hidden behind the
+                        // other one, one after the other a shorter wait would say that no
+                        // (hidden) profile has this number.
+                        let pw = zeroize::Zeroizing::new(password.to_string());
+                        let _ = blocking(move || crate::crypto::derive_local_db_key(&pw, &crate::crypto::KdfParams::new_random()).is_ok()).await;
+                    }
+                    Err(wrong())
+                }
             }
         };
-        let (real, duress) = tokio::join!(real, duress);
+        let (real, duress) = check_both(real, duress, one_at_a_time).await;
         let duress = duress.unwrap_or(false);
         match real {
             Ok(next) => {
@@ -977,7 +1001,7 @@ impl Profiles {
     }
 
     /// The app lock of the active profile (it is open; the lock screen covers it): checks the
-    /// account password and the emergency password at the same time, like
+    /// account password and the emergency password, always both, like
     /// [`Profiles::password_attempt`]. The emergency password unlocks too, after destroying the
     /// hidden profiles (if the active one is hidden it goes as well: `closed`, the app is back
     /// on the start screen) and the disappearing and view-once messages of the active one.
@@ -988,7 +1012,7 @@ impl Profiles {
         let guard = self.store.read(|r| r.guard.clone());
         let (pw, pw2) = (password.to_string(), password.to_string());
         let real = active.core.run(move |i| async move { i.verify_password(&pw2).await });
-        let (real, duress) = tokio::join!(real, blocking(move || guard.is_duress(&pw)));
+        let (real, duress) = check_both(real, blocking(move || guard.is_duress(&pw)), crate::device::low_memory()).await;
         let duress = duress.unwrap_or(false);
         let right = match real {
             Ok(right) => right,
@@ -1992,6 +2016,92 @@ mod tests {
             profiles.core().shutdown().await;
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// [`check_both`]: the same results either way; one at a time, the emergency password first
+    /// and never both at once, whatever each one finds.
+    #[test]
+    fn both_passwords_are_checked_one_at_a_time_or_together() {
+        use std::cell::RefCell;
+        async fn check(log: &RefCell<Vec<&'static str>>, begins: &'static str, ends: &'static str, found: bool) -> bool {
+            log.borrow_mut().push(begins);
+            tokio::task::yield_now().await;
+            log.borrow_mut().push(ends);
+            found
+        }
+        for (real, duress) in [(false, false), (true, false), (false, true), (true, true)] {
+            let run = |one_at_a_time| {
+                let log = RefCell::new(Vec::new());
+                let found = block_on(check_both(check(&log, "real", "/real", real), check(&log, "duress", "/duress", duress), one_at_a_time));
+                (found, log.into_inner())
+            };
+            assert_eq!(run(true), ((real, duress), vec!["duress", "/duress", "real", "/real"]));
+            let (found, log) = run(false);
+            assert_eq!(found, (real, duress));
+            assert!(!log[0].starts_with('/') && !log[1].starts_with('/'), "both begin before one ends: {log:?}");
+        }
+    }
+
+    /// On a device short of memory the start screen gives the same answers as elsewhere, and
+    /// every attempt costs the same two derivations in the same order: a wrong password, the
+    /// right one, the emergency password, with or without one set, and a number no profile has.
+    #[test]
+    fn low_memory_checks_every_password_the_same_way() {
+        const ONE_BY_ONE: [(&str, bool); 4] = [("duress", true), ("duress", false), ("local", true), ("local", false)];
+        // The other tests give the same results whichever way this is set meanwhile.
+        struct Normal;
+        impl Drop for Normal {
+            fn drop(&mut self) {
+                crate::device::set_low_memory(false);
+            }
+        }
+        let _normal = Normal;
+        let answers = |low: bool| {
+            crate::device::set_low_memory(low);
+            let runs = move |pw: &str| {
+                let log = crate::crypto::runs::take(pw);
+                if low {
+                    assert_eq!(log, ONE_BY_ONE, "{pw}");
+                }
+            };
+            let base = temp_base("low-memory");
+            let profiles = Profiles::start(base.clone(), String::new(), "test".into(), Arc::new(NoEvents)).unwrap();
+            let out = block_on(async {
+                let mut out = Vec::new();
+                let (v_id, _, _) = add_locked(&profiles, "low visible 1", false, 1).await;
+                let (h_id, h_rel, _) = add_locked(&profiles, "low hidden 2", true, 2).await;
+                crate::crypto::runs::take("low visible 1");
+                out.push(profiles.open(&v_id, "low wrong 1", false).await);
+                runs("low wrong 1");
+                set_duress(&profiles, "low help 1");
+                crate::crypto::runs::take("low help 1");
+                out.push(profiles.open(&v_id, "low wrong 2", false).await);
+                runs("low wrong 2");
+                out.push(profiles.open_by_number("1234567812345678", "low wrong 3", false).await);
+                if low {
+                    runs("low wrong 3");
+                }
+                crate::crypto::runs::take("low wrong 3");
+                assert_eq!(failed_on_disk(&base), 3);
+                out.push(profiles.open(&v_id, "low visible 1", false).await);
+                runs("low visible 1");
+                assert_eq!((marker(&profiles).await, failed_on_disk(&base)), (Some(1), 0));
+                profiles.close().await.unwrap();
+                profiles.keys.lock().unwrap().clear();
+                assert!(base.join(&h_rel).exists());
+                out.push(profiles.open(&v_id, "low help 1", false).await);
+                runs("low help 1");
+                profiles.wait_cleanup();
+                assert!(!base.join(&h_rel).exists() && Registry::load(&base).get(&h_id).is_none(), "the emergency password did its work");
+                profiles.core().shutdown().await;
+                out
+            });
+            let _ = std::fs::remove_dir_all(&base);
+            out
+        };
+        let normal = answers(false);
+        assert_eq!(normal.iter().map(|r| r.is_ok()).collect::<Vec<_>>(), [false, false, false, true, false]);
+        assert_eq!(answers(true), normal);
     }
 
     /// Local backups (engine/backup.rs) of the accounts whose user chose "the emergency

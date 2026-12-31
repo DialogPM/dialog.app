@@ -39,6 +39,11 @@ int hueFor(String seed) {
     ? (bg: oklch(0.33, 0.055, hue.toDouble()), fg: oklch(0.87, 0.08, hue.toDouble()))
     : (bg: oklch(0.91, 0.045, hue.toDouble()), fg: oklch(0.43, 0.1, hue.toDouble()));
 
+/// Circle / icon of an attachment kind (features/conversation/attach_panel.dart) for its hue.
+({Color bg, Color fg}) attachColors(int hue, {required bool dark}) => dark
+    ? (bg: oklch(0.33, 0.055, hue.toDouble()), fg: oklch(0.87, 0.08, hue.toDouble()))
+    : (bg: oklch(0.93, 0.04, hue.toDouble()), fg: oklch(0.42, 0.11, hue.toDouble()));
+
 /// Sender name color in group chats.
 Color nameColor(int hue, {required bool dark}) =>
     dark ? oklch(0.78, 0.11, hue.toDouble()) : oklch(0.52, 0.13, hue.toDouble());

@@ -47,6 +47,11 @@ const Map<String, List<String>> kIconPaths = {
   'bookmark': ['M6 3h12v18l-6-4.5L6 21z'],
   // Stories: the tab, a text story, and "like" (empty and given).
   'stories': ['M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8z', 'M12 3a9 9 0 0 1 7.8 4.5', 'M21 12a9 9 0 0 1-4.5 7.8', 'M12 21a9 9 0 0 1-7.8-4.5', 'M3 12a9 9 0 0 1 4.5-7.8'],
+  // The attachment panel: a poll, a direct transfer and a view-once photo.
+  'poll': ['M5 7h14', 'M5 12h9', 'M5 17h11'],
+  'transfer': ['M7 4v14', 'M3 14l4 4 4-4', 'M17 20V6', 'M13 10l4-4 4 4'],
+  'once': ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z', 'M10.5 9.5l2-1V16'],
+  'transcript': ['M4 7h16', 'M4 12h16', 'M4 17h10'],
   'text': ['M5 8V5h14v3', 'M12 5v14', 'M9 19h6'],
   'heart': ['M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z'],
   'heartfill': ['#M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z'],

@@ -60,6 +60,7 @@ pub fn start_core(config: BridgeConfig) -> anyhow::Result<()> {
     if PROFILES.get().is_some() {
         return Ok(());
     }
+    crate::asr::set_data_dir(config.data_dir.as_ref());
     // The phone's secret store holds one thing: the key of an account whose "remember the
     // password on this phone" is on (crate::secrets).
     let secrets: chat_core::secrets::Secrets = Some(Arc::new(crate::secrets::DartSecrets));
@@ -79,16 +80,26 @@ pub fn events(sink: StreamSink<String>) -> anyhow::Result<()> {
 /// request ("null" when the command has none); returns the JSON result. Errors are strings of
 /// the form "<code>: <message>".
 pub async fn invoke(cmd: String, req_json: String) -> anyhow::Result<String> {
-    let profiles = PROFILES.get().ok_or_else(|| anyhow::anyhow!("internal: core not started"))?;
     let req: serde_json::Value = if req_json.trim().is_empty() {
         serde_json::Value::Null
     } else {
         serde_json::from_str(&req_json)?
     };
+    if cmd == "set_low_memory" {
+        // The app's word about this phone, `{"on": bool}`, given before the core starts
+        // (chat_core::device).
+        chat_core::device::set_low_memory(req.get("on").and_then(|v| v.as_bool()) == Some(true));
+        return Ok("null".into());
+    }
+    let profiles = PROFILES.get().ok_or_else(|| anyhow::anyhow!("internal: core not started"))?;
     if cmd == "secret_store_reply" {
         // The app's answer to a request of the core's secret store (crate::secrets).
         crate::secrets::reply(&req);
         return Ok("null".into());
+    }
+    // Speech to text, which is this app's only (crate::asr).
+    if let Some(done) = crate::asr::invoke(profiles, &cmd, &req).await {
+        return done.map(|v| v.to_string()).map_err(|e| anyhow::anyhow!(e));
     }
     match profiles.invoke(&cmd, req).await {
         Ok(v) => Ok(v.to_string()),
@@ -96,7 +107,8 @@ pub async fn invoke(cmd: String, req_json: String) -> anyhow::Result<String> {
     }
 }
 
-/// Generates a random 32-byte database key (hex), used on first launch.
+/// Generates a random 32-byte database key (hex). Not called any more ([`BridgeConfig`] has no
+/// use for a key); kept so that the generated bindings stay as they are.
 #[flutter_rust_bridge::frb(sync)]
 pub fn new_db_key() -> String {
     hex::encode(chat_core::crypto::random_bytes::<32>())

@@ -31,19 +31,19 @@ import '../state/events.dart';
 import '../state/prefs.dart';
 import '../state/store.dart';
 import '../state/system_call_back.dart';
+import '../state/voice_text.dart';
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
 import '../widgets/app_icon.dart';
 import '../widgets/ui.dart';
 import 'globals.dart';
 import 'nav.dart';
+import 'startup.dart';
 import '../services/share_in.dart';
 import '../services/user_links.dart';
 
 class ChatApp extends ConsumerStatefulWidget {
-  const ChatApp({super.key, this.startError});
-
-  final Object? startError;
+  const ChatApp({super.key});
 
   @override
   ConsumerState<ChatApp> createState() => _ChatAppState();
@@ -53,41 +53,78 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
   late final AppLifecycleListener _lifecycle;
   Brightness _platformBrightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
 
+  /// While the app starts there is no core to tell anything ([Startup.ready]): whether the app
+  /// is on screen is only remembered. Null: it was not on screen yet (started by a call push).
+  bool? _startVisible;
+
+  /// Remembers [visible] and returns true while the app starts.
+  bool _starting(bool visible) {
+    if (startup.ready) return false;
+    // A start in the background says nothing new: only leaving the app after it was seen does.
+    if (!visible && _startVisible == null) return true;
+    _startVisible = visible;
+    appInForeground = visible;
+    return true;
+  }
+
+  /// The app has started: if it was left meanwhile, what leaving does is done now.
+  void _startChanged() {
+    if (startup.ready && _startVisible == false) _hidden();
+  }
+
+  void _hidden() {
+    appInForeground = false;
+    voiceText.appVisible(false);
+    liveLocationsVisible(false);
+    nearby?.visible(false);
+    onAppHidden();
+    lockOpenChat();
+    setAppHidden(true);
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     initBackgroundNetworking();
+    final now = WidgetsBinding.instance.lifecycleState;
+    if (now == AppLifecycleState.resumed || now == AppLifecycleState.inactive) _startVisible = true;
+    startup.phase.addListener(_startChanged);
     _lifecycle = AppLifecycleListener(
       onHide: () {
-        appInForeground = false;
-        liveLocationsVisible(false);
-        nearby?.visible(false);
-        onAppHidden();
-        setAppHidden(true);
+        if (_starting(false)) return;
+        _hidden();
         // Left the app during a call: the call notification drops down once as a banner.
         final call = callState.value;
         if (call != null && call.phase != CallPhase.incoming) unawaited(OngoingCall.alert());
       },
       onShow: () {
+        if (_starting(true)) return;
         appInForeground = true;
+        voiceText.appVisible(true);
         liveLocationsVisible(true);
         nearby?.visible(true);
         setAppHidden(false);
         unawaited(StayConnected.refresh());
         autoAnswerAppVisible();
         onAppVisible();
+        onChatVisible();
         // A call asked for from the phone's call history starts only with the app on screen.
         unawaited(systemCallBack.drain());
       },
       onPause: () {
+        if (_starting(false)) return;
         appInForeground = false;
+        voiceText.appVisible(false);
         liveLocationsVisible(false);
         nearby?.visible(false);
         setAppHidden(true);
+        voiceText.unload();
       },
       onResume: () {
+        if (_starting(true)) return;
         appInForeground = true;
+        voiceText.appVisible(true);
         liveLocationsVisible(true);
         nearby?.visible(true);
         setAppHidden(false);
@@ -102,8 +139,15 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     _lifecycle.dispose();
+    startup.phase.removeListener(_startChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    dropMemoryCaches();
+    voiceText.unload();
   }
 
   @override
@@ -145,7 +189,10 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
           child: L10n(lang: lang, child: CallOverlay(child: child ?? const SizedBox())),
         );
       },
-      home: widget.startError != null ? _StartError(error: widget.startError!) : const _Root(),
+      home: ValueListenableBuilder(
+        valueListenable: startup.phase,
+        builder: (_, phase, _) => phase == StartPhase.failed ? _StartError(error: startup.error!) : const _Root(),
+      ),
     );
   }
 }

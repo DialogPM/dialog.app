@@ -10,6 +10,7 @@ pub mod backup_format;
 pub mod content;
 pub mod crypto;
 pub mod db;
+pub mod device;
 pub mod engine;
 pub mod guard;
 pub mod keytrans;

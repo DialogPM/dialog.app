@@ -14,6 +14,7 @@ import '../../app/globals.dart';
 import '../../core/backend.dart' show CoreError;
 import '../../core/models.dart';
 import '../../l10n/i18n.dart';
+import '../../services/device_class.dart' show coverDecodeWidth;
 import '../../services/files.dart';
 import '../../services/video_frame.dart';
 import '../../state/actions.dart';
@@ -21,9 +22,11 @@ import '../../theme/app_theme.dart';
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
+import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
 import 'lightbox.dart';
 import 'request_bar.dart' show downloadChecked;
+import 'spoiler.dart';
 import 'video_viewer.dart';
 
 void downloadAttachment(Message m, Attachment a) {
@@ -40,6 +43,19 @@ void downloadAttachment(Message m, Attachment a) {
       }
     }
   });
+}
+
+/// [a] could not be played: says so with [message], and offers the download again when its file
+/// is no longer on this device.
+void showPlaybackFailure(Message m, Attachment a, String message) {
+  final path = a.localPath;
+  final gone = path != null && !File(path).existsSync();
+  showToast(
+    message,
+    error: true,
+    action: gone ? tr('message.download') : null,
+    onAction: gone ? () => downloadAttachment(m, a) : null,
+  );
 }
 
 /// Asks our other devices for an attachment (crates/chat-core/src/engine/attachment_backfill.rs).
@@ -268,6 +284,8 @@ class _StripePainter extends CustomPainter {
   bool shouldRepaint(_StripePainter old) => old.bg != bg || old.line != line;
 }
 
+double? _ratioOf(Attachment a) => a.width != null && a.height != null && a.height! > 0 ? a.width! / a.height! : null;
+
 /// One or more images (up to 4 tiles, "+N" on the last one).
 class ImageGrid extends StatelessWidget {
   const ImageGrid({super.key, required this.message, required this.attachments});
@@ -280,13 +298,18 @@ class ImageGrid extends StatelessWidget {
     final shown = attachments.take(4).toList();
     final extra = attachments.length - shown.length;
     final radius = BorderRadius.circular((t.rBubble - 5).clamp(4, 40));
-    Widget tile(int i, Attachment a) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    // [w] x [h]: the size of the tile.
+    Widget tile(int i, Attachment a, double w, double h) {
+      if (a.isCovered) return CoveredMedia(message: message, a: a);
       final path = a.localPath;
       final has = path != null && File(path).existsSync();
       return GestureDetector(
         onTap: () => has ? openLightbox(context, message, i) : downloadAttachment(message, a),
         child: Stack(fit: StackFit.expand, children: [
-          if (has) MediaImage(path, fit: BoxFit.cover, cacheWidth: 900) else _placeholder(context, a),
+          if (has)
+            MediaImage(path, fit: BoxFit.cover, cacheWidth: coverDecodeWidth(normal: 900, width: w, height: h, devicePixelRatio: dpr, ratio: _ratioOf(a)))
+          else _placeholder(context, a),
           if (!has)
             Container(
               color: Colors.black12,
@@ -306,10 +329,10 @@ class ImageGrid extends StatelessWidget {
 
     if (shown.length == 1) {
       final a = shown.first;
-      final ratio = (a.width != null && a.height != null && a.height! > 0) ? (a.width! / a.height!).clamp(0.6, 1.9) : 1.5;
+      final ratio = _ratioOf(a)?.clamp(0.6, 1.9) ?? 1.5;
       return ClipRRect(
         borderRadius: radius,
-        child: SizedBox(width: 300, child: AspectRatio(aspectRatio: ratio, child: tile(0, a))),
+        child: SizedBox(width: 300, child: AspectRatio(aspectRatio: ratio, child: tile(0, a, 300, 300 / ratio))),
       );
     }
     return ClipRRect(
@@ -323,7 +346,7 @@ class ImageGrid extends StatelessWidget {
           mainAxisSpacing: 3,
           crossAxisSpacing: 3,
           padding: EdgeInsets.zero,
-          children: [for (var i = 0; i < shown.length; i++) tile(i, shown[i])],
+          children: [for (var i = 0; i < shown.length; i++) tile(i, shown[i], 148.5, 148.5)],
         ),
       ),
     );
@@ -389,7 +412,7 @@ class VideoAttachment extends StatelessWidget {
         width: 300,
         child: AspectRatio(
           aspectRatio: ratio,
-          child: GestureDetector(
+          child: a.isCovered ? CoveredMedia(message: message, a: a) : GestureDetector(
             // Phones play the video in the app; elsewhere the system viewer opens it.
             onTap: () => !has
                 ? downloadAttachment(message, a)

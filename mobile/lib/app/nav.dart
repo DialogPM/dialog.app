@@ -1,6 +1,8 @@
 // Navigation between the full-screen panes of the mobile layout (one pane at a time, like the
 // design's device === 'mobile' variant). The Android back button pops the stack.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../features/chats/new_chat_page.dart';
@@ -8,12 +10,17 @@ import '../features/chats/new_group_page.dart';
 import '../features/chats/qr_sheet.dart';
 import '../features/conferences/conference_pages.dart';
 import '../features/conversation/conversation_page.dart';
+import '../features/chats/chat_actions.dart' show endPeek;
 import '../features/info/info_page.dart';
+import '../features/lock/chat_lock.dart';
 import '../features/notices/notices_page.dart';
 import '../features/settings/settings_pages.dart';
 import '../services/notifications.dart' show kNoticesPayload;
 import '../core/models.dart';
+import '../services/boot_clock.dart';
+import '../services/media.dart' show isPicking;
 import '../state/actions.dart';
+import '../state/chat_lock.dart';
 import 'globals.dart';
 
 NavigatorState? get _nav => navigatorKey.currentState;
@@ -49,7 +56,67 @@ void openChat(String conversationId, {String? highlightId}) {
     _pendingChat = conversationId;
     return;
   }
-  nav.push(pageRoute<void>(ConversationPage(conversationId: conversationId), name: 'chat'));
+  nav.push(pageRoute<void>(
+    ChatLockScope(
+      conversationId: conversationId,
+      onEnter: () => prepareConversation(conversationId),
+      onAbandon: () => endPeek(conversationId),
+      child: ConversationPage(conversationId: conversationId),
+    ),
+    name: 'chat',
+  ));
+}
+
+/// Choosing a file or taking a photo puts the app in the background on Android: an unlocked chat
+/// stays open that long at most.
+const _pickerGrace = Duration(minutes: 1);
+Timer? _coverTimer;
+Moment? _pickingSince;
+
+/// The app went to the background: an unlocked chat is locked again, under an opaque page so
+/// that what was open in it (a text being written, chosen photos) is still there afterwards.
+void lockOpenChat() {
+  if (openLockedChat.value == null) return;
+  if (isPicking && _pickingSince == null) {
+    _pickingSince = Moment.now();
+    _coverTimer = Timer(_pickerGrace, _coverOpenChat);
+    return;
+  }
+  if (_pickingSince == null) _coverOpenChat();
+}
+
+/// Back on screen, after a picker perhaps.
+void onChatVisible() {
+  final since = _pickingSince;
+  _coverTimer?.cancel();
+  _coverTimer = null;
+  _pickingSince = null;
+  // The timer does not run while the phone keeps the app stopped.
+  if (since != null && since.until(Moment.now()) > _pickerGrace) _coverOpenChat();
+}
+
+void _coverOpenChat() {
+  final id = openLockedChat.value;
+  final nav = _nav;
+  if (id == null || nav == null) return;
+  relockChat();
+  late final Route<void> route;
+  route = PageRouteBuilder<void>(
+    settings: const RouteSettings(name: 'chat_lock'),
+    pageBuilder: (_, _, _) => ChatLockPage(
+      title: appData.conversations[id]?.title ?? '',
+      // Back leaves the chat, with everything that was open in it.
+      onBack: () => nav.popUntil((r) => r.isFirst),
+      onUnlocked: () {
+        keepChatOpen(id);
+        if (route.isActive) nav.removeRoute(route);
+        markActiveRead();
+      },
+    ),
+    transitionDuration: Duration.zero,
+    reverseTransitionDuration: const Duration(milliseconds: 150),
+  );
+  nav.push(route);
 }
 
 /// Opens the conversation requested while locked, if any (called after the lock is lifted).
@@ -113,7 +180,7 @@ Future<void> openNoteToSelf() async {
   if (c != null) openChat(c.id);
 }
 
-void openInfo(String conversationId) => _nav?.push(pageRoute<void>(InfoPage(conversationId: conversationId), name: 'info'));
+void openInfo(String conversationId) => _nav?.push(pageRoute<void>(ChatLockScope(conversationId: conversationId, child: InfoPage(conversationId: conversationId)), name: 'info'));
 
 void openSettingsSection(String section) => _nav?.push(pageRoute<void>(SettingsSectionPage(section: section), name: 'settings/$section'));
 

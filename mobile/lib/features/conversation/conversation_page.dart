@@ -108,6 +108,7 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
     }
     final block = _writeBlock(conv);
     final near = nearbyState.value.isNear(conv);
+    final linked = nearbyState.value.isLinked(conv);
     return PopScope(
       canPop: !selecting && !_searching,
       onPopInvokedWithResult: (didPop, _) {
@@ -126,7 +127,7 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
             else if (_searching)
               _ChatSearchBar(onClose: () => setState(() => _searching = false))
             else
-              _ChatHeader(conv: conv, near: near, onSearch: () => setState(() => _searching = true)),
+              _ChatHeader(conv: conv, near: near, linked: linked, onSearch: () => setState(() => _searching = true)),
             if (!selecting && !_searching && near) const NearbyStrip(),
             if (!selecting && !_searching && conv.readIncognito) IncognitoBar(conversationId: conv.id),
             if (!selecting && !_searching) PinnedBar(conv: conv),
@@ -231,11 +232,14 @@ class _BlockedNotice extends StatelessWidget {
 }
 
 class _ChatHeader extends ConsumerWidget {
-  const _ChatHeader({required this.conv, required this.near, required this.onSearch});
+  const _ChatHeader({required this.conv, required this.near, required this.linked, required this.onSearch});
   final Conversation conv;
 
   /// The messages go straight to the peer's phone over Bluetooth: no calls.
   final bool near;
+
+  /// The peer's phone is linked over Bluetooth, whichever way the messages go: the mark.
+  final bool linked;
   final VoidCallback onSearch;
 
   List<SheetAction> _actions(BuildContext context, bool blocked) {
@@ -270,6 +274,7 @@ class _ChatHeader extends ConsumerWidget {
       SheetAction(label: context.t(muted ? 'chat.unmute' : 'chat.muteAction'), icon: muted ? 'bell' : 'mute', onTap: () => toggleMute(context, conv)),
       exceptionsAction(context, conv),
       incognitoAction(context, conv),
+      lockAction(context, conv),
       sessionsToggleAction(context, conv),
       SheetAction(
         label: context.t('disappearing.title'),
@@ -332,6 +337,7 @@ class _ChatHeader extends ConsumerWidget {
     if (conv.sessionsEnabled && conv.canHaveSessions) {
       return SessionChatHeader(
         conv: conv,
+        linked: linked,
         onInfo: () => openInfo(conv.id),
         onMore: () => showActionSheet(context, actions: _actions(context, blocked)),
       );
@@ -351,7 +357,10 @@ class _ChatHeader extends ConsumerWidget {
               behavior: HitTestBehavior.opaque,
               onTap: () => openInfo(conv.id),
               child: Row(children: [
-                Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 42, group: conv.isGroup, bot: conv.bot != null, note: conv.noteToSelf),
+                Stack(clipBehavior: Clip.none, children: [
+                  Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 42, group: conv.isGroup, bot: conv.bot != null, note: conv.noteToSelf),
+                  if (linked) const Positioned(right: -3, bottom: -3, child: NearbyMark()),
+                ]),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [

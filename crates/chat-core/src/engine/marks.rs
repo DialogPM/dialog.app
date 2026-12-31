@@ -261,14 +261,16 @@ impl Inner {
         self.pinned_ids(conv_id)?.iter().map(|id| self.get_message(id)).collect()
     }
 
-    /// Every starred message, newest first.
+    /// Every starred message, newest first; those of locked chats are left out
+    /// (engine/chat_lock.rs).
     pub fn starred_messages(&self) -> Result<Vec<Message>> {
         let ids: Vec<String> = {
             let db = self.db.borrow();
-            let mut st = db.conn.prepare(
+            let mut st = db.conn.prepare(&format!(
                 "SELECT k.message_id FROM message_marks k JOIN messages m ON m.id = k.message_id
-                 WHERE k.starred_until > ?1 AND m.deleted = 0 ORDER BY m.sent_at DESC, m.rowid DESC LIMIT 500",
-            )?;
+                 WHERE k.starred_until > ?1 AND m.deleted = 0 AND NOT {} ORDER BY m.sent_at DESC, m.rowid DESC LIMIT 500",
+                super::chat_lock::sql_locked("m.conversation_id")
+            ))?;
             let ids = st.query_map([now_ms()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             ids
         };

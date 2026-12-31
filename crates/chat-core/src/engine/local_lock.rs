@@ -339,6 +339,7 @@ impl Inner {
         self.db_key.set(*key);
         self.locked.set(false);
         self.load_session()?;
+        self.adopt_data_dir_at_open();
         self.start_temporary_mode()?;
         self.note_password_strength(password);
         if self.session().is_ok() {
@@ -362,6 +363,7 @@ impl Inner {
         self.db_key.set(key);
         self.locked.set(false);
         self.load_session()?;
+        self.adopt_data_dir_at_open();
         self.start_temporary_mode()?;
         if self.session().is_ok() {
             self.clone().start_background();

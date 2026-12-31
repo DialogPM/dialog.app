@@ -5,6 +5,7 @@ import '../../services/transfer_files.dart';
 import '../../state/transfers.dart';
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,11 +20,11 @@ import '../../theme/app_theme.dart';
 import '../../util/format.dart';
 import '../../util/mentions.dart';
 import '../../widgets/app_icon.dart';
-import '../../widgets/dialogs.dart';
 import '../../widgets/emoji_picker.dart';
 import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
 import 'assistant.dart';
+import 'attach_panel.dart';
 import 'location.dart';
 import 'message_bubble.dart';
 import 'send_media.dart';
@@ -36,12 +37,18 @@ import '../../state/calls.dart';
 import '../../state/group_calls.dart';
 import '../../state/video_note_drafts.dart';
 import '../../state/voice_drafts.dart';
+import '../../state/voice_text.dart';
 import 'video_note.dart';
 import 'voice.dart';
+import 'voice_text.dart';
 
 const _typingRefresh = Duration(seconds: 3);
 const _typingIdle = Duration(seconds: 4);
 const _draftDelay = Duration(milliseconds: 800);
+
+/// Tests offer in the attachment panel what only a phone can do.
+@visibleForTesting
+bool debugAttachAll = false;
 
 class Composer extends ConsumerStatefulWidget {
   const Composer({super.key, required this.conv, this.near = false});
@@ -54,7 +61,7 @@ class Composer extends ConsumerStatefulWidget {
   ConsumerState<Composer> createState() => _ComposerState();
 }
 
-class _ComposerState extends ConsumerState<Composer> {
+class _ComposerState extends ConsumerState<Composer> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final _text = TextEditingController(text: widget.conv.draft ?? '');
   late final _focus = FocusNode(onKeyEvent: _onKey);
   DateTime? _lastTyping;
@@ -75,16 +82,90 @@ class _ComposerState extends ConsumerState<Composer> {
 
   HeldRecorder? get _held => _recorder.currentState ?? _noteRecorder.currentState;
 
-  void _startRecording({required bool note, Offset? from}) => setState(() {
-        _holdFrom = from;
-        _recordingNote = note;
-        _recording = true;
-      });
+  void _startRecording({required bool note, Offset? from}) {
+    _closeAttach();
+    setState(() {
+      _holdFrom = from;
+      _recordingNote = note;
+      _recording = true;
+    });
+  }
 
   void _recordingDone() => setState(() {
         _recording = false;
         _holdFrom = null;
       });
+
+  // --- voice to text (voice_text.dart) ---
+
+  final _mic = GlobalKey();
+
+  /// The menu of the mic button, open while it is held.
+  MicMenu? _micMenu;
+  bool _dictating = false;
+
+  /// Dictated until the chat was left: goes into the draft.
+  String? _leftDictated;
+
+  /// Holding the mic asks what to do with the voice, when it can become text.
+  bool get _micAsks => voiceText.canDictate && !inCall;
+
+  /// A tap on the mic dictates: the last choice in its menu was dictation, and it can be done now.
+  bool get _micDictates => _micAsks && prefs.voiceTextMicDictates;
+
+  void _startDictation() {
+    _closeAttach();
+    _focus.unfocus();
+    setState(() => _dictating = true);
+  }
+
+  void _openMicMenu() {
+    final box = _mic.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    _closeAttach();
+    _focus.unfocus();
+    _micMenu = MicMenu.open(
+      context,
+      anchor: box.localToGlobal(Offset.zero) & box.size,
+      onPick: (choice) {
+        _micMenu = null;
+        if (!mounted) return;
+        switch (choice) {
+          // The choice stays: the mic does the same at the next tap, until another is picked here.
+          case MicChoice.voice:
+            voiceText.setPrefs((p) => p.copyWith(voiceTextMicDictates: false));
+            _startRecording(note: false);
+          case MicChoice.dictate:
+            voiceText.setPrefs((p) => p.copyWith(voiceTextMicDictates: true));
+            setState(() => _dictating = true);
+          case MicChoice.language:
+            unawaited(pickSpokenLanguage(context, selected: voiceText.lang).then((code) {
+              if (code != null) voiceText.setLang(code);
+            }));
+        }
+      },
+    );
+  }
+
+  /// Dictation is over: its text is in the message field, to be corrected and sent like any other.
+  void _dictated(String text, {bool send = false}) {
+    setState(() => _dictating = false);
+    if (text.isEmpty) return;
+    _text.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    _onChanged(text);
+    send ? _send() : _focus.requestFocus();
+  }
+
+  void _dictationLeft(String text) {
+    if (!mounted) return unawaited(backend.setDraft(id, text).catchError((_) {}));
+    _leftDictated = text;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _leftDictated = null;
+      _dictated(text);
+    });
+  }
+
   String? _editingId;
   String _beforeEdit = '';
   String? _replyId;
@@ -103,15 +184,22 @@ class _ComposerState extends ConsumerState<Composer> {
   void initState() {
     super.initState();
     _text.addListener(() => setState(() {}));
+    _focus.addListener(_onFocus);
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _micMenu?.close();
+    _keyboardReturns?.cancel();
+    _panelCurve.dispose();
+    _panel.dispose();
     _draftTimer?.cancel();
     _typingTimer?.cancel();
     final editing = appData.composing[id]?.editing != null;
     if (!editing) {
-      final v = _text.text;
+      final v = _leftDictated ?? _text.text;
       unawaited(backend.setDraft(id, v.trim().isEmpty ? null : v).catchError((_) {}));
     }
     if (_lastTyping != null) unawaited(backend.sendTyping(id, false).catchError((_) {}));
@@ -349,74 +437,153 @@ class _ComposerState extends ConsumerState<Composer> {
     if (_filesWait) showToast(context.t('mobile.nearby.attachLater'));
   }
 
-  Future<void> _attach() async {
-    final header = _filesWait ? NoticeBox(text: context.t('mobile.nearby.attachLater'), icon: 'bluetooth') : null;
-    await showActionSheet(context, header: header, actions: [
-      SheetAction(
-        label: context.t('composer.photos'),
-        icon: 'image',
-        onTap: () async {
-          final files = await pickFiles(kind: 'media', multiple: true);
-          if (files.isNotEmpty && mounted) openSendMedia(context, id, files, media: true);
-        },
-      ),
-      SheetAction(
-        label: context.t('mobile.takePhoto'),
-        icon: 'camera',
-        hidden: !isMobilePlatform,
-        onTap: () async {
-          final f = await takePhoto();
-          if (f != null && mounted) openSendMedia(context, id, [f], media: true);
-        },
-      ),
-      SheetAction(
-        label: context.t('mobile.recordVideo'),
-        icon: 'video',
-        hidden: !isMobilePlatform,
-        onTap: () async {
-          final f = await recordVideo();
-          if (f != null && mounted) openSendMedia(context, id, [f], media: true);
-        },
-      ),
-      SheetAction(
-        label: context.t('composer.document'),
-        icon: 'file',
-        onTap: () async {
-          final files = await pickFiles(multiple: true);
-          if (files.isNotEmpty && mounted) openSendMedia(context, id, files, media: false);
-        },
-      ),
+  // --- attachment panel (attach_panel.dart) ---
+
+  /// The panel is open: the paperclip is a close button.
+  bool _attachOpen = false;
+
+  /// How much of the panel's height is reserved under the composer.
+  late final _panel = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+  late final _panelCurve = CurvedAnimation(parent: _panel, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+
+  /// Height of the keyboard the panel replaced; null: the panel has its own height.
+  double? _panelHeight;
+
+  /// Runs while the keyboard is coming back over the panel, whose space is kept until then.
+  Timer? _keyboardReturns;
+  double _lastKeyboard = 0;
+  double _lastWidth = 0;
+  Offset? _outsideDown;
+
+  /// Height the keyboard covers. Not from MediaQuery: the Scaffold takes it out for its body.
+  double get _keyboard {
+    final v = View.of(context);
+    return v.viewInsets.bottom / v.devicePixelRatio;
+  }
+
+  void _openAttach() {
+    final keyboard = _keyboard;
+    _keyboardReturns?.cancel();
+    // Less than this is the bar shown with a hardware keyboard.
+    final replaces = keyboard >= 160;
+    setState(() {
+      _attachOpen = true;
+      _panelHeight = replaces ? keyboard : null;
+    });
+    _lastKeyboard = keyboard;
+    replaces ? _panel.value = 1 : _panel.forward();
+    _focus.unfocus();
+  }
+
+  void _closeAttach({bool forKeyboard = false}) {
+    if (!_attachOpen) return;
+    setState(() => _attachOpen = false);
+    if (forKeyboard) {
+      _keyboardReturns = Timer(const Duration(milliseconds: 500), _panel.reverse);
+    } else {
+      _panel.reverse();
+    }
+  }
+
+  void _onFocus() {
+    if (_focus.hasFocus) _closeAttach(forKeyboard: true);
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (!mounted) return;
+    final keyboard = _keyboard;
+    final width = View.of(context).physicalSize.width;
+    // Turned: the keyboard has another height now.
+    if (width != _lastWidth) _panelHeight = null;
+    _lastWidth = width;
+    // The keyboard opened for another field (the search in the chat).
+    if (_attachOpen && keyboard > _lastKeyboard + 1) _closeAttach(forKeyboard: true);
+    _lastKeyboard = keyboard;
+    if (_keyboardReturns?.isActive ?? false) {
+      // Once it stops moving, what is left of the panel's space goes away.
+      _keyboardReturns!.cancel();
+      _keyboardReturns = Timer(const Duration(milliseconds: 120), _panel.reverse);
+    }
+    setState(() {});
+  }
+
+  Widget _attachPanel(double bottom) {
+    final view = View.of(context);
+    final px = view.devicePixelRatio;
+    // Leaves room for the header, the composer and some of the conversation.
+    final maxHeight = (view.physicalSize.height / px - view.viewPadding.top / px - 290).clamp(160.0, double.infinity);
+    return AnimatedBuilder(
+      // A call takes the camera: what is offered changes with it.
+      animation: Listenable.merge([_panelCurve, callState, groupCallState]),
+      builder: (context, _) {
+        final shown = _panelCurve.value;
+        if (shown == 0) return SizedBox(height: bottom);
+        return Column(mainAxisSize: MainAxisSize.min, children: [
+          AttachPanelSpace(
+            height: _panelHeight,
+            maxHeight: maxHeight,
+            shown: shown,
+            keyboard: _keyboard,
+            child: IgnorePointer(
+              ignoring: !_attachOpen,
+              child: ExcludeSemantics(
+                excluding: !_attachOpen,
+                child: AttachPanel(
+                  key: const ValueKey('attach-panel'),
+                  kinds: attachKinds(
+                    widget.conv,
+                    mobile: isMobilePlatform || debugAttachAll,
+                    transfers: TransferFiles.supported || debugAttachAll,
+                    // Its recorder takes the place of the message field, which must be empty.
+                    notes: canRecordNotes && !inCall && _editingId == null && _text.text.trim().isEmpty,
+                  ),
+                  onPick: _pickAttachment,
+                  header: _filesWait ? NoticeBox(text: context.t('mobile.nearby.attachLater'), icon: 'bluetooth') : null,
+                  bottomInset: view.viewPadding.bottom / px,
+                ),
+              ),
+            ),
+          ),
+          SizedBox(height: bottom * (1 - shown)),
+        ]);
+      },
+    );
+  }
+
+  Future<void> _pickAttachment(AttachKind kind) async {
+    _closeAttach();
+    void open(Widget page) => unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page)));
+    void send(List<PickedFile> files, {bool media = true, bool viewOnce = false}) {
+      if (files.isNotEmpty && mounted) openSendMedia(context, id, files, media: media, viewOnce: viewOnce);
+    }
+
+    switch (kind) {
+      case AttachKind.photos:
+        send(await pickFiles(kind: 'media', multiple: true));
+      case AttachKind.camera:
+        send([?await takePhoto()]);
+      case AttachKind.video:
+        send([?await recordVideo()]);
+      // A round video message, recorded in the composer (video_note.dart).
+      case AttachKind.videoNote:
+        _startRecording(note: true);
+      case AttachKind.document:
+        send(await pickFiles(multiple: true), media: false);
+      case AttachKind.location:
+        open(LocationPickerPage(conversationId: id));
+      case AttachKind.contact:
+        open(ShareContactsPage(conversationId: id));
+      case AttachKind.poll:
+        open(CreatePollPage(conversationId: id));
       // Files of any size, straight to the peer's device (state/transfers.dart).
-      SheetAction(
-        label: context.t('transfer.menu'),
-        icon: 'download',
-        hidden: !TransferFiles.supported || widget.conv.isGroup || widget.conv.bot != null,
-        onTap: () => unawaited(offerFiles(id)),
-      ),
-      SheetAction(
-        label: context.t('composer.location'),
-        icon: 'mappin',
-        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => LocationPickerPage(conversationId: id))),
-      ),
-      SheetAction(
-        label: context.t('composer.contact'),
-        icon: 'user',
-        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ShareContactsPage(conversationId: id))),
-      ),
-      SheetAction(
-        label: context.t('poll.create'),
-        icon: 'chat',
-        // Bots read text only.
-        hidden: widget.conv.bot != null,
-        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => CreatePollPage(conversationId: id))),
-      ),
-      SheetAction(
-        label: context.t('viewOnce.text'),
-        icon: 'eye',
-        hidden: widget.conv.bot != null,
-        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ViewOnceTextPage(conversationId: id))),
-      ),
-    ]);
+      case AttachKind.transfer:
+        unawaited(offerFiles(id));
+      case AttachKind.viewOnce:
+        send(await pickFiles(kind: 'media'), viewOnce: true);
+      case AttachKind.viewOnceText:
+        open(ViewOnceTextPage(conversationId: id));
+    }
   }
 
   @override
@@ -459,9 +626,8 @@ class _ComposerState extends ConsumerState<Composer> {
     final active = suggestions.isEmpty ? 0 : _active.clamp(0, suggestions.length - 1);
     final commands = _commandMatches();
 
-    return Container(
+    final body = Container(
       decoration: BoxDecoration(color: t.pane, border: Border(top: BorderSide(color: t.line))),
-      padding: EdgeInsets.only(bottom: bottom),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         if (query != null && suggestions.isNotEmpty)
           ConstrainedBox(
@@ -546,7 +712,8 @@ class _ComposerState extends ConsumerState<Composer> {
                       kind: replyTo.kind,
                       note: replyTo.isVideoNote,
                       text: replyTo.text ?? replyTo.location?.name,
-                      thumbnail: replyTo.attachments.isEmpty ? null : replyTo.attachments.first.thumbnail,
+                      spoiler: replyTo.attachments.firstOrNull?.isCovered ?? false,
+                      thumbnail: (replyTo.attachments.firstOrNull?.isCovered ?? true) ? null : replyTo.attachments.first.thumbnail,
                       // Reply privately: the group the quoted message comes from.
                       groupName: replyTo.conversationId != id ? appData.conversations[replyTo.conversationId]?.title : null,
                     ),
@@ -556,7 +723,7 @@ class _ComposerState extends ConsumerState<Composer> {
             ]),
           ),
         // The peer's virtual assistant answers: one tap asks for a person.
-        if (widget.conv.peerAssistant && !widget.conv.isGroup && editing == null && !_recording) AssistantHumanChip(conv: widget.conv),
+        if (widget.conv.peerAssistant && !widget.conv.isGroup && editing == null && !_recording && !_dictating) AssistantHumanChip(conv: widget.conv),
         // The finger that holds the mic button is followed here: the button itself is replaced
         // by the recorder as soon as the recording starts.
         Listener(
@@ -613,7 +780,14 @@ class _ComposerState extends ConsumerState<Composer> {
                   },
                 );
               }
-              return _recording && _recordingNote
+              return _dictating
+              ? DictationPanel(
+                  onText: _dictated,
+                  onSend: (text) => _dictated(text, send: true),
+                  onCancel: () => setState(() => _dictating = false),
+                  onLeft: _dictationLeft,
+                )
+              : _recording && _recordingNote
               ? VideoNoteRecorder(
                   key: _noteRecorder,
                   conversationId: id,
@@ -644,14 +818,27 @@ class _ComposerState extends ConsumerState<Composer> {
                   },
                 )
               : Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  IconBtn('clip', size: 44, iconSize: 20, round: true, color: t.muted, tooltip: context.t('composer.attach'), onPressed: _attach),
-                  const SizedBox(width: 8),
                   Expanded(
                     child: Container(
                       constraints: const BoxConstraints(minHeight: 44),
-                      padding: const EdgeInsets.only(left: 16, right: 6),
+                      padding: const EdgeInsetsDirectional.only(end: 6),
                       decoration: BoxDecoration(color: t.sunk, borderRadius: BorderRadius.circular(t.rInput.clamp(0, 22))),
                       child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        MergeSemantics(
+                          child: Semantics(
+                            expanded: _attachOpen,
+                            child: IconBtn(
+                              _attachOpen ? 'x' : 'clip',
+                              key: const ValueKey('attach-button'),
+                              size: 44,
+                              iconSize: 20,
+                              round: true,
+                              color: _attachOpen ? t.ink : t.muted,
+                              tooltip: context.t('composer.attach'),
+                              onPressed: _attachOpen ? _closeAttach : _openAttach,
+                            ),
+                          ),
+                        ),
                         Expanded(
                           child: TextField(
                             enableIMEPersonalizedLearning: imePersonalizedLearning,
@@ -693,29 +880,6 @@ class _ComposerState extends ConsumerState<Composer> {
                             ),
                           ),
                         ),
-                        // A video message, with the gestures of the mic button (video_note.dart).
-                        if (!hasText && editing == null && canRecordNotes)
-                          ListenableBuilder(
-                            listenable: Listenable.merge([callState, groupCallState]),
-                            builder: (context, _) => inCall
-                                ? const SizedBox.shrink()
-                                : Padding(
-                                    padding: const EdgeInsets.only(bottom: 5),
-                                    child: GestureDetector(
-                                      key: const ValueKey('record-video-note'),
-                                      onLongPressStart: (d) => _startRecording(note: true, from: d.globalPosition),
-                                      child: SizedBox.square(
-                                        dimension: 34,
-                                        child: Tap(
-                                          onTap: () => _startRecording(note: true),
-                                          radius: BorderRadius.circular(17),
-                                          semanticLabel: context.t('mobile.videoNote.record'),
-                                          child: Center(child: AppIcon('videonote', size: 20, color: t.muted)),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                          ),
                         Padding(
                           padding: const EdgeInsets.only(bottom: 5),
                           child: IconBtn('smile', size: 34, iconSize: 20, round: true, color: t.muted, tooltip: context.t('composer.emoji'), onPressed: _insertEmoji),
@@ -725,20 +889,25 @@ class _ComposerState extends ConsumerState<Composer> {
                   ),
                   const SizedBox(width: 8),
                   GestureDetector(
+                    key: _mic,
                     // Hold the mic to record (let go to send, slide up to lock); a tap records locked.
+                    // With voice to text on, holding it opens the menu instead, and a tap does what was
+                    // last picked there: records, or dictates (the button then shows the text icon).
                     onLongPressStart: hasText || editing != null
                         ? null
-                        : (d) => _startRecording(note: false, from: d.globalPosition),
+                        : (d) => _micAsks ? _openMicMenu() : _startRecording(note: false, from: d.globalPosition),
+                    onLongPressMoveUpdate: (d) => _micMenu?.slideTo(d.globalPosition),
+                    onLongPressEnd: (_) => _micMenu?.lift(),
                     child: SizedBox(
                     width: 44,
                     height: 44,
                     child: Tap(
-                      onTap: hasText || editing != null ? (hasText ? _send : null) : () => _startRecording(note: false),
+                      onTap: hasText || editing != null ? (hasText ? _send : null) : () => _micDictates ? _startDictation() : _startRecording(note: false),
                       onLongPress: hasText && editing == null && !(widget.conv.noteToSelf && isPrivateReply(replyTo, id)) ? () => unawaited(_sendOptions()) : null,
                       color: t.accent.withValues(alpha: (editing != null && !hasText) ? .5 : 1),
                       radius: BorderRadius.circular(22),
-                      semanticLabel: context.t(editing != null ? 'common.save' : hasText ? 'composer.send' : 'voice.record'),
-                      child: Center(child: AppIcon(editing != null ? 'check' : hasText ? 'send' : 'mic', size: 19, color: t.onAccent)),
+                      semanticLabel: context.t(editing != null ? 'common.save' : hasText ? 'composer.send' : _micDictates ? 'mobile.asr.dictation' : 'voice.record'),
+                      child: Center(child: AppIcon(editing != null ? 'check' : hasText ? 'send' : _micDictates ? 'transcript' : 'mic', size: 19, color: t.onAccent)),
                     ),
                   ),
                   ),
@@ -747,7 +916,24 @@ class _ComposerState extends ConsumerState<Composer> {
           ),
           ),
         ),
+        _attachPanel(bottom),
       ]),
+    );
+    return PopScope(
+      canPop: !_attachOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeAttach();
+      },
+      // A tap on the messages closes the panel; scrolling them does not.
+      child: TapRegion(
+        onTapOutside: (e) => _outsideDown = e.position,
+        onTapUpOutside: (e) {
+          final down = _outsideDown;
+          _outsideDown = null;
+          if (down != null && (e.position - down).distance < kTouchSlop) _closeAttach();
+        },
+        child: body,
+      ),
     );
   }
 }

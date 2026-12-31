@@ -172,7 +172,7 @@ async fn accounts_are_filtered_by_activity_and_creation_and_show_their_systems()
     // that no filter was applied.
     let (status, v) = admin_get("/v1/admin/accounts?limit=1").await;
     assert_eq!(status, 200, "{v}");
-    assert_eq!(v["filter"], serde_json::json!({"active_hours": null, "created_since": null}));
+    assert_eq!(v["filter"], serde_json::json!({"active_hours": null, "created_since": null, "with_phone": null}));
     let (total, all) = list("").await;
     assert_eq!(total, all.len() as i64);
     assert_eq!(total.to_string(), sql("SELECT COUNT(*) FROM accounts"));
@@ -218,7 +218,7 @@ async fn accounts_are_filtered_by_activity_and_creation_and_show_their_systems()
     assert!(find(&in_48, &d).is_some() && find(&in_48, &p).is_some());
     assert!(total_24 < total_48 && total_48 <= list("").await.0);
     let (_, v) = admin_get("/v1/admin/accounts?active_hours=24").await;
-    assert_eq!(v["filter"], serde_json::json!({"active_hours": 24, "created_since": null}));
+    assert_eq!(v["filter"], serde_json::json!({"active_hours": 24, "created_since": null, "with_phone": null}));
     // One device seen again is enough.
     sql(&format!("UPDATE devices SET last_seen_at = {} WHERE account_id = '{p}' AND device_id = 4", hours_ago(1)));
     assert!(find(&list("&active_hours=24").await.1, &p).is_some());
@@ -234,7 +234,7 @@ async fn accounts_are_filtered_by_activity_and_creation_and_show_their_systems()
     assert!(find(&new, &p).is_none(), "created two days ago");
     assert!(find(&list("&created_since=0").await.1, &p).is_some());
     let (_, v) = admin_get(&format!("/v1/admin/accounts?created_since={since}")).await;
-    assert_eq!(v["filter"], serde_json::json!({"active_hours": null, "created_since": since}));
+    assert_eq!(v["filter"], serde_json::json!({"active_hours": null, "created_since": since, "with_phone": null}));
 
     // Both filters together: created in the last 3 days and active in the last 24 hours.
     let three_days = hours_ago(72);
@@ -659,6 +659,57 @@ async fn aliases_are_counted_in_the_list_and_named_only_in_the_detail() {
     assert_eq!(n(&after, "aliases") - n(&before, "aliases"), 2);
     assert_eq!(n(&after, "with_aliases") - n(&before, "with_aliases"), 1);
     assert_eq!(n(&after, "aliases").to_string(), sql("SELECT COUNT(*) FROM username_aliases"));
+}
+
+/// The verified phone numbers in the admin API: in the list, in the detail, as a filter, as a
+/// search and counted in the overview. The numbers are written straight into the table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn verified_phone_numbers_are_shown_filtered_and_counted() {
+    if skip() {
+        return;
+    }
+    let _one = ONE_AT_A_TIME.lock().await;
+    let (found, hidden, none) = (Client::new("desktop"), Client::new("desktop"), Client::new("desktop"));
+    let (a, b, c) = (found.register().await, hidden.register().await, none.register().await);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let (_, before) = admin_get("/v1/admin/overview").await;
+    let n = now_ms() % 10_000_000;
+    let (pa, pb) = (format!("+4074{n:07}"), format!("+4075{n:07}"));
+    for (id, phone, discoverable) in [(&a, &pa, 1), (&b, &pb, 0)] {
+        let hash = hex::encode(Sha256::digest(phone.as_bytes()));
+        sql(&format!("UPDATE accounts SET phone = '{phone}', phone_hash = UNHEX('{hash}'), discoverable_by_phone = {discoverable} WHERE id = '{id}'"));
+    }
+
+    let (_, all) = list("").await;
+    for (id, phone, discoverable) in [(&a, Value::from(pa.as_str()), true), (&b, Value::from(pb.as_str()), false), (&c, Value::Null, false)] {
+        let item = find(&all, id).unwrap();
+        assert_eq!((&item["phone"], &item["discoverable"]), (&phone, &Value::from(discoverable)));
+        let (_, detail) = admin_get(&format!("/v1/admin/accounts/{id}")).await;
+        assert_eq!((&detail["phone"], &detail["discoverable"]), (&phone, &Value::from(discoverable)));
+    }
+
+    let (total, with) = list("&with_phone=1").await;
+    assert_eq!(total.to_string(), sql("SELECT COUNT(*) FROM accounts WHERE phone IS NOT NULL"));
+    assert!(find(&with, &a).is_some() && find(&with, &b).is_some() && find(&with, &c).is_none());
+    assert!(with.iter().all(|i| i["phone"].is_string()));
+    let (_, v) = admin_get("/v1/admin/accounts?with_phone=1&active_hours=24").await;
+    assert_eq!(v["filter"], serde_json::json!({"active_hours": 24, "created_since": null, "with_phone": true}));
+    assert_eq!(admin_get("/v1/admin/accounts?with_phone=yes").await.0, 400);
+
+    // By the whole number, however it is written; a part of one finds nothing.
+    let spaced = format!("%2B40%20{}%20{}-{}", &pb[3..6], &pb[6..9], &pb[9..]);
+    for query in [format!("%2B{}", &pb[1..]), spaced] {
+        let (_, v) = admin_get(&format!("/v1/admin/accounts?query={query}")).await;
+        assert_eq!((v["total"].as_i64(), v["items"][0]["id"].as_str()), (Some(1), Some(b.as_str())), "{query}");
+    }
+    let (_, v) = admin_get(&format!("/v1/admin/accounts?query=%2B{}", &pb[1..10])).await;
+    assert_eq!(v["total"], 0);
+
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let (_, after) = admin_get("/v1/admin/overview").await;
+    let n = |v: &Value, k: &str| v["accounts"][k].as_i64().unwrap_or_else(|| panic!("no accounts.{k} in {v}"));
+    assert_eq!(n(&after, "with_phone") - n(&before, "with_phone"), 2);
+    assert_eq!(n(&after, "with_phone_discoverable") - n(&before, "with_phone_discoverable"), 1);
 }
 
 /// The attachments page of the admin API: the summary, the accounts by space and the list of

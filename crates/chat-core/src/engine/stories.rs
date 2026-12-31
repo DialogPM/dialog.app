@@ -234,6 +234,7 @@ pub(super) fn photo_pointer(a: &StoredAttachment) -> Option<AttachmentPointer> {
         waveform: None,
         thumbnail: a.thumbnail.clone(),
         note: false,
+        spoiler: false,
     })
 }
 
@@ -681,6 +682,7 @@ impl Inner {
                     hd: None,
                     thumbnail: None,
                     note: false,
+                    spoiler: false,
                 },
             )
             .await?;

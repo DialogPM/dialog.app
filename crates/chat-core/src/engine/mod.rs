@@ -27,6 +27,7 @@ mod default_timer;
 pub mod file_transfers;
 mod dnd;
 pub mod chat_alerts;
+pub mod chat_lock;
 pub mod notification_profiles;
 mod group_calls;
 pub mod sfu_keys;
@@ -70,6 +71,7 @@ pub mod sensitive;
 mod scheduled;
 mod send;
 pub mod storage;
+pub mod transcripts;
 pub mod trust;
 mod vault;
 pub mod view_once;
@@ -80,6 +82,7 @@ pub mod live_location;
 pub mod maps;
 pub mod prompts;
 pub mod sessions;
+mod spoiler;
 pub mod agent_control;
 pub mod aliases;
 pub mod username_link;
@@ -258,7 +261,12 @@ impl Core {
         std::thread::Builder::new()
             .name("chat-core".into())
             .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                let mut builder = tokio::runtime::Builder::new_current_thread();
+                builder.enable_all();
+                if crate::device::low_memory() {
+                    builder.max_blocking_threads(crate::device::LOW_MEMORY_BLOCKING_THREADS);
+                }
+                let rt = match builder.build() {
                     Ok(rt) => rt,
                     Err(e) => {
                         let _ = ready_tx.send(Err(CoreError::internal(e.to_string())));
@@ -407,6 +415,8 @@ pub struct Inner {
     pub(crate) server_info_at: Cell<i64>,
     /// A push said messages are waiting: reconnect now, or check that the socket still lives.
     pub net_wake: Rc<Notify>,
+    pub(crate) network: net::Network,
+    pub(crate) net_timing: Cell<net::Timing>,
     /// Mobile app in the background (engine/net.rs): the socket closes at this deadline and opens
     /// again only for pushes (until the next deadline) or when the app comes back. None: foreground.
     pub bg_deadline: Cell<Option<crate::platform::rt::Instant>>,
@@ -514,6 +524,8 @@ impl Inner {
             aliases_refreshed_at: Cell::new(0),
             server_info_at: Cell::new(0),
             net_wake: Rc::new(Notify::new()),
+            network: net::Network::default(),
+            net_timing: Cell::new(net::Timing::default()),
             bg_deadline: Cell::new(None),
             away_since: Cell::new(None),
             bg_changed: Rc::new(Notify::new()),
@@ -543,6 +555,7 @@ impl Inner {
         };
         if !locked {
             inner.load_session()?;
+            inner.adopt_data_dir_at_open();
             inner.start_temporary_mode()?;
         }
         Ok(inner)

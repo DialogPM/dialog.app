@@ -1,5 +1,5 @@
 // The chat picker of "Share to Dialog" (services/share_in.dart): what was shared, the chats to
-// send it to, and Send. Files go on to the same screen as files picked in a chat (caption, HD,
+// send it to (locked chats are not offered), and Send. Files go on to the same screen as files picked in a chat (caption, HD,
 // view once); a text can be changed here.
 
 import 'dart:async';
@@ -93,7 +93,7 @@ class _ShareInPageState extends ConsumerState<ShareInPage> {
     final list = ref
         .watch(storeProvider.select((s) => s.conversations))
         .values
-        .where((c) => !c.left && !c.blocked && !c.callLink && !c.isRequest && (q.isEmpty || c.title.toLowerCase().contains(q)))
+        .where((c) => !c.left && !c.blocked && !c.callLink && !c.isRequest && !c.locked && (q.isEmpty || c.title.toLowerCase().contains(q)))
         .toList()
       ..sort((a, b) => b.sortTime.compareTo(a.sortTime));
     final contacts = ref.watch(storeProvider.select((s) => s.contacts));

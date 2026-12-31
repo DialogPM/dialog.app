@@ -1,5 +1,6 @@
 //! WebSocket connection, reconnection, presence and server events.
 
+use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::time::Duration;
@@ -7,7 +8,7 @@ use std::time::Duration;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 #[cfg(target_arch = "wasm32")]
 use crate::platform::web::ws::WsMessage;
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,12 +101,59 @@ const SERVER_INFO_RETRY_MS: i64 = 60 * 1000;
 /// Bound on the WebSocket handshake (TCP connect, TLS and upgrade together).
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How a connection that died without a word is noticed. A phone that loses its networks gets
+/// no error on an open socket: only an answer that does not come tells. Tests shorten these.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Timing {
+    /// Between two pings.
+    ping: Duration,
+    /// How long after a ping something must have arrived. A packet lost on a poor mobile network
+    /// is sent again after about 1, 3 and 7 s: three losses in a row still make it in time.
+    pong: Duration,
+    /// The same when there is a reason to doubt the socket (a push, back from the background, a
+    /// change of network).
+    probe: Duration,
+    /// How long the server is asked whether the token still counts after a socket ended.
+    token_check: Duration,
+    /// How often connecting is tried while the system says that there is no network: it may be
+    /// wrong, and a try without a network fails at once.
+    no_network: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            ping: Duration::from_secs(25),
+            pong: Duration::from_secs(15),
+            probe: Duration::from_secs(5),
+            token_check: Duration::from_secs(10),
+            no_network: Duration::from_secs(60),
+        }
+    }
+}
+
+/// What the system says about the phone's networks (`set_network_available`).
+pub(crate) struct Network {
+    /// There is none.
+    down: Cell<bool>,
+    /// Counts the times it went away or came back.
+    changes: watch::Sender<u64>,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self { down: Cell::new(false), changes: watch::channel(0).0 }
+    }
+}
+
 enum SocketEnd {
     Closed,
     /// Closed on purpose: the app is in the background (no reconnect until a push or resume).
     Suspended,
     /// The proxy setting changed: connect again, the new way.
     Rerouted,
+    /// The phone's networks went away or came back.
+    NetworkChanged,
     Unauthorized,
     AccountDeleted,
 }
@@ -155,6 +203,21 @@ impl Inner {
         self.bg_changed.notify_one();
     }
 
+    /// The system says whether the phone has a network. Without one the socket is dropped and the
+    /// state is offline at once; when one is back, connecting starts right away. `true` while
+    /// there already was one: another network took over, so the open socket is checked.
+    pub fn set_network_available(&self, available: bool) {
+        if self.network.down.replace(!available) == available {
+            self.network.changes.send_modify(|n| *n += 1);
+            if !available {
+                // Not left to the connection loop: it may be busy with an envelope.
+                self.set_conn_state(ConnState::Offline);
+            }
+        } else if available {
+            self.net_wake.notify_one();
+        }
+    }
+
     /// The user is at this device (`true`: input on the desktop, app in the foreground on a
     /// phone) or away since `since` (ms; now when absent). The server shows the account online
     /// only while one of its devices is active; reconnecting while away stays away.
@@ -202,15 +265,25 @@ impl Inner {
                 backoff = Duration::from_secs(1);
                 continue;
             }
-            self.set_conn_state(ConnState::Connecting);
+            let mut network = self.network.changes.subscribe();
+            // Without a network a try is only made in case the system is wrong: still offline.
+            if !self.network.down.get() {
+                self.set_conn_state(ConnState::Connecting);
+            }
             let started = crate::platform::rt::Instant::now();
             let cut = Cut::new();
             let mut after = ConnState::Offline;
-            match self.clone().run_socket(&cut).await {
+            match self.clone().run_socket(&cut, &mut network).await {
                 Ok(SocketEnd::Closed) => {}
                 Ok(SocketEnd::Rerouted) => {
                     backoff = Duration::from_secs(1);
                     continue;
+                }
+                Ok(SocketEnd::NetworkChanged) => {
+                    backoff = Duration::from_secs(1);
+                    if !self.network.down.get() {
+                        continue;
+                    }
                 }
                 Ok(SocketEnd::Suspended) => continue,
                 Ok(SocketEnd::AccountDeleted) => {
@@ -228,23 +301,33 @@ impl Inner {
                 }
             }
             *self.ws_out.borrow_mut() = None;
-            self.set_conn_state(after);
+            let down = self.network.down.get();
+            self.set_conn_state(if down { ConnState::Offline } else { after });
             if started.elapsed() > Duration::from_secs(30) {
                 backoff = Duration::from_secs(1);
             }
             tokio::select! {
-                _ = crate::platform::rt::sleep(backoff) => {
+                _ = crate::platform::rt::sleep(if down { self.net_timing.get().no_network } else { backoff }) => {
                     backoff = (backoff * 2).min(Duration::from_secs(60));
                 }
                 // A push arrived: messages wait on the server, try right away.
                 _ = self.net_wake.notified() => backoff = Duration::from_secs(1),
                 _ = self.bg_changed.notified(), if self.suspended() => {}
                 _ = cut.changed() => backoff = Duration::from_secs(1),
+                _ = network.changed() => backoff = Duration::from_secs(1),
             }
         }
     }
 
-    async fn run_socket(self: Rc<Self>, cut: &Cut) -> Result<SocketEnd> {
+    /// Whether the server says that our token no longer counts; no answer in time is a no
+    /// (connecting again tells as well).
+    async fn token_revoked(&self) -> bool {
+        let Ok(s) = self.session() else { return false };
+        let asked = crate::platform::rt::timeout(self.net_timing.get().token_check, s.api.get::<serde_json::Value>("/v1/account")).await;
+        matches!(asked, Ok(Err(e)) if e.code == ErrorCode::Unauthorized)
+    }
+
+    async fn run_socket(self: Rc<Self>, cut: &Cut, network: &mut watch::Receiver<u64>) -> Result<SocketEnd> {
         let s = self.session()?;
         let mut url = s.api.ws_url();
         if self.away_since.get().is_some() {
@@ -258,7 +341,7 @@ impl Inner {
             url.push_str(os);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let (mut sink, mut stream) = {
+        let (mut sink, mut stream, read) = {
             let mut req = url
                 .into_client_request()
                 .map_err(|e| CoreError::network(e.to_string()))?;
@@ -267,8 +350,9 @@ impl Inner {
                 "Authorization",
                 format!("Bearer {token}").parse().map_err(|_| CoreError::internal("bad token"))?,
             );
-            let ws = tokio::select! {
+            let (ws, read) = tokio::select! {
                 _ = cut.changed() => return Ok(SocketEnd::Rerouted),
+                _ = network.changed() => return Ok(SocketEnd::NetworkChanged),
                 r = connect_ws(req, WS_CONNECT_TIMEOUT) => match r {
                     Ok(ws) => ws,
                     Err(WsError::Status(401)) => return Ok(SocketEnd::Unauthorized),
@@ -276,8 +360,14 @@ impl Inner {
                     Err(WsError::Failed(e)) => return Err(e),
                 },
             };
-            ws.split()
+            let (sink, stream) = ws.split();
+            (sink, stream, read)
         };
+        // The bytes that arrived so far; a browser only tells of whole frames.
+        #[cfg(not(target_arch = "wasm32"))]
+        let read = move || read.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(target_arch = "wasm32")]
+        let read = || 0u64;
         // A browser cannot set headers on a WebSocket: the token goes in the query (accepted
         // on /v1/ws only), and a failure says nothing about why (platform/web/ws.rs).
         #[cfg(target_arch = "wasm32")]
@@ -287,10 +377,8 @@ impl Inner {
             match crate::platform::web::ws::connect(&url, WS_CONNECT_TIMEOUT).await {
                 Ok(halves) => halves,
                 Err(e) => {
-                    if let Err(e) = s.api.get::<serde_json::Value>("/v1/account").await {
-                        if e.code == ErrorCode::Unauthorized {
-                            return Ok(SocketEnd::Unauthorized);
-                        }
+                    if self.token_revoked().await {
+                        return Ok(SocketEnd::Unauthorized);
                     }
                     return Err(CoreError::network(e));
                 }
@@ -305,31 +393,51 @@ impl Inner {
                     break;
                 }
             }
+            // The loop below learns that nothing can be sent anymore (closing may hang).
+            drop(rx);
             let _ = sink.close().await;
         });
-        let pinger = {
-            let tx = tx.clone();
-            crate::platform::rt::spawn_local(async move {
-                loop {
-                    crate::platform::rt::sleep(Duration::from_secs(25)).await;
-                    if tx.send(json!({ "type": "ping" }).to_string()).is_err() {
-                        break;
-                    }
-                }
-            })
-        };
         let server_info = crate::platform::rt::spawn_local(self.clone().server_info_loop());
         self.send_presence_subscription();
 
         let mut end = SocketEnd::Closed;
-        // Set while checking that the socket still lives after a push (see push_wake).
-        let mut probe: Option<crate::platform::rt::Instant> = None;
+        let timing = self.net_timing.get();
+        let now = crate::platform::rt::Instant::now;
+        let ping = json!({ "type": "ping" }).to_string();
+        let mut ping_at = now() + timing.ping;
+        // Something must arrive by then, or the socket is dead: set by a ping, cleared by whatever
+        // arrives. A moment in time, so that nothing else that wakes this loop puts it off. After
+        // the phone slept a ping goes out first: the time asleep does not count as silence.
+        let mut answer_by: Option<crate::platform::rt::Instant> = None;
+        let mut writable = true;
+        // The bytes that had arrived when the wait began.
+        let mut read_before = 0;
         loop {
-            // A server that stops talking (no pong for 60 s) is treated as dead.
-            let limit = probe.map_or(Duration::from_secs(60), |d| d.saturating_duration_since(crate::platform::rt::Instant::now()));
+            let limit = answer_by.map_or(Duration::MAX, |d| d.saturating_duration_since(now()));
             let bg_close = self.bg_deadline.get();
             let next = tokio::select! {
-                n = crate::platform::rt::timeout(limit, stream.next()) => n,
+                n = async {
+                    if limit == Duration::MAX { Ok(stream.next().await) } else { crate::platform::rt::timeout(limit, stream.next()).await }
+                } => n,
+                _ = crate::platform::rt::sleep_until(ping_at) => {
+                    ping_at = now() + timing.ping;
+                    let _ = tx.send(ping.clone());
+                    if answer_by.is_none() {
+                        answer_by = Some(now() + timing.pong);
+                        read_before = read();
+                    }
+                    continue;
+                }
+                // Writing failed. What the server still had to say (why it closed) is read first.
+                _ = tx.closed(), if writable => {
+                    writable = false;
+                    answer_by = Some(answer_by.map_or(now() + timing.probe, |d| d.min(now() + timing.probe)));
+                    continue;
+                }
+                _ = network.changed() => {
+                    end = SocketEnd::NetworkChanged;
+                    break;
+                }
                 // Background deadline reached (it may move: pushes and messages extend it).
                 _ = async { crate::platform::rt::sleep_until(bg_close.unwrap()).await }, if bg_close.is_some() => {
                     if self.suspended() {
@@ -345,21 +453,36 @@ impl Inner {
                 }
                 _ = self.net_wake.notified() => {
                     // The server pushed because it could not reach this socket: a phone that
-                    // slept may hold a dead connection. Without an answer within 5 s, reconnect.
-                    if probe.is_none() && tx.send(json!({ "type": "ping" }).to_string()).is_ok() {
-                        probe = Some(crate::platform::rt::Instant::now() + Duration::from_secs(5));
+                    // slept may hold a dead connection. Without an answer soon, reconnect.
+                    let by = now() + timing.probe;
+                    if answer_by.is_none_or(|d| d > by) {
+                        let _ = tx.send(ping.clone());
+                        answer_by = Some(by);
+                        read_before = read();
                     }
                     continue;
                 }
             };
-            probe = None;
+            // A large envelope is still arriving over a slow network: not silence.
+            if next.is_err() && writable && read() != read_before {
+                read_before = read();
+                answer_by = Some(now() + timing.pong);
+                continue;
+            }
+            if writable {
+                answer_by = None;
+            }
             let msg = match next {
                 Ok(Some(Ok(m))) => m,
                 Ok(Some(Err(e))) => {
                     log::info!("websocket read error: {e}");
                     break;
                 }
-                Ok(None) | Err(_) => break,
+                Ok(None) => break,
+                Err(_) => {
+                    log::info!("websocket: the server went silent");
+                    break;
+                }
             };
             let text = match msg {
                 WsMessage::Text(t) => t.to_string(),
@@ -395,6 +518,12 @@ impl Inner {
                     self.ws_send(json!({ "type": "ack", "id": id }));
                 }
                 ServerFrame::QueueEmpty => {
+                    if network.has_changed().unwrap_or(false) {
+                        end = SocketEnd::NetworkChanged;
+                        break;
+                    }
+                    // Connected although the system says that there is no network: it is wrong.
+                    self.network.down.set(false);
                     self.set_conn_state(ConnState::Online);
                     self.wake_no_device_jobs(None);
                     self.outbox_notify.notify_one();
@@ -466,18 +595,18 @@ impl Inner {
                 ServerFrame::Pong => {}
             }
         }
-        pinger.abort();
         server_info.abort();
         *self.ws_out.borrow_mut() = None;
         writer.abort();
         if matches!(end, SocketEnd::Closed) {
+            // Said before the question below, which without a network waits for its whole time.
+            self.set_conn_state(ConnState::Offline);
             // Distinguish a revoked token from a network drop.
-            if let Ok(s) = self.session() {
-                if let Err(e) = s.api.get::<serde_json::Value>("/v1/account").await {
-                    if e.code == ErrorCode::Unauthorized {
-                        return Ok(SocketEnd::Unauthorized);
-                    }
-                }
+            tokio::select! {
+                revoked = self.token_revoked() => if revoked {
+                    return Ok(SocketEnd::Unauthorized);
+                },
+                _ = network.changed() => return Ok(SocketEnd::NetworkChanged),
             }
         }
         Ok(end)
@@ -574,6 +703,10 @@ fn server_info_wait(read_at: i64, now: i64) -> i64 {
         _ => 0,
     }
 }
+
+#[cfg(test)]
+#[path = "net_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 mod os_tests {

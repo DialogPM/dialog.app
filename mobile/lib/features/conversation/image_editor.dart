@@ -100,7 +100,7 @@ Future<bool> editAndSendImage(BuildContext context, Message message, Attachment 
               text: edited.caption.isEmpty ? null : edited.caption,
               replyTo: message.id,
               attachments: [
-                OutgoingAttachment(path: file.path, fileName: name, mime: 'image/png', kind: 'image', width: edited.width, height: edited.height),
+                OutgoingAttachment(path: file.path, fileName: name, mime: 'image/png', kind: 'image', width: edited.width, height: edited.height, spoiler: attachment.spoiler),
               ],
             ));
         if (m == null) return false;

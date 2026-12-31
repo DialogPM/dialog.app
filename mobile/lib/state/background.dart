@@ -35,6 +35,12 @@ void setAppHidden(bool hidden) {
   } catch (_) {}
 }
 
+/// Whether push works here is known now (it is not yet when the app has just started): an app
+/// that was left meanwhile suspends its connection after all.
+void pushAvailabilityKnown() {
+  if (_hidden) _apply();
+}
+
 void _apply() {
   final inCall = callState.value != null || groupCallState.value != null;
   // Without push (no Firebase configuration in this build, or Google services missing) nothing

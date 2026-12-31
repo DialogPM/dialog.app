@@ -756,7 +756,9 @@ impl Inner {
             }
             p.name = data.name;
             p.about = data.about;
-            if data.avatar != self.profile_avatar_ref()? {
+            // The same one, but its file is gone (engine/media.rs, adopt_data_dir).
+            let lost = data.avatar.is_some() && p.avatar_path.is_none();
+            if lost || data.avatar != self.profile_avatar_ref()? {
                 match &data.avatar {
                     Some(a) => {
                         p.avatar_path = Some(self.download_avatar(a, "self").await?);

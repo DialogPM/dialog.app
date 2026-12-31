@@ -585,6 +585,10 @@ pub struct AttachmentPointer {
     /// and never on view-once media; apps from before it show an ordinary video.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note: bool,
+    /// Behind a spoiler: covered until the person taps it (engine/spoiler.rs). Only on kinds
+    /// "image" and "video"; apps from before it ignore the field and show the media at once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoiler: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

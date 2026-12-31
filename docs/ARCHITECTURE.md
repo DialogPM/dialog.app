@@ -245,7 +245,13 @@ to the operator's number in a messenger; the provider's signed webhook tells the
 number and the text. For 10 minutes the server keeps the claimed number and an HMAC of the code under the
 server secret, then stores the number exactly as after an SMS code. It takes only messages sent to the
 number the apps show, since one provider account can have several. The provider learns that this phone number wrote
-to the operator, when, and the code; it learns neither the account nor its name. The confirmation is
+to the operator, when, and the code; it learns neither the account nor its name. If the operator set the
+provider's access token, the server then sends one message through the provider to the number it has just
+confirmed, saying that it is confirmed: from it the provider also learns that this number now belongs to
+an account of this server, and the language of the app. If a confirmed number sends a code again, the
+server answers, at most once an hour, that it is already confirmed, which tells the provider that this is
+still so. No other message is sent, and nobody else is answered. The language of the last confirmation stays
+with the number for this. The confirmation is
 as strong as the provider's word for the sending number, and, as with any code, someone who persuades
 the owner of a number to send a code they were given gets that number confirmed on their own account.
 Against that, the message the app writes says that sending it links the number to an account and not to
@@ -258,7 +264,8 @@ Account number, creation time, devices (name, platform, last seen), public keys,
 membership, the recipient and time of every message (for 1:1 messages between contacts, not
 the sender: see "Sealed sender"), who sends to which group, attachment sizes, that an account
 posted a story, its kind and the day (90 days), public stories, the
-optional verified phone number (and its hash for discovery), IP addresses. It does not know
+optional verified phone number (and its hash for discovery; the operator sees the number in the admin
+app), IP addresses. It does not know
 message contents, names, avatars, group names, contacts' local names or passwords.
 
 ## Identity pinning (malicious server / interception)

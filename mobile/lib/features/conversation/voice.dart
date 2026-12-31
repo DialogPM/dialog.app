@@ -722,8 +722,9 @@ class Waveform extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bars = _resample(wave, _bars);
     return LayoutBuilder(builder: (context, c) {
+      // As many as there is room for, spread over the whole recording.
+      final bars = _resample(wave, math.min(_bars, ((c.maxWidth + .01) / 5).floor()));
       void seek(Offset p) => onSeek?.call((p.dx / c.maxWidth).clamp(0.0, 1.0));
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -738,7 +739,7 @@ class Waveform extends StatelessWidget {
                   width: 3,
                   height: 5 + (bars[i] * 21).roundToDouble(),
                   margin: const EdgeInsets.only(right: 2),
-                  decoration: BoxDecoration(color: i / _bars < progress ? on : off, borderRadius: BorderRadius.circular(2)),
+                  decoration: BoxDecoration(color: i / bars.length < progress ? on : off, borderRadius: BorderRadius.circular(2)),
                 ),
             ]),
           ),
@@ -776,11 +777,15 @@ class VoicePlayer extends StatefulWidget {
     required this.waveOn,
     required this.waveOff,
     required this.meta,
+    this.trailing,
   });
 
   final Message message;
   final Attachment a;
   final Color playBg, playFg, waveOn, waveOff, meta;
+
+  /// At the end of the row, after the waveform; brings its own margin.
+  final Widget? trailing;
 
   @override
   State<VoicePlayer> createState() => _VoicePlayerState();
@@ -849,8 +854,18 @@ class _VoicePlayerState extends State<VoicePlayer> {
       return p;
     } catch (e) {
       debugPrint('voice playback unavailable: $e');
+      _playbackFailed();
       return null;
     }
+  }
+
+  /// It cannot be played: says so. The next try makes a new copy.
+  void _playbackFailed() {
+    final copy = _copy;
+    _copy = null;
+    _loadedPath = null;
+    if (copy != null) unawaited(discardExport(copy));
+    if (mounted) showPlaybackFailure(widget.message, widget.a, tr('mobile.viewOnce.openFailed'));
   }
 
   Future<void> _toggle() async {
@@ -871,7 +886,10 @@ class _VoicePlayerState extends State<VoicePlayer> {
     takePlayback(this, () => unawaited(_player?.pause()));
     _played.add(widget.message.id);
     await p.setSpeed(_speed);
-    unawaited(p.play());
+    unawaited(p.play().catchError((Object e) {
+      debugPrint('voice playback failed: $e');
+      _playbackFailed();
+    }));
   }
 
   void _takeSpeed(double speed) => setState(() => _speed = speed);
@@ -959,6 +977,7 @@ class _VoicePlayerState extends State<VoicePlayer> {
             ]),
           ]),
         ),
+        ?widget.trailing,
       ]),
     );
   }

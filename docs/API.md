@@ -474,12 +474,14 @@ provider has a business webhook, and the provider tells the server. Off by defau
 (`CHATAPP_PHONE_CONFIRM_ENABLED`, or the admin setting `phone_confirm_enabled`); while off the
 endpoints answer `403` and the webhook `404`.
 
-`POST /v1/account/phone/confirm` (auth) — `{ "phone": "+40722000000" }` →
+`POST /v1/account/phone/confirm` (auth) — `{ "phone": "+40722000000", "lang": "ro" }` →
 `{ "code": "K7M2QXWA", "expires_at": 1760000000000, "our_number": "+40700000000" }`. The code has 8
 characters, capital letters and digits without `0`, `O`, `1` and `I`, and is valid for 10 minutes.
 One per account: asking again replaces it. Only an HMAC-SHA256 of it under the server secret is stored.
 The app writes the message to send: it says that sending it links the number to an account, and not to
-send it unasked, with the code on the last line.
+send it unasked, with the code on the last line. `lang` (optional) is the app's language, one of the
+codes of `app/src/locales`, kept with the confirmation, then with the number, for the replies below;
+missing or not one of them, they are in English. Servers from before it ignore it.
 
 `GET /v1/account/phone/confirm` (auth) →
 `{ "pending": bool, "phone": "+..."|null, "expires_at": ms|null, "problem": null|"other_number"|"no_number", "verified_phone": "+..."|null }`.
@@ -502,16 +504,35 @@ gets the WebSocket event `{"kind":"phone_confirmed","phone":"+..."}`; an app tha
 `GET`. Numbers and codes are never written to the log in full. The provider is behind a small trait
 (`server-rs/src/confirm_channel.rs`).
 
+**The replies.** With `CHATAPP_PHONE_CONFIRM_ACCESS_TOKEN` set, the server sends one message through the
+provider to a number it has just confirmed, in the same chat: "Your phone number is now confirmed in
+Dialog." (the name is `CHATAPP_SERVER_NAME`), in the language of the app. The words are the server's own
+(`server-rs/src/confirm_texts.rs`); nothing a client sends is in them. It is
+`POST {CHATAPP_PHONE_CONFIRM_API_URL}/{id of our number}/messages` with the token as `Bearer` and
+`{"messaging_product":"whatsapp","to":"<digits>","type":"text","text":{"body":"…"}}`. A message with
+something that looks like a code but matches no confirmation in progress, such as a used code sent again,
+is answered in the same way if it came from the verified number of an account: "Your phone number is
+already confirmed in Dialog.", in the language of that account's last confirmation by message (kept in
+`accounts.phone_lang` until the number is removed or goes to another account; else English), at most once an
+hour per number. Nothing else is answered: a message without a code, one from a number that no account has
+verified or that the provider does not say, or a live code from another number than the claimed one. A reply
+goes after the number is stored and apart from the webhook's own answer, once, with 10 seconds to be
+accepted; when it fails only the status is logged and the number stays confirmed.
+
 | Variable | |
 |---|---|
 | `CHATAPP_PHONE_CONFIRM_ENABLED` | `true` turns it on; requires the two secrets. Default of the admin setting `phone_confirm_enabled`. |
 | `CHATAPP_PHONE_CONFIRM_NUMBER` | Our number, E.164. Default of the admin setting `phone_confirm_number`; without either it is not offered. |
 | `CHATAPP_PHONE_CONFIRM_VERIFY_TOKEN` | The word the provider repeats in the handshake. |
 | `CHATAPP_PHONE_CONFIRM_APP_SECRET` | The provider's secret that signs its calls. |
+| `CHATAPP_PHONE_CONFIRM_ACCESS_TOKEN` | Optional, secret: the provider's token for sending. Without it there is no reply. Only here: not an admin setting, and in no answer. |
+| `CHATAPP_PHONE_CONFIRM_NUMBER_ID` | Optional: the provider's id (digits) of our number, which the reply is sent from. Default: `metadata.phone_number_id` of the webhook call. When set, it must be changed together with the number. |
+| `CHATAPP_PHONE_CONFIRM_API_URL` | Where the provider takes messages, `https://graph.facebook.com/v27.0` by default. https, or this machine. |
 
 `PUT /v1/account/discoverable` (auth) — `{ "discoverable": true }`. Being findable by phone
 number (search box and other people's address book imports) is **off** until the account owner
-turns it on here: verifying a number does not turn it on (server migration 29, December 2026,
+turns it on here, or confirms the number by message (that flow asks for the number so that
+friends can find the account, and turns it on): verifying by SMS does not (server migration 29, December 2026,
 turned it off for every account, as the server cannot tell who had chosen it). What the server
 keeps for it: the verified number in plain (`phone`, needed to send the verification SMS and
 shown to the owner) and `phone_hash = sha256(phone)`, which lookups are compared with.
@@ -897,6 +918,17 @@ chat_alerts.rs. The server learns neither who is mentioned nor who is answered.
 * A reply (`DataMessage.quote = "<message id>"`) names only its original. The quote is built on the
   receiving device: an original deleted for everyone is shown as deleted, with its author; one that
   is not there (expired, deleted here, never received) as no longer available, without either.
+
+* A locked chat (`locked` in the vault's conversation record, synced to our own devices like mute;
+  a record without it leaves the setting as it is) opens only after the account password, or the
+  phone's biometrics where they were allowed. The core gives no text, sender or preview of its last
+  message, and leaves it out of the search of all chats and of the starred messages; notifications
+  take the form without content. It hides the chat from someone using an unlocked device and is not
+  another layer of encryption. Rules in crates/chat-core/src/engine/chat_lock.rs.
+* A photo or video behind a spoiler: `spoiler: true` on its attachment, absent otherwise. It is
+  covered, thumbnail included, until the person taps it, for the sender too; what was revealed is
+  kept on that device only. Apps from before it ignore the field and show the media as usual. The
+  server sees nothing of it. Rules in crates/chat-core/src/engine/spoiler.rs.
 
 ### View-once texts, "visible for" and screenshot notices (client side, informative)
 
@@ -1366,7 +1398,7 @@ contact record's `trust_origin` (§5, "Contact link and QR code").
 | directory lookups (by number, by username, by account id) | 60 / min / account, one shared budget |
 | directory phones | 10 / hour / account and 3 000 hashes / day / account |
 | phone code send | 5 / hour / account and 3 / hour / destination number |
-| confirmation by inbound message | start: 10 / hour / account and 30 / hour / IP; messages looked at: 20 / hour per sending number |
+| confirmation by inbound message | start: 10 / hour / account and 30 / hour / IP; messages looked at: 20 / hour per sending number; "already confirmed" replies: 1 / hour per number (also with rate limits off) |
 | two-step codes (login, enable, disable) | 10 / 10 min and 30 / day / account |
 | password checks of a logged-in account (change password, delete account) | 10 / 10 min / account |
 | sealed sender delivery | 600 / min / IP; anonymous pre-key fetch 60 / min / IP |

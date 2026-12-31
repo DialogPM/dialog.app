@@ -31,9 +31,11 @@ void handleConferenceReminder(ConferenceReminder r) {
   if (groupCallState.value?.conversationId == r.conversationId) return;
   final p = prefs;
   final lang = currentLanguage;
+  // A locked chat: that something starts, not what.
+  final locked = appData.conversations[r.conversationId]?.locked ?? false;
   if (appInForeground) {
     // The app lock is up: no title on a screen someone else may be looking at.
-    final text = reminderText(r, lang, preview: !appData.locked);
+    final text = reminderText(r, lang, preview: !appData.locked && !locked);
     if (p.sound && !dndActive() && callState.value == null && groupCallState.value == null) {
       unawaited(playMessageTone(inChat: false));
     }
@@ -50,8 +52,8 @@ void handleConferenceReminder(ConferenceReminder r) {
   if (dndActive() || !p.notifications) return;
   unawaited(Notifications.instance.showConferenceReminder(
     conversationId: r.conversationId,
-    title: p.notifPreview ? tr('mobile.conf.reminderTitle') : kBrandName,
-    body: reminderText(r, lang, preview: p.notifPreview),
+    title: p.notifPreview && !locked ? tr('mobile.conf.reminderTitle') : kBrandName,
+    body: reminderText(r, lang, preview: p.notifPreview && !locked),
     sound: p.sound,
   ));
 }

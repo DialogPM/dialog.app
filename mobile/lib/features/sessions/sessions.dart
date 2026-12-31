@@ -20,6 +20,7 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/ui.dart';
 import '../chats/chat_list.dart' show SearchBox;
+import '../nearby/nearby_widgets.dart' show NearbyMark;
 
 /// What a session is called: its title, or our words while it has none.
 String sessionTitle(Session s, String lang) =>
@@ -74,8 +75,11 @@ List<SessionGroup> groupSessions(List<Session> sessions, {required bool searchin
 /// contact's info), the name with the current session's title and a chevron (opens the
 /// sessions sheet), the pencil (new session) and the chat menu.
 class SessionChatHeader extends StatelessWidget {
-  const SessionChatHeader({super.key, required this.conv, required this.onInfo, required this.onMore});
+  const SessionChatHeader({super.key, required this.conv, this.linked = false, required this.onInfo, required this.onMore});
   final Conversation conv;
+
+  /// The contact's phone is linked over Bluetooth.
+  final bool linked;
   final VoidCallback onInfo;
   final VoidCallback onMore;
 
@@ -97,7 +101,10 @@ class SessionChatHeader extends StatelessWidget {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onInfo,
-            child: Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 38),
+            child: Stack(clipBehavior: Clip.none, children: [
+              Avatar(name: conv.title, path: conv.avatarPath, seed: conv.id, size: 38),
+              if (linked) const Positioned(right: -3, bottom: -3, child: NearbyMark()),
+            ]),
           ),
         ),
         const SizedBox(width: 8),

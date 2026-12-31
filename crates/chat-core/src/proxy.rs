@@ -397,9 +397,14 @@ pub(crate) use native::{connect_ws, route_client, WsError};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll};
     use std::time::Duration;
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
     use tokio::net::TcpStream;
     use tokio_tungstenite::tungstenite::{self, handshake::client::Request};
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -562,7 +567,46 @@ mod native {
         Failed(CoreError),
     }
 
-    type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+    /// Counts the bytes that arrive: a large frame on a slow network is not silence
+    /// (engine/net.rs).
+    pub(crate) struct Counted {
+        stream: TcpStream,
+        read: Arc<AtomicU64>,
+    }
+
+    impl AsyncRead for Counted {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            let before = buf.filled().len();
+            let done = Pin::new(&mut self.stream).poll_read(cx, buf);
+            self.read.fetch_add((buf.filled().len() - before) as u64, Ordering::Relaxed);
+            done
+        }
+    }
+
+    impl AsyncWrite for Counted {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.stream).poll_write(cx, data)
+        }
+
+        fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.stream).poll_write_vectored(cx, data)
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            self.stream.is_write_vectored()
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_shutdown(cx)
+        }
+    }
+
+    /// The WebSocket, and the bytes that arrived on it so far.
+    type Ws = (WebSocketStream<MaybeTlsStream<Counted>>, Arc<AtomicU64>);
 
     /// Opens the WebSocket on the current route, within `limit` (and the time the proxy needs).
     pub(crate) async fn connect_ws(req: Request, limit: Duration) -> std::result::Result<Ws, WsError> {
@@ -571,18 +615,19 @@ mod native {
 
     pub(super) async fn connect_ws_on(route: Route, req: Request, limit: Duration) -> std::result::Result<Ws, WsError> {
         let connect = async {
-            let done = match &route {
-                Route::Direct => tokio_tungstenite::connect_async(req).await,
-                Route::Blocked => return Err(WsError::Failed(blocked())),
-                Route::Socks(p) => {
-                    let host = req.uri().host().unwrap_or_default().to_string();
-                    let port = req.uri().port_u16().unwrap_or(if req.uri().scheme_str() == Some("wss") { 443 } else { 80 });
-                    let stream = tunnel(p, &host, port).await.map_err(WsError::Failed)?;
-                    // The TLS of connect_async, over the tunnel.
-                    tokio_tungstenite::client_async_tls(req, stream).await
+            let host = req.uri().host().unwrap_or_default().to_string();
+            let port = req.uri().port_u16().unwrap_or(if req.uri().scheme_str() == Some("wss") { 443 } else { 80 });
+            let stream = match &route {
+                // An IPv6 address keeps its brackets here.
+                Route::Direct => {
+                    TcpStream::connect(format!("{host}:{port}")).await.map_err(|e| WsError::Failed(CoreError::network(e.to_string())))?
                 }
+                Route::Blocked => return Err(WsError::Failed(blocked())),
+                Route::Socks(p) => tunnel(p, &host, port).await.map_err(WsError::Failed)?,
             };
-            done.map(|(ws, _)| ws).map_err(|e| match e {
+            let read = Arc::new(AtomicU64::new(0));
+            let done = tokio_tungstenite::client_async_tls(req, Counted { stream, read: read.clone() }).await;
+            done.map(|(ws, _)| (ws, read)).map_err(|e| match e {
                 tungstenite::Error::Http(resp) => WsError::Status(resp.status().as_u16()),
                 e => WsError::Failed(CoreError::network(e.to_string())),
             })

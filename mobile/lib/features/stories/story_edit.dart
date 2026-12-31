@@ -4,11 +4,13 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show min;
 
 import 'package:flutter/material.dart';
 
 import '../../app/globals.dart';
 import '../../l10n/i18n.dart';
+import '../../services/device_class.dart' show maxDisplaySide;
 import '../../services/files.dart';
 import '../../state/actions.dart' show notifyError;
 import '../../state/stories.dart';
@@ -254,7 +256,7 @@ class _StoryEditPageState extends State<StoryEditPage> {
       body: Stack(fit: StackFit.expand, children: [
         if (photo != null) ...[
           Image.file(File(photo.path),
-              fit: BoxFit.contain, cacheWidth: 1600, errorBuilder: (_, _, _) => const Center(child: AppIcon('image', size: 34, color: Colors.white70))),
+              fit: BoxFit.contain, cacheWidth: min(1600, maxDisplaySide), errorBuilder: (_, _, _) => const Center(child: AppIcon('image', size: 34, color: Colors.white70))),
           const Align(alignment: Alignment.topCenter, child: StoryShade(top: true, height: 190)),
           const Align(alignment: Alignment.bottomCenter, child: StoryShade(top: false, height: 260)),
         ],

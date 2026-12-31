@@ -21,15 +21,22 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/ui.dart';
 import 'attachments.dart';
 
-void openVideoViewer(BuildContext context, Message message, Attachment a) => openVideoFile(
-      context,
-      path: a.localPath,
-      fileName: a.fileName,
-      title: message.outgoing ? context.t('common.you') : message.senderName,
-      at: message.sentAt,
-      onShare: () => shareAttachment(message, a),
-      onCopy: (path) => storeFrameOfOpenVideo(message, a, path),
-    );
+void openVideoViewer(BuildContext context, Message message, Attachment a) {
+  final path = a.localPath;
+  if (path != null && !File(path).existsSync()) {
+    showPlaybackFailure(message, a, tr('mobile.videoFailed'));
+    return;
+  }
+  openVideoFile(
+    context,
+    path: path,
+    fileName: a.fileName,
+    title: message.outgoing ? context.t('common.you') : message.senderName,
+    at: message.sentAt,
+    onShare: () => shareAttachment(message, a),
+    onCopy: (path) => storeFrameOfOpenVideo(message, a, path),
+  );
+}
 
 /// Plays one of our (encrypted) media files; [title] and [at] say whose it is and from when.
 /// [onCopy] gets the path of the decrypted copy once it plays; the copy goes with the viewer.

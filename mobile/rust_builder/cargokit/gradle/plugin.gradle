@@ -90,7 +90,15 @@ abstract class CargoKitBuildTask extends DefaultTask {
             // Android build strips the library that goes to the phones (a plain cargo build
             // already comes out stripped, with nothing left to take the symbols from).
             environment "CARGO_PROFILE_RELEASE_STRIP", "none"
-            environment "CARGO_ENCODED_RUSTFLAGS", ["-C", "link-arg=-Wl,--build-id=sha1"].join(String.valueOf((char) 0x1f))
+            // The line tables add file, line and inlined calls for scripts/android-symbolicate.sh.
+            // They are asked for as a compiler flag and not through the cargo profile, because the
+            // profile's debug setting also changes how the C libraries are built. Debug builds keep
+            // the settings of the dev profile.
+            def rustFlags = ["-C", "link-arg=-Wl,--build-id=sha1"]
+            if (buildMode != "debug") {
+                rustFlags += ["-C", "debuginfo=line-tables-only"]
+            }
+            environment "CARGO_ENCODED_RUSTFLAGS", rustFlags.join(String.valueOf((char) 0x1f))
         }
     }
 }

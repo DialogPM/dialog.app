@@ -41,6 +41,14 @@ import flutter_webrtc
       let channel = FlutterMethodChannel(name: "dialog/security", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler(SecurityChannel.handle)
     }
+    // A phone short of memory: 3 GB or less (mobile/lib/services/device_class.dart).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogDevice") {
+      let channel = FlutterMethodChannel(name: "dialog/device", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "lowMemory" else { return result(FlutterMethodNotImplemented) }
+        result(ProcessInfo.processInfo.physicalMemory <= 3 * 1024 * 1024 * 1024)
+      }
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogIcon") {
       let channel = FlutterMethodChannel(name: "dialog/icon", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler(AppIconChannel.handle)
@@ -66,8 +74,7 @@ import flutter_webrtc
       ScreenCaptureNotices.shared.attach(registrar.messenger())
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogNetwork") {
-      let channel = FlutterMethodChannel(name: "dialog/network", binaryMessenger: registrar.messenger())
-      channel.setMethodCallHandler(NetworkType.shared.handle)
+      NetworkType.shared.attach(registrar.messenger())
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogVideo") {
       let channel = FlutterMethodChannel(name: "dialog/video", binaryMessenger: registrar.messenger())
@@ -708,6 +715,8 @@ enum AppIconChannel {
 
 /// Mobile data or not (mobile/lib/services/network_type.dart), for "use less data for calls".
 /// The path monitor runs from the first question on; Dart asks again at every call quality check.
+/// After "watch" it also tells Dart ("available") when the phone loses its networks, when one is
+/// back and when another one takes over (mobile/lib/state/network.dart).
 final class NetworkType {
   static let shared = NetworkType()
   private let monitor = NWPathMonitor()
@@ -715,6 +724,29 @@ final class NetworkType {
   private let lock = NSLock()
   private var cellular = false
   private var started = false
+  /// The last path the monitor reported; nil before the first one.
+  private var latest: NWPath?
+
+  // Main thread only.
+  private var channel: FlutterMethodChannel?
+  private var watching = false
+  /// What Dart was last told: whether there is a network, and through which interface.
+  private var told: (available: Bool, interface: String?)?
+
+  func attach(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "dialog/network", binaryMessenger: messenger)
+    channel.setMethodCallHandler(handle)
+    self.channel = channel
+  }
+
+  private func tell(_ path: NWPath) {
+    guard watching else { return }
+    // .requiresConnection (a VPN on demand, for example): a connection may bring the network up.
+    let now = (available: path.status != .unsatisfied, interface: path.availableInterfaces.first?.name)
+    if let told = told, told.available == now.available, !now.available || told.interface == now.interface { return }
+    told = now
+    channel?.invokeMethod("available", arguments: now.available)
+  }
 
   func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     switch call.method {
@@ -724,6 +756,16 @@ final class NetworkType {
       let on = cellular
       lock.unlock()
       result(on)
+    case "watch":
+      watching = true
+      told = nil
+      lock.lock()
+      startIfNeeded()
+      let path = latest
+      lock.unlock()
+      // Otherwise the monitor's first report, which comes right after its start.
+      if let path = path { tell(path) }
+      result(nil)
     // The type of the network in use, for the call's statistics: wifi, ethernet, cellular,
     // other or none (Wi-Fi or a cable wins when the phone has both).
     case "kind":
@@ -768,7 +810,9 @@ final class NetworkType {
         && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
       self?.lock.lock()
       self?.cellular = on
+      self?.latest = path
       self?.lock.unlock()
+      DispatchQueue.main.async { self?.tell(path) }
     }
     monitor.start(queue: queue)
     let path = monitor.currentPath

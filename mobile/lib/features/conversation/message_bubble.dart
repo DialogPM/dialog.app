@@ -40,6 +40,7 @@ import '../groups/invite_pages.dart';
 import '../stories/story_view.dart' show openQuotedStory;
 import 'assistant.dart';
 import 'attachments.dart';
+import 'spoiler.dart' show SpoilerMark;
 import 'location.dart';
 import 'live_location.dart' show LiveLocationMapNote, LiveLocationStatus;
 import 'mention_profile.dart';
@@ -49,6 +50,7 @@ import 'share_contacts.dart';
 import 'video_note.dart';
 import 'view_once_bubble.dart';
 import 'voice.dart';
+import 'voice_text.dart';
 
 /// Colors of a bubble depending on its direction. A virtual assistant's reply ([assistant]) has
 /// its own background in both directions and otherwise the colors of an incoming bubble.
@@ -126,7 +128,10 @@ class QuoteBlock extends StatelessWidget {
               Opacity(opacity: .82, child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, style: ts(13, height: 1.35, fontStyle: gone == null ? null : FontStyle.italic))),
             ]),
           ),
-          if (thumb != null) ...[
+          if (q.spoiler) ...[
+            const SizedBox(width: 8),
+            ClipRRect(borderRadius: BorderRadius.circular(6), child: const SpoilerMark(size: 40)),
+          ] else if (thumb != null) ...[
             const SizedBox(width: 8),
             ClipRRect(borderRadius: BorderRadius.circular(6), child: SafeMemoryImage(thumb, width: 40, height: 40, fit: BoxFit.cover, cacheWidth: 120)),
           ],
@@ -536,7 +541,8 @@ class MessageRow extends ConsumerWidget {
         children.add(Padding(padding: const EdgeInsets.only(bottom: 2), child: VideoAttachment(message: m, a: a)));
       }
       if (voice != null) {
-        children.add(VoicePlayer(message: m, a: voice, playBg: c.playBg, playFg: c.playFg, waveOn: c.waveOn, waveOff: c.waveOff, meta: c.meta));
+        children.add(VoicePlayer(message: m, a: voice, playBg: c.playBg, playFg: c.playFg, waveOn: c.waveOn, waveOff: c.waveOff, meta: c.meta, trailing: TranscribeOffer(message: m, a: voice, c: c, enabled: !selecting)));
+        children.add(TranscriptSection(key: ValueKey('transcript-of-${m.id}'), message: m, a: voice, c: c, enabled: !selecting));
       }
       for (final a in files) {
         children.add(FileCard(message: m, a: a, metaColor: c.meta, iconBg: c.replyBg));

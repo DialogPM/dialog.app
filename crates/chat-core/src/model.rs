@@ -246,6 +246,10 @@ pub struct Conversation {
     /// Marked as unread by hand (engine/mark_unread.rs): shown as unread whatever
     /// `unread_count` says, until the chat is opened or marked read.
     pub marked_unread: bool,
+    /// The chat is locked (engine/chat_lock.rs): the apps ask for the password before they show
+    /// it. `last_message` then carries no text and no names; the apps do not show the `draft` in
+    /// the list either.
+    pub locked: bool,
 }
 
 /// A message scheduled to be sent later from this device (engine/scheduled.rs).
@@ -394,6 +398,12 @@ pub struct StoredAttachment {
     /// A video message (`AttachmentPointer::note`).
     #[serde(default)]
     pub note: bool,
+    /// Behind a spoiler (`AttachmentPointer::spoiler`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoiler: bool,
+    /// The spoiler was uncovered on this device (engine/spoiler.rs); never leaves it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revealed: bool,
     /// When the mandatory media retention (engine/retention.rs) erased this attachment: the
     /// file, key, server pointer and preview are gone, only the kind, type and size remain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -417,6 +427,10 @@ pub struct Attachment {
     /// A video message: recorded in the chat, shown round. A message is one when its first
     /// attachment is.
     pub note: bool,
+    /// Behind a spoiler: shown covered (no thumbnail, picture or frame of it) until `revealed`.
+    pub spoiler: bool,
+    /// The spoiler was uncovered on this device.
+    pub revealed: bool,
     /// Set when the media was deleted by the 30-day retention (download_state "expired").
     pub expired_at: Option<i64>,
     /// Asked of our other devices (engine/attachment_backfill.rs): "requested" while waiting
@@ -441,6 +455,8 @@ impl From<&StoredAttachment> for Attachment {
             download_state: a.download_state.clone(),
             progress: None,
             note: a.note,
+            spoiler: a.spoiler,
+            revealed: a.revealed,
             expired_at: a.expired_at,
             backfill: None,
         }
@@ -487,6 +503,9 @@ pub struct QuotedMessage {
     /// The quoted message is a video message (`Attachment::note` of its first attachment).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub note: bool,
+    /// Its media is behind a spoiler not uncovered here yet: `thumbnail` is null.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spoiler: bool,
     /// Reply privately (engine/private_replies.rs): the quoted message was written in this
     /// group; null for ordinary quotes.
     pub group_id: Option<String>,
@@ -1216,6 +1235,10 @@ pub struct OutgoingAttachment {
     /// kinds and on view-once media.
     #[serde(default)]
     pub note: bool,
+    /// Photos and videos: behind a spoiler (engine/spoiler.rs). Ignored for the other kinds and
+    /// on video messages.
+    #[serde(default)]
+    pub spoiler: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1288,6 +1311,9 @@ pub struct ConversationSettingsPatch {
     /// Calls while muted; null = back to the default.
     #[serde(default, deserialize_with = "double_option")]
     pub ring_calls: Option<Option<bool>>,
+    /// Lock the chat or remove its lock (engine/chat_lock.rs).
+    #[serde(default)]
+    pub locked: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

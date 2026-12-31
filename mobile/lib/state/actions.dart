@@ -13,6 +13,7 @@ import 'auto_answer.dart';
 import 'call_settings.dart';
 import 'chat_background.dart';
 import 'chat_folders.dart';
+import 'chat_lock.dart';
 import 'default_timer.dart';
 import 'hidden_close.dart';
 import 'media_retention.dart';
@@ -80,7 +81,11 @@ Future<void> bootstrap() async {
   }
 }
 
+/// Counts the "connection" events, so that a slower answer never overwrites a newer event.
+int connectionEvents = 0;
+
 Future<void> loadSession() async {
+  final eventsBefore = connectionEvents;
   final results = await Future.wait([
     backend.getAccountDetails(),
     backend.getProfile(),
@@ -94,7 +99,8 @@ Future<void> loadSession() async {
   store.set((d) => d.copyWith(
         details: details,
         profile: results[1] as Profile,
-        connection: results[4] as String,
+        // An event that arrived while we waited is newer than this answer.
+        connection: connectionEvents == eventsBefore ? results[4] as String : null,
         contacts: {for (final c in contacts) c.accountId: c},
         conversations: {for (final c in conversations) c.id: c},
       ));
@@ -215,6 +221,8 @@ void onAppVisible() {
 void prepareConversation(String id) {
   final s = appData;
   final c = s.conversations[id];
+  // A locked chat waits until it is unlocked (features/lock/chat_lock.dart).
+  if (isChatHidden(c)) return;
   if (s.convMessages[id]?.loaded != true) unawaited(loadMessages(id));
   // Opening it also takes back "marked as unread".
   if (c?.isUnread ?? false) unawaited(backend.markRead(id).catchError((_) {}));
@@ -229,7 +237,7 @@ void prepareConversation(String id) {
 void markActiveRead() {
   final s = appData;
   final id = s.activeId;
-  if (id != null && (s.conversations[id]?.unreadCount ?? 0) > 0) {
+  if (id != null && !isChatHidden(s.conversations[id]) && (s.conversations[id]?.unreadCount ?? 0) > 0) {
     unawaited(backend.markRead(id).catchError((_) {}));
   }
 }

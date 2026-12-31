@@ -367,6 +367,8 @@ pub fn derive_password_keys(password: &str, kdf: &KdfParams) -> Result<PasswordK
         return Err(CoreError::invalid(format!("unsupported kdf {}", kdf.alg)));
     }
     check_kdf(kdf)?;
+    #[cfg(test)]
+    let _run = runs::begin("account", password);
     let salt = unb64(&kdf.salt)?;
     let params = argon2::Params::new(kdf.m, kdf.t, kdf.p, Some(64))
         .map_err(|e| CoreError::internal(format!("argon2 params: {e}")))?;
@@ -392,6 +394,8 @@ pub fn derive_local_db_key(password: &str, kdf: &KdfParams) -> Result<[u8; 32]> 
     if kdf.alg != "argon2id" || kdf.m > 1024 * 1024 || kdf.t > 20 || !(1..=8).contains(&kdf.p) || kdf.m < MIN_KDF_M || kdf.t < MIN_KDF_T {
         return Err(CoreError::invalid("unsupported local kdf parameters"));
     }
+    #[cfg(test)]
+    let _run = runs::begin("local", password);
     let salt = unb64(&kdf.salt)?;
     let params = argon2::Params::new(kdf.m, kdf.t, kdf.p, Some(32))
         .map_err(|e| CoreError::internal(format!("argon2 params: {e}")))?;
@@ -647,6 +651,8 @@ pub fn duress_hash(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
     if salt.len() < 16 {
         return Err(CoreError::invalid("invalid salt"));
     }
+    #[cfg(test)]
+    let _run = runs::begin("duress", password);
     let params = argon2::Params::new(MIN_KDF_M, MIN_KDF_T, 1, Some(32)).map_err(|e| CoreError::internal(format!("argon2 params: {e}")))?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut input = b"chatapp/duress\0".to_vec();
@@ -683,6 +689,39 @@ pub fn vault_record_id(vault_key: &[u8; 32], logical_id: &str) -> String {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(vault_key).expect("any key size");
     mac.update(logical_id.as_bytes());
     hex::encode(&mac.finalize().into_bytes()[..24])
+}
+
+/// Which full-cost password derivations ran, for the tests: each one's begin and end, in order.
+#[cfg(test)]
+pub(crate) mod runs {
+    use std::sync::Mutex;
+
+    static LOG: Mutex<Vec<(String, &'static str, bool)>> = Mutex::new(Vec::new());
+
+    pub struct Run(&'static str, String);
+
+    fn log(password: &str, kind: &'static str, begins: bool) {
+        LOG.lock().unwrap_or_else(|e| e.into_inner()).push((password.to_string(), kind, begins));
+    }
+
+    pub fn begin(kind: &'static str, password: &str) -> Run {
+        log(password, kind, true);
+        Run(kind, password.to_string())
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            log(&self.1, self.0, false);
+        }
+    }
+
+    /// Takes what was logged for `password`: (kind, begins).
+    pub fn take(password: &str) -> Vec<(&'static str, bool)> {
+        let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = log.iter().filter(|(p, ..)| p == password).map(|(_, kind, begins)| (*kind, *begins)).collect();
+        log.retain(|(p, ..)| p != password);
+        mine
+    }
 }
 
 #[cfg(test)]

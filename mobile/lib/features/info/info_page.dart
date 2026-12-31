@@ -31,6 +31,7 @@ import '../chats/new_group_page.dart';
 import '../conversation/attachments.dart';
 import '../conversation/conversation_page.dart';
 import '../conversation/lightbox.dart';
+import '../conversation/spoiler.dart';
 import '../conversation/video_viewer.dart';
 import '../conversation/subtitle.dart';
 import '../../widgets/sensitive_screen.dart';
@@ -201,15 +202,19 @@ class _MediaSectionState extends ConsumerState<_MediaSection> {
   }
 }
 
-class _Thumb extends StatelessWidget {
+class _Thumb extends ConsumerWidget {
   const _Thumb({required this.m, required this.a, required this.index});
   final Message m;
   final Attachment a;
   final int index;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = context.tk;
+    // The list was loaded once: whether a spoiler was opened since is in the store.
+    if (a.isCovered && ref.watch(storeProvider.select((s) => s.messages[m.id]?.attachments.any((x) => x.id == a.id && x.isCovered) ?? true))) {
+      return ClipRRect(borderRadius: BorderRadius.circular(10), child: CoveredMedia(message: m, a: a, small: true));
+    }
     final path = a.localPath;
     final thumb = thumbBytes(a.thumbnail);
     Widget img;
@@ -264,6 +269,13 @@ class _ChatToggles extends ConsumerWidget {
           sub: context.t(muted ? 'info.on' : 'info.off'),
           on: muted,
           onToggle: () => toggleMute(context, conv),
+        ),
+        ToggleRow(
+          icon: 'lock',
+          label: context.t('chatLock.lock'),
+          sub: context.t('chatLock.hint'),
+          on: conv.locked,
+          onToggle: () => unawaited(toggleChatLock(context, conv)),
         ),
         if (!conv.left)
           ToggleRow(

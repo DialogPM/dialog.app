@@ -264,8 +264,8 @@ class Push {
     _registered.clear();
   }
 
-  /// Initializes Firebase if the platform supports it and a configuration is bundled, the
-  /// port for the background isolate, and the iOS VoIP bridge. Never throws.
+  /// Opens the ports for the background isolate and starts the iOS VoIP bridge: what must be
+  /// there before an account opens. Never throws.
   Future<void> init() async {
     if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
     try {
@@ -279,6 +279,16 @@ class Push {
       debugPrint('voip bridge: $e');
     }
     await StayConnected.init();
+  }
+
+  Future<void>? _firebase;
+
+  /// Starts Firebase, once, if the platform supports it and a configuration is bundled. Slow on
+  /// some phones, so the app does not wait for it: [register] and [launchData] do. Never throws.
+  Future<void> startFirebase() => _firebase ??= _startFirebase();
+
+  Future<void> _startFirebase() async {
+    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
     try {
       await Firebase.initializeApp();
       FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
@@ -323,7 +333,8 @@ class Push {
   }
 
   /// Data of the push notification that launched the app (taken once).
-  Map<String, dynamic>? takeLaunchData() {
+  Future<Map<String, dynamic>?> launchData() async {
+    await startFirebase();
     final d = _launchData;
     _launchData = null;
     return d;
@@ -344,7 +355,9 @@ class Push {
       final voip = await CallKit.voipToken();
       if (voip != null && voip.isNotEmpty) unawaited(send('apns_voip', voip).catchError((_) {}));
     }
-    if (!_available) return;
+    await startFirebase();
+    // Another account was opened meanwhile, or this one closed.
+    if (!_available || attempt != _registration) return;
     final m = FirebaseMessaging.instance;
     try {
       await m.requestPermission(alert: true, badge: true, sound: true);

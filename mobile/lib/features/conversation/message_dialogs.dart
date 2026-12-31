@@ -9,6 +9,7 @@ import '../../l10n/i18n.dart';
 import '../../state/actions.dart';
 import '../../state/store.dart';
 import '../../theme/app_theme.dart';
+import '../lock/chat_lock.dart' show askUnlockChat;
 import '../../util/format.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
@@ -44,6 +45,8 @@ class _ForwardPageState extends ConsumerState<_ForwardPage> {
   }
 
   Future<void> _send() async {
+    // Writing into a locked chat needs it unlocked, like opening it.
+    if (!await askUnlockChat(context, _targets.map((id) => appData.conversations[id])) || !mounted) return;
     setState(() => _busy = true);
     final ok = await attempt(() async {
       await backend.forwardMessages(widget.ids, _targets, silent: _silent);

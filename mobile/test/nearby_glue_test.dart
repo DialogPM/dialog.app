@@ -508,6 +508,34 @@ void main() {
     expect(nearbyState.value.offline, isFalse);
   });
 
+  test('no network: offline at once, until the server is reached again', () async {
+    await open();
+    glue.connection('online');
+    glue.network(false);
+    expect(nearbyState.value.offline, isTrue);
+    glue.connection('offline'); // the core, told of it
+    glue.network(true);
+    expect(nearbyState.value.offline, isTrue, reason: 'a network is not the server');
+    glue.connection('connecting');
+    expect(nearbyState.value.offline, isTrue);
+    glue.connection('online');
+    expect(nearbyState.value.offline, isFalse);
+    // Gone and back before the core said anything: it is still connected.
+    glue.network(false);
+    glue.network(true);
+    expect(nearbyState.value.offline, isFalse);
+  });
+
+  test('linked also while the messages go through the server', () {
+    glue = NearbyGlue(radio: radio, backend: core.backend);
+    NearbyState peer({required bool linked}) => NearbyState(peers: [NearbyPeer(accountId: 'ana', linked: linked, active: false)]);
+    Conversation conv(String kind, [String who = 'ana']) => Conversation.fromJson({'id': 'c1', 'kind': kind, 'title': 'Ana', 'peer_account_id': who});
+    expect(peer(linked: true).isLinked(conv('direct')), isTrue);
+    expect(peer(linked: false).isLinked(conv('direct')), isFalse);
+    expect(peer(linked: true).isLinked(conv('direct', 'dan')), isFalse);
+    expect(peer(linked: true).isLinked(conv('group')), isFalse);
+  });
+
   test('near only when linked and active, and only a direct chat', () {
     glue = NearbyGlue(radio: radio, backend: core.backend);
     NearbyState peer({bool linked = true, bool active = true}) => NearbyState(peers: [NearbyPeer(accountId: 'ana', linked: linked, active: active)]);

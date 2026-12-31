@@ -1,0 +1,33 @@
+[package]
+name = "voice-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Speech to text on the device: language packs, audio decoding and the recognition thread"
+publish = false
+
+# Used by the mobile bridge (mobile/rust) and the desktop app (app/src-tauri): the browser build and
+# the servers do not depend on it.
+[dependencies]
+# Unpacks the language packs, which are published as .gz.
+flate2 = "1"
+# Which cores the recognition thread runs on, its priority, and the memory there is (src/cpu.rs).
+libc = "0.2"
+log = "0.4"
+# Only the types: the caller hands over the client, so downloads take the app's route (its proxy).
+reqwest = { version = "0.12", default-features = false }
+serde_json = "1"
+sha2 = "0.10"
+# Voice messages are AAC in an MP4 container, or WAV.
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "isomp4", "wav", "pcm"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+# The recognizer (Apache-2.0). Pinned to a commit, not to the release on crates.io, which is older
+# than the change to this licence. On 32-bit phones the feature is off (src/cpu.rs) and nothing of
+# it is built.
+[target.'cfg(target_pointer_width = "64")'.dependencies]
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }

@@ -47,15 +47,21 @@ class NearbyState {
   /// Android 11 and older: the permission asked for is the location one.
   final bool scanNeedsLocation;
 
-  /// No connection to the server for a while (not just while one is being made).
+  /// No connection to the server for a while (not just while one is being made), or no network.
   final bool offline;
   final List<NearbyPeer> peers;
 
   bool get bluetoothOff => power == 'off' || power == 'unauthorized';
 
+  /// The phone of [c]'s contact is linked: the mark. Also with internet, when what is written
+  /// still goes through the server.
+  bool isLinked(Conversation c) => _peerOf(c, (p) => p.linked);
+
+  bool _peerOf(Conversation c, bool Function(NearbyPeer p) test) =>
+      !c.isGroup && c.bot == null && !c.noteToSelf && c.peerAccountId != null && peers.any((p) => p.accountId == c.peerAccountId && test(p));
+
   /// What is written in [c] now goes straight to the other phone.
-  bool isNear(Conversation c) =>
-      !c.isGroup && c.bot == null && !c.noteToSelf && c.peerAccountId != null && peers.any((p) => p.linked && p.active && p.accountId == c.peerAccountId);
+  bool isNear(Conversation c) => _peerOf(c, (p) => p.linked && p.active);
 
   /// The chat list says something about it: offline, turned on, and the phone can do it.
   bool get shown => available && offline && settings.enabled && (power == 'on' || bluetoothOff);
@@ -197,6 +203,9 @@ class NearbyGlue {
   int _session = 0;
   Timer? _offlineTimer;
 
+  /// The core's last word about the server.
+  String _connection = 'connecting';
+
   /// `start` was called and `stop` was not.
   bool _running = false;
   bool _applying = false;
@@ -256,6 +265,7 @@ class NearbyGlue {
   }
 
   void connection(String state) {
+    _connection = state;
     if (state == 'online') {
       _offlineTimer?.cancel();
       _offlineTimer = null;
@@ -266,6 +276,18 @@ class NearbyGlue {
         _set((s) => s.copyWith(offline: true));
       });
     }
+  }
+
+  /// The system says whether the phone has a network (state/network.dart): without one there is
+  /// nothing to wait for. When one is back the core's connection decides, as always.
+  void network(bool available) {
+    if (available) {
+      if (_connection == 'online') connection(_connection);
+      return;
+    }
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
+    if (!nearbyState.value.offline) _set((s) => s.copyWith(offline: true));
   }
 
   void _applySettings(NearbySettings settings) {

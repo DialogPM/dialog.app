@@ -1363,8 +1363,10 @@ class Backend {
 
   // Confirming the number by a code sent from it (crates/chat-core/src/engine/phone_confirm.rs).
   Future<PhoneConfirmOffer> phoneConfirmAvailable() async => PhoneConfirmOffer.fromJson(await _obj('phone_confirm_available'));
-  /// Asks for a code for [phone] (E.164); one asked for before no longer counts.
-  Future<PhoneConfirmTicket> phoneConfirmStart(String phone) async => PhoneConfirmTicket.fromJson(await _obj('phone_confirm_start', {'phone': phone}));
+  /// Asks for a code for [phone] (E.164); one asked for before no longer counts. [lang]: the app's
+  /// language, for the message the server may answer the code with.
+  Future<PhoneConfirmTicket> phoneConfirmStart(String phone, {required String lang}) async =>
+      PhoneConfirmTicket.fromJson(await _obj('phone_confirm_start', {'phone': phone, 'lang': lang}));
   Future<PhoneConfirmProgress> phoneConfirmStatus() async => PhoneConfirmProgress.fromJson(await _obj('phone_confirm_status'));
   Future<void> phoneConfirmCancel() => call('phone_confirm_cancel');
   Future<void> setDiscoverable(bool discoverable) => call('set_discoverable', {'discoverable': discoverable});
@@ -1441,6 +1443,10 @@ class Backend {
 
   /// A push arrived: connect now (or check the open socket) and fetch what waits.
   Future<void> pushWake() => call('push_wake');
+
+  /// The system says whether the phone has a network; true again while it had one: another took
+  /// over (engine/net.rs).
+  Future<void> setNetworkAvailable(bool available) => call('set_network_available', {'available': available});
 
   /// The app went to the background without a call in progress (true) or came back (false):
   /// in the background the core closes its connection and relies on pushes (engine/net.rs).
@@ -1781,6 +1787,9 @@ class Backend {
       Message.fromJson(await _obj('pin_message', {'message_id': messageId, 'seconds': seconds}));
   Future<Message> starMessage(String messageId, bool starred) async =>
       Message.fromJson(await _obj('star_message', {'message_id': messageId, 'starred': starred}));
+  /// Uncovers the photos and videos of a message sent behind a spoiler, on this phone.
+  Future<Message> revealSpoiler(String messageId) async =>
+      Message.fromJson(await _obj('reveal_spoiler', {'message_id': messageId}));
   Future<List<Message>> pinnedMessages(String conversationId) async =>
       (await _list('pinned_messages', {'conversation_id': conversationId})).map(Message.fromJson).toList();
   Future<List<Message>> starredMessages() async => (await _list('starred_messages')).map(Message.fromJson).toList();

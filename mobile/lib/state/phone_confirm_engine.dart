@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/backend.dart';
 import '../core/models.dart';
+import '../l10n/i18n.dart';
 import 'phone_confirm.dart';
 
 /// How the confirmation of [phone] is doing, from what the server says.
@@ -61,7 +62,7 @@ class EnginePhoneConfirmSource implements PhoneConfirmSource {
   @override
   Future<PhoneConfirmCode> start(String phoneE164) async {
     final round = ++_round;
-    final t = await _backend.phoneConfirmStart(phoneE164);
+    final t = await _backend.phoneConfirmStart(phoneE164, lang: currentLanguage);
     if (round == _round) {
       _phone = phoneE164;
       _status.value = PhoneConfirmStatus.pending;

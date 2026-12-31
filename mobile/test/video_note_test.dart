@@ -178,19 +178,27 @@ void main() {
     Future<void> record(WidgetTester tester) => tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 800)));
 
     Widget composer() => Column(children: [const Spacer(), Composer(conv: _conv)]);
-    final button = find.byKey(const ValueKey('record-video-note'));
+    final button = find.byKey(const ValueKey('attach-videoNote'));
+    final panel = find.byKey(const ValueKey('attach-panel'));
 
-    testWidgets('held and let go: sent as a video message, no file left', (tester) async {
+    /// Picked in the attachment panel.
+    Future<void> start(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('attach-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await settle(tester);
+    }
+
+    testWidgets('picked in the attachment panel, which closes: sent as a video message, no file left', (tester) async {
       setUpNative(tester);
       await pump(tester, composer());
-      final finger = await tester.startGesture(tester.getCenter(button));
-      await tester.pump(const Duration(milliseconds: 600));
-      await settle(tester);
+      await start(tester);
       expect(find.byType(VideoNoteRecorder), findsOneWidget);
+      expect(panel, findsNothing);
       expect(onDisk().single.path, path, reason: 'in the folder of temporary copies, which every start empties');
       expect(path, contains('/dialog-tmp/media-open/'));
       await record(tester);
-      await finger.up();
+      await tester.tap(find.byTooltip('Send'));
       await settle(tester);
       expect(native, ['notePermission', 'noteStart', 'noteStop', 'frame']);
       expect(onDisk(), isEmpty);
@@ -200,27 +208,23 @@ void main() {
       expect(find.byType(VideoNoteRecorder), findsNothing);
     });
 
-    testWidgets('slid aside: nothing is sent or left', (tester) async {
+    testWidgets('cancelled: nothing is sent or left', (tester) async {
       setUpNative(tester);
       await pump(tester, composer());
-      final finger = await tester.startGesture(tester.getCenter(button));
-      await tester.pump(const Duration(milliseconds: 600));
-      await settle(tester);
+      await start(tester);
       await record(tester);
-      await finger.moveBy(const Offset(-130, 0));
+      await tester.tap(find.byTooltip(translate('en', 'voice.cancel')));
       await settle(tester);
-      await finger.up();
       expect(native.last, 'noteCancel');
       expect(onDisk(), isEmpty);
       expect(sent, isEmpty);
       expect(videoNoteDrafts.value, isEmpty);
     });
 
-    testWidgets('locked with a tap: the other camera, then stopped to watch', (tester) async {
+    testWidgets('the other camera, then stopped to watch', (tester) async {
       setUpNative(tester);
       await pump(tester, composer());
-      await tester.tap(button);
-      await settle(tester);
+      await start(tester);
       await tester.tap(find.byTooltip('Switch camera'));
       await settle(tester);
       await record(tester);
@@ -239,8 +243,7 @@ void main() {
     testWidgets('leaving the app gives the recording up', (tester) async {
       setUpNative(tester);
       await pump(tester, composer());
-      await tester.tap(button);
-      await settle(tester);
+      await start(tester);
       await record(tester);
       for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
         tester.binding.handleAppLifecycleStateChanged(s);
@@ -253,17 +256,6 @@ void main() {
       expect(onDisk(), isEmpty);
       expect(find.byType(VideoNoteRecorder), findsNothing);
       expect(videoNoteDrafts.value, isEmpty);
-    });
-
-    testWidgets('the button gives way to what is written', (tester) async {
-      setUpNative(tester);
-      await pump(tester, composer());
-      expect(button, findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'hi');
-      await tester.pump();
-      expect(button, findsNothing);
-      await tester.pumpWidget(const SizedBox());
-      await tester.pump(const Duration(seconds: 5));
     });
 
     testWidgets('shown as a circle, also with a quote above and on a small screen', (tester) async {

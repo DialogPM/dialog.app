@@ -135,13 +135,14 @@ class _ChatsPaneState extends ConsumerState<ChatsPane> {
 
     final near = q.isEmpty ? list.where(_near).toList() : const <Conversation>[];
     final far = near.isEmpty ? list : list.where((c) => !_near(c)).toList();
-    Widget row(Conversation c, {bool nearby = false}) =>
-        SwipeChatRow(key: ValueKey(c.id), conv: c, child: ChatListItem(conv: c, nearby: nearby));
+    // The mark also shows with internet, on the chat's usual place.
+    Widget row(Conversation c) =>
+        SwipeChatRow(key: ValueKey(c.id), conv: c, child: ChatListItem(conv: c, nearby: nearbyState.value.isLinked(c)));
     // What stands above the chats out of range: the ones nearby and the two labels.
     final top = <Widget>[
       if (near.isNotEmpty) ...[
         NearbyLabel(key: const ValueKey('nearby-label'), count: near.length),
-        for (final c in near) row(c, nearby: true),
+        for (final c in near) row(c),
         if (far.isNotEmpty) SectionLabel(context.t('mobile.nearby.outOfRange'), key: const ValueKey('nearby-far')),
       ],
     ];
@@ -465,7 +466,11 @@ class ChatListItem extends ConsumerWidget {
     InlineSpan preview;
     int? time = last?.sentAt;
     final sp = showPreviewOf;
-    if (sp != null) {
+    if (conv.locked) {
+      // Neither what was written nor who is writing now.
+      lead = Padding(padding: const EdgeInsets.only(right: 5), child: AppIcon('lock', size: 14, color: t.faint));
+      preview = TextSpan(text: context.t('chatLock.locked'));
+    } else if (sp != null) {
       final m = sp.$1;
       time = m.sentAt;
       final prefix = m.outgoing ? '${context.t('common.you')}: ' : conv.isGroup ? '${isolate(m.senderName)}: ' : '';

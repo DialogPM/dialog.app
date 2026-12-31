@@ -296,6 +296,7 @@ void main() {
       expect(calls, isEmpty);
       final code = await source.start('+40711111111');
       expect((code.code, code.expiresAt, source.status.value), ('ABCD2345', 9, PhoneConfirmStatus.pending));
+      expect('${calls.single.$1} ${jsonEncode(calls.single.$2)}', 'phone_confirm_start {"phone":"+40711111111","lang":"$currentLanguage"}');
       await source.refresh();
       expect(source.status.value, PhoneConfirmStatus.noNumber);
       emit('phone_confirmed', {'phone': '+40722222222'});

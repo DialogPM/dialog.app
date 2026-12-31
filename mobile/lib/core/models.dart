@@ -792,6 +792,10 @@ class Conversation {
   /// until [Backend.markRead].
   final bool markedUnread;
 
+  /// Locked (crates/chat-core/src/engine/chat_lock.rs): it opens only once unlocked
+  /// (state/chat_lock.dart), and [lastMessage] says nothing about what was written.
+  final bool locked;
+
   const Conversation({
     required this.id,
     required this.kind,
@@ -838,6 +842,7 @@ class Conversation {
     this.everyoneWaitUntil,
     this.readIncognito = false,
     this.markedUnread = false,
+    this.locked = false,
     // A private field cannot be a named initializing formal.
     // ignore: prefer_initializing_formals
   }) : _title = title;
@@ -915,6 +920,7 @@ class Conversation {
         everyoneWaitUntil: _intOrNull(j['everyone_wait_until']),
         readIncognito: _bool(j['read_incognito']),
         markedUnread: _bool(j['marked_unread']),
+        locked: _bool(j['locked']),
       );
 }
 
@@ -1062,6 +1068,12 @@ class Attachment {
   /// A video recorded as a video message, shown as a circle ([Message.isVideoNote]).
   final bool note;
 
+  /// Sent behind a spoiler: covered until it is revealed.
+  final bool spoiler;
+
+  /// The spoiler was opened on this phone.
+  final bool revealed;
+
   const Attachment({
     required this.id,
     required this.mime,
@@ -1078,7 +1090,12 @@ class Attachment {
     this.expiredAt,
     this.backfill,
     this.note = false,
+    this.spoiler = false,
+    this.revealed = false,
   });
+
+  /// Behind a spoiler not opened here: neither the file nor its thumbnail may show as it is.
+  bool get isCovered => spoiler && !revealed;
 
   bool get isImage => mime.startsWith('image/');
   /// Erased by the retention period: a placeholder, no download / save / forward.
@@ -1101,6 +1118,8 @@ class Attachment {
         expiredAt: _intOrNull(j['expired_at']),
         backfill: _str(j['backfill']),
         note: _bool(j['note']),
+        spoiler: _bool(j['spoiler']),
+        revealed: _bool(j['revealed']),
       );
 }
 
@@ -1163,6 +1182,9 @@ class QuotedMessage {
   /// A video message is quoted ([Message.isVideoNote]).
   final bool note;
 
+  /// The quoted media is behind a spoiler not opened here; [thumbnail] is then null.
+  final bool spoiler;
+
   /// The quoted message was deleted for everyone: its author stays, its text is gone.
   final bool deleted;
 
@@ -1179,6 +1201,7 @@ class QuotedMessage {
     this.groupId,
     this.groupName,
     this.note = false,
+    this.spoiler = false,
     this.deleted = false,
     this.missing = false,
   });
@@ -1192,6 +1215,7 @@ class QuotedMessage {
         groupId: _str(j['group_id']),
         groupName: _str(j['group_name']),
         note: _bool(j['note']),
+        spoiler: _bool(j['spoiler']),
         deleted: _bool(j['deleted']),
         missing: _bool(j['missing']),
       );
@@ -2810,6 +2834,9 @@ class OutgoingAttachment {
   /// A video message (features/conversation/video_note.dart).
   final bool note;
 
+  /// Photos and videos: covered until each person reveals them.
+  final bool spoiler;
+
   const OutgoingAttachment({
     this.path,
     this.dataBase64,
@@ -2823,6 +2850,7 @@ class OutgoingAttachment {
     this.hd,
     this.thumbnail,
     this.note = false,
+    this.spoiler = false,
   });
 
   Json toJson() => {
@@ -2838,6 +2866,7 @@ class OutgoingAttachment {
         'hd': ?hd,
         'thumbnail': ?thumbnail,
         if (note) 'note': true,
+        if (spoiler) 'spoiler': true,
       };
 }
 
@@ -2858,6 +2887,9 @@ class ConversationSettingsPatch {
   final bool? ringCalls;
   final bool? notifyEveryone;
 
+  /// The chat opens only once unlocked (state/chat_lock.dart).
+  final bool? locked;
+
   const ConversationSettingsPatch({
     this.setMuted = false,
     this.mutedUntil,
@@ -2869,6 +2901,7 @@ class ConversationSettingsPatch {
     this.notifyReplies,
     this.ringCalls,
     this.notifyEveryone,
+    this.locked,
   });
 
   Json toJson() => {
@@ -2881,6 +2914,7 @@ class ConversationSettingsPatch {
         'notify_replies': ?notifyReplies,
         'ring_calls': ?ringCalls,
         'notify_everyone': ?notifyEveryone,
+        'locked': ?locked,
       };
 }
 

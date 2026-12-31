@@ -52,7 +52,7 @@ class _LightboxState extends ConsumerState<Lightbox> {
   Widget build(BuildContext context) {
     // Keep the latest version of the message (download states etc.).
     final message = ref.watch(storeProvider.select((s) => s.messages[widget.messageId])) ?? widget.initial;
-    final images = message.attachments.where((a) => a.isImage && a.localPath != null).toList();
+    final images = message.attachments.where((a) => a.isImage && a.localPath != null && !a.isCovered).toList();
     if (images.isEmpty) return const Scaffold(backgroundColor: Colors.black);
     final current = images[_index.clamp(0, images.length - 1)];
     final lang = context.lang;

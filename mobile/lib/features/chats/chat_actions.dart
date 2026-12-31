@@ -24,6 +24,7 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/dialogs.dart';
 import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
+import '../lock/chat_lock.dart' show askUnlockChat;
 import 'folders.dart' show showAddToFolder;
 import 'report_sheet.dart';
 import '../../util/format.dart' show kDisappearingOptions;
@@ -138,6 +139,28 @@ SheetAction incognitoAction(BuildContext context, Conversation conv) => SheetAct
       icon: 'eyeoff',
       hidden: conv.noteToSelf,
       onTap: () => unawaited(setChatIncognito(conv.id, !conv.readIncognito)),
+    );
+
+/// Turns the chat lock on, after saying what it does and what it does not, or off, once unlocked.
+Future<void> toggleChatLock(BuildContext context, Conversation conv) async {
+  if (conv.locked) {
+    if (await askUnlockChat(context, [conv])) await patchConversation(conv.id, const ConversationSettingsPatch(locked: false));
+    return;
+  }
+  final ok = await showConfirm(
+    context,
+    title: context.t('chatLock.title'),
+    body: context.t('chatLock.body'),
+    confirmLabel: context.t('chatLock.lock'),
+    danger: false,
+  );
+  if (ok) await patchConversation(conv.id, const ConversationSettingsPatch(locked: true));
+}
+
+SheetAction lockAction(BuildContext context, Conversation conv) => SheetAction(
+      label: context.t(conv.locked ? 'chatLock.turnOff' : 'chatLock.lock'),
+      icon: 'lock',
+      onTap: () => unawaited(toggleChatLock(context, conv)),
     );
 
 SheetAction exceptionsAction(BuildContext context, Conversation conv) => SheetAction(
@@ -416,6 +439,8 @@ Future<String?> _askExport(BuildContext context, Conversation conv) {
 /// Writes the conversation to a temporary file (text, or an archive with the media) and hands
 /// it to the system's share sheet; the file is removed afterwards.
 Future<void> exportChat(BuildContext context, Conversation conv) async {
+  // The file can be read without any password: a locked chat is unlocked first.
+  if (!await askUnlockChat(context, [conv]) || !context.mounted) return;
   final lang = context.lang;
   final choice = await _askExport(context, conv);
   if (choice == null) return;
@@ -519,6 +544,7 @@ List<SheetAction> listActions(BuildContext context, Conversation conv) {
       onTap: () => toggleMute(context, conv),
     ),
     exceptionsAction(context, conv),
+    lockAction(context, conv),
     sessionsToggleAction(context, conv),
     ?readToggle(context, conv),
     SheetAction(label: context.t('chat.export.action'), icon: 'share', onTap: () => exportChat(context, conv)),

@@ -15,6 +15,7 @@ use crate::engine::keytrans::{KtContactStatus, KtOverview};
 use crate::engine::aliases::AliasList;
 use crate::engine::assistant::{self as assistant, Assistant, AssistantConvState, AssistantSettings, AssistantSource, Connector, ProviderConnection};
 use crate::engine::nearby::{self as nearby, NearbySettings, NearbySettingsPatch};
+use crate::engine::transcripts::Transcript;
 use crate::engine::username_link::UsernameLink;
 use crate::error::{CoreError, Result};
 use crate::model::*;
@@ -178,6 +179,12 @@ pub struct DndReq {
 #[derive(Deserialize)]
 pub struct PhoneReq {
     phone: String,
+}
+#[derive(Deserialize)]
+pub struct PhoneConfirmStartReq {
+    phone: String,
+    /// The language the app is in, as its code ("ro").
+    lang: Option<String>,
 }
 #[derive(Deserialize)]
 pub struct StoryIdReq {
@@ -346,6 +353,10 @@ pub struct StarReq {
     starred: bool,
 }
 #[derive(Deserialize)]
+pub struct RevealSpoilerReq {
+    message_id: String,
+}
+#[derive(Deserialize)]
 pub struct DraftReq {
     conversation_id: String,
     draft: Option<String>,
@@ -359,6 +370,12 @@ pub struct LocalUiGetReq {
 pub struct LocalUiSetReq {
     key: String,
     value: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct TranscriptReq {
+    message_id: String,
+    #[serde(flatten)]
+    transcript: Transcript,
 }
 /// `schedule_message`: a message as for `send_message`, and when it goes (ms).
 #[derive(Deserialize)]
@@ -625,6 +642,10 @@ pub struct PresenceActiveReq {
     since: Option<i64>,
 }
 #[derive(Deserialize)]
+pub struct NetworkReq {
+    available: bool,
+}
+#[derive(Deserialize)]
 pub struct BackgroundReq {
     background: bool,
 }
@@ -771,7 +792,7 @@ rpc_table! {
     remove_phone() -> () => |i| i.remove_phone().await;
     // Confirming the number by a code sent from it (engine/phone_confirm.rs).
     phone_confirm_available() -> PhoneConfirmInfo => |i| i.phone_confirm_available().await;
-    phone_confirm_start(req: PhoneReq) -> PhoneConfirmCode => |i| i.phone_confirm_start(&req.phone).await;
+    phone_confirm_start(req: PhoneConfirmStartReq) -> PhoneConfirmCode => |i| i.phone_confirm_start(&req.phone, req.lang.as_deref()).await;
     phone_confirm_status() -> PhoneConfirmStatus => |i| i.phone_confirm_status().await;
     phone_confirm_cancel() -> () => |i| i.phone_confirm_cancel().await;
     set_discoverable(req: DiscoverableReq) -> () => |i| i.set_discoverable(req.discoverable).await;
@@ -822,6 +843,9 @@ rpc_table! {
     set_draft(req: DraftReq) -> () => |i| i.set_draft(&req.conversation_id, req.draft);
     local_ui_get(req: LocalUiGetReq) -> Option<String> => |i| i.local_ui_get(&req.key);
     local_ui_set(req: LocalUiSetReq) -> () => |i| i.local_ui_set(&req.key, req.value.as_deref());
+    // The text of a voice message (engine/transcripts.rs); true when it is kept.
+    transcript_get(req: MessageIdReq) -> Option<Transcript> => |i| i.transcript(&req.message_id);
+    transcript_set(req: TranscriptReq) -> bool => |i| i.set_transcript(&req.message_id, &req.transcript);
     // "For me": here and on our own other devices (engine/wipe.rs).
     delete_conversation(req: ConvReq) -> () => |i| i.clear_conversation_for_me(&req.conversation_id, true);
     clear_conversation(req: ConvReq) -> () => |i| i.clear_conversation_for_me(&req.conversation_id, false);
@@ -899,6 +923,8 @@ rpc_table! {
     unban_group_member(req: ConvAccountReq) -> GroupInfo => |i| i.unban_group_member(&req.conversation_id, &req.account_id).await;
     star_message(req: StarReq) -> Message => |i| i.star_message(&req.message_id, req.starred);
     pinned_messages(req: ConvReq) -> Vec<Message> => |i| i.pinned_messages(&req.conversation_id);
+    // Uncovers the media of a message behind a spoiler, on this device (engine/spoiler.rs).
+    reveal_spoiler(req: RevealSpoilerReq) -> Message => |i| i.reveal_spoiler(&req.message_id);
     starred_messages() -> Vec<Message> => |i| i.starred_messages();
     forward_messages(req: ForwardReq) -> () => |i| i.forward_messages_as(&req.message_ids, &req.conversation_ids, req.silent);
     mark_read(req: ConvReq) -> () => |i| i.mark_read(&req.conversation_id);
@@ -1002,6 +1028,8 @@ rpc_table! {
     push_tag() -> String => |i| i.push_tag();
     // A push arrived: fetch what waits on the server now.
     push_wake() -> () => |i| { i.push_wake(); Ok(()) };
+    // The system says whether there is a network, or that another one took over (engine/net.rs).
+    set_network_available(req: NetworkReq) -> () => |i| { i.set_network_available(req.available); Ok(()) };
     // Mobile app went to the background (and is not in a call) or came back (engine/net.rs).
     set_background(req: BackgroundReq) -> () => |i| { i.set_background(req.background); Ok(()) };
     // The user is at this device or away since `since` (presence, engine/net.rs).

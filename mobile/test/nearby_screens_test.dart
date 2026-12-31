@@ -161,7 +161,7 @@ void main() {
 
     testWidgets('nobody nearby, or a link that does not carry messages yet: no sections', (tester) async {
       show();
-      nearbyState.value = nearbyState.value.copyWith(peers: [_peer('c1', active: false)]);
+      nearbyState.value = nearbyState.value.copyWith(peers: const [NearbyPeer(accountId: 'acc-c1', conversationId: 'c1', linked: false, active: true)]);
       await tester.pumpWidget(list());
       expect(find.byKey(const ValueKey('nearby-notice')), findsOneWidget);
       expect(find.byType(NearbyLabel), findsNothing);
@@ -172,11 +172,19 @@ void main() {
       expect(find.text('NEARBY · 1'), findsOneWidget);
     });
 
-    testWidgets('online, or turned off: nothing new', (tester) async {
-      show(offline: false, near: ['c1']);
+    testWidgets('online, or turned off: no sections, only the mark of a linked contact', (tester) async {
+      show(offline: false);
+      nearbyState.value = nearbyState.value.copyWith(peers: [_peer('c3', active: false)]);
       await tester.pumpWidget(list());
       expect(find.byKey(const ValueKey('nearby-notice')), findsNothing);
       expect(find.byType(NearbyLabel), findsNothing);
+      expect(find.text('OUT OF RANGE'), findsNothing);
+      final marked = find.ancestor(of: find.byType(NearbyMark), matching: find.byType(ChatListItem));
+      expect(tester.widget<ChatListItem>(marked).conv.id, 'c3');
+      // In its usual place, not on top.
+      expect(tester.getCenter(find.text('Maria')).dy, greaterThan(tester.getCenter(find.text('Andrei')).dy));
+      nearbyState.value = nearbyState.value.copyWith(peers: const [NearbyPeer(accountId: 'acc-c3', conversationId: 'c3', linked: false, active: false)]);
+      await tester.pump();
       expect(find.byType(NearbyMark), findsNothing);
       show(on: false);
       await tester.pump();
@@ -231,8 +239,9 @@ void main() {
       await tester.tap(find.byTooltip('Attach'));
       await tester.pumpAndSettle();
       expect(find.textContaining('are sent when the internet returns'), findsOneWidget);
-      Navigator.of(tester.element(find.byType(ConversationPage))).pop();
+      await tester.tap(find.byTooltip('Attach'));
       await tester.pumpAndSettle();
+      expect(find.textContaining('are sent when the internet returns'), findsNothing);
 
       // Out of range again: as always.
       nearbyState.value = nearbyState.value.copyWith(peers: const []);
@@ -240,6 +249,22 @@ void main() {
       expect(find.byType(NearbyStrip), findsNothing);
       expect(find.byKey(const ValueKey('header-sub')), findsOneWidget);
       expect(tester.widget<IconBtn>(find.byKey(const ValueKey('header-call'))).onPressed, isNotNull);
+    });
+
+    testWidgets('linked with internet: only the mark, everything else as always', (tester) async {
+      convs[0]['disappearing_seconds'] = 0;
+      show(offline: false);
+      nearbyState.value = nearbyState.value.copyWith(peers: [_peer('c1', active: false)]);
+      store.set((d) => d.copyWith(convMessages: {'c1': const ConvMessages(loaded: true, hasMore: false)}));
+      await tester.pumpWidget(app(const ConversationPage(conversationId: 'c1')));
+      await tester.pump();
+      expect(find.byType(NearbyMark), findsOneWidget);
+      expect(find.byType(NearbyStrip), findsNothing);
+      expect(find.byKey(const ValueKey('header-sub')), findsOneWidget);
+      expect(tester.widget<IconBtn>(find.byKey(const ValueKey('header-call'))).onPressed, isNotNull);
+      nearbyState.value = nearbyState.value.copyWith(peers: const []);
+      await tester.pump();
+      expect(find.byType(NearbyMark), findsNothing);
     });
 
     testWidgets('the mark by the time of each message, and the note where they begin', (tester) async {

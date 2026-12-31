@@ -1,7 +1,7 @@
 // Confirming our phone number the other way round: the server gives a code and we send it, from
-// that number, to the server's own number through a messenger. The onboarding step
-// (features/onboarding/phone_step.dart) talks only to [PhoneConfirmSource]. The confirmation by
-// SMS code (Settings, Account) is separate and stays as it is.
+// that number, to the server's own number through a messenger. The phone step
+// (features/onboarding/phone_step.dart), in the setup and in Settings, Account, talks only to
+// [PhoneConfirmSource]. The confirmation by SMS code (Settings, Account) is separate.
 
 import 'dart:async';
 
@@ -77,8 +77,8 @@ class UnavailablePhoneConfirmSource implements PhoneConfirmSource {
 /// The source the app uses; set before the first screen is built.
 PhoneConfirmSource phoneConfirm = UnavailablePhoneConfirmSource();
 
-/// What the server of the first screens offers, as last found. The step indicator and the last
-/// step of the setup read it.
+/// What the server offers, as last found: the one of the first screens, or of the open account.
+/// The step indicator, the last step of the setup and Settings, Account read it.
 final phoneConfirmInfo = ValueNotifier<PhoneConfirmInfo>(PhoneConfirmInfo.off);
 
 int _loads = 0;

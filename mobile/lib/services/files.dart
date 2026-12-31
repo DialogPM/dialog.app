@@ -60,6 +60,10 @@ Future<List<PickedFile>> _pickFiles(String kind, bool multiple) async {
         final f = await picker.pickImage(source: ImageSource.gallery);
         return f == null ? const [] : [PickedFile.fromPath(f.path, name: f.name)];
       }
+      if (kind == 'media' && !multiple) {
+        final f = await picker.pickMedia();
+        return f == null ? const [] : [PickedFile.fromPath(f.path, name: f.name)];
+      }
       final list = kind == 'image' ? await picker.pickMultiImage() : await picker.pickMultipleMedia();
       return list.map((f) => PickedFile.fromPath(f.path, name: f.name)).toList();
     }
