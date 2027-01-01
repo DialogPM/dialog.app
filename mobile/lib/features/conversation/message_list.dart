@@ -20,6 +20,7 @@ import '../sessions/sessions.dart' show SessionEmptyState;
 import 'agent_status.dart';
 import 'chat_backdrop.dart';
 import 'message_bubble.dart';
+import 'translate.dart';
 
 const _groupGapMs = 10 * 60000;
 
@@ -196,7 +197,12 @@ class _MessageListState extends ConsumerState<MessageList> {
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
         itemCount: rows.length + 2,
         itemBuilder: (context, index) {
-          if (index == 0) return _TypingFooter(conversationId: id);
+          if (index == 0) {
+            return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              TranslateFooter(key: ValueKey('translate-$id'), conversationId: id),
+              _TypingFooter(conversationId: id),
+            ]);
+          }
           if (index == rows.length + 1) {
             return cm.loading && cm.hasMore ? const Spinner(size: 20, padding: 12) : const SizedBox(height: 18);
           }

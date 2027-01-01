@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 
 import '../services/secret_store.dart';
+import 'call_rules.dart';
 import 'models.dart';
 
 /// Sends a command to the core: `(cmd, reqJson) -> resultJson`. Errors are thrown with a
@@ -301,6 +302,8 @@ class CallSettings {
   /// /v1/info); null when the server does not say (then on, state/call_identity.dart).
   final bool? defaultShowCaller;
   final bool? defaultSystemHistory;
+  /// Nor these: how the server's operator wants calls to be set up.
+  final CallRules rules;
 
   const CallSettings({
     this.allowCalls = true,
@@ -311,6 +314,7 @@ class CallSettings {
     this.relayPolicy = RelayPolicy.user,
     this.defaultShowCaller,
     this.defaultSystemHistory,
+    this.rules = const CallRules(),
   });
 
   static const defaults = CallSettings();
@@ -328,6 +332,7 @@ class CallSettings {
         relayPolicy: RelayPolicy.parse(j['relay_policy']),
         defaultShowCaller: _optBool(j['defaults'], 'call_show_caller'),
         defaultSystemHistory: _optBool(j['defaults'], 'call_system_history'),
+        rules: CallRules.fromJson(j['rules']),
       );
 
   static bool? _optBool(Object? m, String key) => m is Map && m[key] is bool ? m[key] as bool : null;
@@ -342,10 +347,11 @@ class CallSettings {
       other.relayStrangers == relayStrangers &&
       other.relayPolicy == relayPolicy &&
       other.defaultShowCaller == defaultShowCaller &&
-      other.defaultSystemHistory == defaultSystemHistory;
+      other.defaultSystemHistory == defaultSystemHistory &&
+      other.rules == rules;
 
   @override
-  int get hashCode => Object.hash(allowCalls, relayOnly, lowData, callsFrom, relayStrangers, relayPolicy, defaultShowCaller, defaultSystemHistory);
+  int get hashCode => Object.hash(allowCalls, relayOnly, lowData, callsFrom, relayStrangers, relayPolicy, defaultShowCaller, defaultSystemHistory, rules);
 }
 
 /// Whose calls auto-answer takes (engine/auto_answer.rs).
@@ -491,6 +497,28 @@ abstract final class Events {
 }
 
 /// Signaling message of a call (see crates/chat-core/src/engine/calls.rs).
+/// Where a one-to-one call stands with captures (the core's engine/call_privacy.rs).
+class CallPrivacy {
+  final bool askedByMe;
+  final bool askedByPeer;
+  /// The peer's device can keep the call out of captures; null until it said.
+  final bool? peerCan;
+
+  const CallPrivacy({this.askedByMe = false, this.askedByPeer = false, this.peerCan});
+
+  static CallPrivacy? fromJson(Object? j) => j is Map
+      ? CallPrivacy(askedByMe: j['asked_by_me'] == true, askedByPeer: j['asked_by_peer'] == true, peerCan: j['peer_can'] is bool ? j['peer_can'] as bool : null)
+      : null;
+
+  /// Either side asked: the call is kept out of captures until it ends.
+  bool get protected => askedByMe || askedByPeer;
+
+  /// What the core said, on top of what is known here: a request is never taken back.
+  CallPrivacy merge(CallPrivacy? next) => next == null
+      ? this
+      : CallPrivacy(askedByMe: askedByMe || next.askedByMe, askedByPeer: askedByPeer || next.askedByPeer, peerCan: next.peerCan ?? peerCan);
+}
+
 class CallSignalEvent {
   final String accountId;
   final int deviceId;
@@ -509,6 +537,8 @@ class CallSignalEvent {
   /// With [autoAnswer]: answer with the camera; false means the microphone only, even when the
   /// offer is a video call.
   final bool autoAnswerVideo;
+  /// With "offer", "answer" and "protect".
+  final CallPrivacy? privacy;
 
   const CallSignalEvent({
     required this.accountId,
@@ -521,6 +551,7 @@ class CallSignalEvent {
     this.relay = false,
     this.autoAnswer = false,
     this.autoAnswerVideo = false,
+    this.privacy,
   });
 
   factory CallSignalEvent.fromJson(Json j) => CallSignalEvent(
@@ -534,6 +565,7 @@ class CallSignalEvent {
         relay: j['relay'] == true,
         autoAnswer: j['auto_answer'] == true,
         autoAnswerVideo: j['auto_answer'] == true && j['auto_answer_video'] == true,
+        privacy: CallPrivacy.fromJson(j['privacy']),
       );
 }
 
@@ -549,6 +581,8 @@ class GroupCallParticipant {
   final bool recording;
   /// Its hand is raised: since when (ms, the core's clock; orders the queue).
   final int? hand;
+  /// It can keep the call out of captures; null until it said.
+  final bool? noCapture;
   /// Its stream tag on the media server (large calls): the stream id of what it sends there.
   final String? tag;
   /// In a large call with an app that cannot take part in it ("needs an update").
@@ -561,6 +595,7 @@ class GroupCallParticipant {
     this.relay = false,
     this.recording = false,
     this.hand,
+    this.noCapture,
     this.tag,
     this.outdated = false,
   });
@@ -574,6 +609,7 @@ class GroupCallParticipant {
         relay: j['relay'] == true,
         recording: j['recording'] == true,
         hand: (j['hand'] as num?)?.toInt(),
+        noCapture: j['no_capture'] is bool ? j['no_capture'] as bool : null,
         tag: j['tag'] is String && (j['tag'] as String).isNotEmpty ? j['tag'] as String : null,
         outdated: j['outdated'] == true,
       );
@@ -599,6 +635,18 @@ class GroupCallInfo {
   final String? recordingRule;
   /// This device may record (never on phones in this version).
   final bool canRecord;
+  /// Someone in the call asked to keep it out of captures: until it ends.
+  final bool protected;
+  /// We are (one of) those who asked.
+  final bool protectAskedByMe;
+  /// We asked the conference's organiser for it, who has not answered yet.
+  final bool protectAsking;
+  /// Asking turns it on (always, outside conferences); else it goes to the organiser.
+  final bool protectDecides;
+  /// People who ask us, who decide in this conference, to keep it out of captures.
+  final List<String> captureRequests;
+  /// People who record and wait for us to agree; until then nothing of ours is sent.
+  final List<String> consentTo;
   /// We are a group admin: we may take someone out of the call.
   final bool canRemove;
   /// A group admin took us out of this call: no joining it again.
@@ -622,6 +670,12 @@ class GroupCallInfo {
     required this.maxParticipants,
     this.recordingRule,
     this.canRecord = false,
+    this.protected = false,
+    this.protectAskedByMe = false,
+    this.protectAsking = false,
+    this.protectDecides = true,
+    this.captureRequests = const [],
+    this.consentTo = const [],
     this.canRemove = false,
     this.removed = false,
     this.autoMuteFrom = 4,
@@ -644,6 +698,12 @@ class GroupCallInfo {
         maxParticipants: (j['max_participants'] as num?)?.toInt() ?? 8,
         recordingRule: j['recording_rule'] is String ? j['recording_rule'] as String : null,
         canRecord: j['can_record'] == true,
+        protected: j['privacy'] is Map && (j['privacy'] as Map)['protected'] == true,
+        protectAskedByMe: j['privacy'] is Map && (j['privacy'] as Map)['asked_by_me'] == true,
+        protectAsking: j['privacy'] is Map && (j['privacy'] as Map)['asking'] == true,
+        protectDecides: j['privacy'] is! Map || (j['privacy'] as Map)['decides'] != false,
+        captureRequests: j['capture_requests'] is List ? (j['capture_requests'] as List).whereType<String>().toList() : const [],
+        consentTo: j['consent_to'] is List ? (j['consent_to'] as List).whereType<String>().toList() : const [],
         canRemove: j['can_remove'] == true,
         removed: j['removed'] == true,
         autoMuteFrom: (j['auto_mute_from'] as num?)?.toInt() ?? 4,
@@ -1032,13 +1092,15 @@ class Backend {
   // crates/chat-core/src/engine/group_calls.rs) ---------
   /// Starts a call in a group conversation and rings the members (joins the running one).
   /// [sfu]: ask for a large call through the media server (used when the server has one).
-  Future<GroupCallInfo> groupCallStart(String conversationId, {bool video = false, bool sfu = false}) async => GroupCallInfo.fromJson(
-      Json.from(await call('group_call_start', {'conversation_id': conversationId, 'video': video, 'sfu': sfu}) as Map));
+  /// [privacy]: what this phone says about captures (state/call_privacy.dart `GroupPrivacy.request`).
+  Future<GroupCallInfo> groupCallStart(String conversationId, {bool video = false, bool sfu = false, Map<String, bool>? privacy}) async =>
+      GroupCallInfo.fromJson(Json.from(await call('group_call_start',
+          {'conversation_id': conversationId, 'video': video, 'sfu': sfu, 'privacy': ?privacy}) as Map));
 
   /// [sfuCapable]: this app can encrypt frames (the core refuses a large call without it).
-  Future<GroupCallInfo> groupCallJoin(String conversationId, String callId, {bool video = false, bool sfuCapable = false}) async =>
+  Future<GroupCallInfo> groupCallJoin(String conversationId, String callId, {bool video = false, bool sfuCapable = false, Map<String, bool>? privacy}) async =>
       GroupCallInfo.fromJson(Json.from(await call('group_call_join',
-          {'conversation_id': conversationId, 'call_id': callId, 'video': video, 'sfu_capable': sfuCapable}) as Map));
+          {'conversation_id': conversationId, 'call_id': callId, 'video': video, 'sfu_capable': sfuCapable, 'privacy': ?privacy}) as Map));
 
   /// The media server, admission token and our stream tag for the large call we are in.
   Future<GroupCallSfuAccess> groupCallSfu(String conversationId) async =>
@@ -1138,6 +1200,13 @@ class Backend {
   /// STUN / TURN servers for WebRTC (`{urls, username?, credential?}` maps).
   Future<List<Json>> getIceServers() async {
     final r = await _obj('get_ice_servers');
+    return (r['ice_servers'] as List? ?? const []).whereType<Map>().map(Json.from).toList();
+  }
+
+  /// The same servers, asked ahead of a call that may never happen (one that still rings): the
+  /// server counts nothing.
+  Future<List<Json>> prepareIceServers() async {
+    final r = await _obj('prepare_ice_servers');
     return (r['ice_servers'] as List? ?? const []).whereType<Map>().map(Json.from).toList();
   }
 

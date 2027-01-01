@@ -16,18 +16,32 @@ import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 
 import '../core/backend.dart' show Invoker;
+import 'network_type.dart';
 
 enum DeviceClass { normal, lowMemory }
 
 const _channel = MethodChannel('dialog/device');
 
 DeviceClass _detected = DeviceClass.normal;
+bool _weakest = false;
 
 /// Taken instead of what the phone said, when set. Followed by [applyDeviceClass].
 DeviceClass? deviceClassOverride;
 
 DeviceClass get deviceClass => deviceClassOverride ?? _detected;
 bool get lowMemoryDevice => deviceClass == DeviceClass.lowMemory;
+
+/// Of the low-memory devices, the ones with 2 GB or less (Android only): their camera starts at
+/// the smallest useful picture (state/call_video.dart).
+bool get weakestDevice => lowMemoryDevice && _weakest;
+
+/// The phone's model as it names itself ("SM-A125F", "iPhone12,1"), for the server's rules by model
+/// (core/call_rules.dart); null when it does not say.
+String? phoneModel;
+
+/// Whether an Android phone's chip encodes VP9 itself (its list of codecs has such an encoder);
+/// asked with the first video call. False elsewhere, and when the phone does not answer.
+Future<bool> hardwareVp9Encoder() => _ask('hardwareVp9Encoder');
 
 /// Asks the phone. Never throws.
 Future<void> detectDeviceClass() async {
@@ -41,6 +55,17 @@ Future<void> readDeviceClass() async {
     _detected = await _channel.invokeMethod<bool>('lowMemory') == true ? DeviceClass.lowMemory : DeviceClass.normal;
   } catch (_) {
     _detected = DeviceClass.normal;
+  }
+  _weakest = await _ask('veryLowMemory');
+  phoneModel = (await NetworkType.device()).model;
+}
+
+/// A yes-or-no question to the phone; one that does not know it (iOS has neither) says no.
+Future<bool> _ask(String method) async {
+  try {
+    return await _channel.invokeMethod<bool>(method) == true;
+  } catch (_) {
+    return false;
   }
 }
 

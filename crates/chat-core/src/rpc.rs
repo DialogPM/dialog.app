@@ -16,6 +16,7 @@ use crate::engine::aliases::AliasList;
 use crate::engine::assistant::{self as assistant, Assistant, AssistantConvState, AssistantSettings, AssistantSource, Connector, ProviderConnection};
 use crate::engine::nearby::{self as nearby, NearbySettings, NearbySettingsPatch};
 use crate::engine::transcripts::Transcript;
+use crate::engine::translations::Translation;
 use crate::engine::username_link::UsernameLink;
 use crate::error::{CoreError, Result};
 use crate::model::*;
@@ -376,6 +377,20 @@ pub struct TranscriptReq {
     message_id: String,
     #[serde(flatten)]
     transcript: Transcript,
+}
+#[derive(Deserialize)]
+pub struct TranslationGetReq {
+    message_id: String,
+    /// The text of the message, and the language it should be in; none: one picked for this message.
+    source: String,
+    #[serde(default)]
+    to: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct TranslationSetReq {
+    message_id: String,
+    source: String,
+    translation: Translation,
 }
 /// `schedule_message`: a message as for `send_message`, and when it goes (ms).
 #[derive(Deserialize)]
@@ -846,6 +861,9 @@ rpc_table! {
     // The text of a voice message (engine/transcripts.rs); true when it is kept.
     transcript_get(req: MessageIdReq) -> Option<Transcript> => |i| i.transcript(&req.message_id);
     transcript_set(req: TranscriptReq) -> bool => |i| i.set_transcript(&req.message_id, &req.transcript);
+    // The translation of a received message, made on this device (engine/translations.rs).
+    translation_get(req: TranslationGetReq) -> Option<Translation> => |i| i.translation(&req.message_id, &req.source, req.to.as_deref());
+    translation_set(req: TranslationSetReq) -> bool => |i| i.set_translation(&req.message_id, &req.source, req.translation);
     // "For me": here and on our own other devices (engine/wipe.rs).
     delete_conversation(req: ConvReq) -> () => |i| i.clear_conversation_for_me(&req.conversation_id, true);
     clear_conversation(req: ConvReq) -> () => |i| i.clear_conversation_for_me(&req.conversation_id, false);
@@ -941,7 +959,9 @@ rpc_table! {
     call_log_mark_seen() -> crate::engine::CallLogState => |i| i.call_log_mark_seen();
     call_log_delete(req: crate::engine::CallLogDeleteRequest) -> () => |i| i.call_log_delete(req);
     call_log_clear() -> () => |i| i.call_log_clear();
+    // The STUN / TURN servers of calls (engine/ice_servers.rs).
     get_ice_servers() -> Value => |i| i.get_ice_servers().await;
+    prepare_ice_servers() -> Value => |i| i.prepare_ice_servers().await;
     // Direct file transfers (engine/file_transfers.rs).
     file_transfer_offer(req: crate::engine::file_transfers::TransferOfferRequest) -> crate::engine::file_transfers::TransferOffered => |i| i.file_transfer_offer(req).await;
     file_transfer_signal(req: crate::engine::file_transfers::TransferSignalRequest) -> () => |i| i.file_transfer_signal(req).await;

@@ -1,0 +1,29 @@
+[package]
+name = "translate-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Translation of received messages on the device: language packs, language detection, the text around the engine and its thread"
+publish = false
+
+# Used by the mobile bridge (mobile/rust) and the desktop app (app/src-tauri). The browser build and the servers do not depend on it.
+[dependencies]
+# Reads the language identification model (MIT).
+fasttext = { version = "0.8.1", default-features = false }
+# The engine (MPL-2.0), a copy with changes: vendor/fxtranslate/NOTICE.
+fxtranslate = { path = "vendor/fxtranslate" }
+log = "0.4"
+# Downloads the packs and checks them.
+pack-fetch = { path = "../pack-fetch" }
+# Only the types: the caller hands over the client, so downloads take the app's route (its proxy).
+reqwest = { version = "0.12", default-features = false }
+# Unpacks the models, which are published as .zst; in Rust, decoding only.
+ruzstd = "0.9.1"
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+zstd = "0.13"

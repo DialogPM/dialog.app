@@ -26,6 +26,7 @@ import 'attachments.dart' show downloadAttachment;
 import 'message_bubble.dart' show BubbleColors;
 import 'video_note.dart' show inCall;
 import 'voice.dart' show levelFromDb;
+import 'translate.dart';
 
 /// What a download that did not go well says. Nothing when the user stopped it.
 void sayVoiceTextResult(VoiceTextResult r) {
@@ -448,6 +449,8 @@ class _TranscriptSectionState extends State<TranscriptSection> {
     final code = await pickSpokenLanguage(context, selected: current);
     if (code == null || !mounted) return;
     _startedAlone = false;
+    // The language chosen for one message is the one of the next ones too.
+    voiceText.setLang(code);
     await voiceText.transcribe(widget.message, widget.a, inLang: code);
   }
 
@@ -472,6 +475,7 @@ class _TranscriptSectionState extends State<TranscriptSection> {
             _ => now?.text ?? '',
           };
           final plain = now?.text.isNotEmpty ?? false;
+          final words = done && plain ? widget.message : null;
           return Padding(
             padding: const EdgeInsets.only(top: 8),
             child: SizedBox(
@@ -517,8 +521,13 @@ class _TranscriptSectionState extends State<TranscriptSection> {
                   if (body.isNotEmpty && _open) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
-                      child: Text(body, key: ValueKey('transcript-$_id'), style: ts(14.5, color: plain ? c.fg : c.meta, height: 1.45)),
+                      child: ShownText(
+                        message: words,
+                        original: body,
+                        builder: (text, _) => Text(text, key: ValueKey('transcript-$_id'), style: ts(14.5, color: plain ? c.fg : c.meta, height: 1.45)),
+                      ),
                     ),
+                    if (words != null) TranslateLine(message: words, c: c, enabled: widget.enabled, padding: const EdgeInsets.symmetric(horizontal: 4)),
                     if (!running) ...[
                       Container(height: 1, margin: const EdgeInsets.fromLTRB(4, 8, 4, 5), color: c.meta.withValues(alpha: .25)),
                       Padding(

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/chat-core", "crates/voice-fx", "crates/voice-text", "mobile/rust"]
+members = ["crates/chat-core", "crates/voice-fx", "crates/voice-text", "crates/pack-fetch", "crates/translate-text", "crates/translate-text/vendor/fxtranslate", "mobile/rust"]
 
 [workspace.package]
 version = "0.1.0"

@@ -22,8 +22,8 @@ pub fn missing() -> Option<&'static str> {
 /// out of it. In bytes.
 pub const LOW_MEMORY: u64 = 4 << 30;
 
-/// The memory of this computer, in bytes; None where the system does not say.
-#[cfg(target_os = "macos")]
+/// The memory of this device, in bytes; None where the system does not say.
+#[cfg(target_vendor = "apple")]
 pub fn total_memory() -> Option<u64> {
     let mut bytes = 0u64;
     let mut size = std::mem::size_of::<u64>();
@@ -45,7 +45,7 @@ pub fn total_memory() -> Option<u64> {
     ok.then_some(status.total_phys)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "linux", windows)))]
+#[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "linux", windows)))]
 pub fn total_memory() -> Option<u64> {
     None
 }

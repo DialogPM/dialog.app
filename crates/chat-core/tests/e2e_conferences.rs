@@ -246,7 +246,7 @@ async fn conferences() {
     let conv = conf.conversation_id.clone();
     let call = ana
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     let call_id = call.call_id.clone();
@@ -256,7 +256,7 @@ async fn conferences() {
     let (bc, cid) = (bob_conv.clone(), call_id.clone());
     let info = bob
         .core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     assert!(!info.can_record);
@@ -289,7 +289,7 @@ async fn conferences() {
     let cc = cris_conv.clone();
     let info = cris
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: cc, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: cc, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     assert_eq!(info.call_id, call_id, "starting while a call is on joins it");
@@ -390,7 +390,7 @@ async fn conferences() {
     let c2 = cc2.clone();
     let err = cris
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: c2, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: c2, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::ConferenceNotOpen);
@@ -398,7 +398,7 @@ async fn conferences() {
     let conv = conf2.conversation_id.clone();
     let call2 = ana
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     assert_eq!(call2.recording_rule.as_deref(), Some("none"));
@@ -423,7 +423,7 @@ async fn conferences() {
     let c2 = cc2.clone();
     let err = cris
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: c2, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: c2, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::ConferenceCancelled);
@@ -438,7 +438,7 @@ async fn conferences() {
     let conv = group.id.clone();
     let call3 = ana
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     assert!(call3.recording_rule.is_none() && !call3.can_record);

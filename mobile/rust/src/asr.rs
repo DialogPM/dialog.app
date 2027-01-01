@@ -42,6 +42,15 @@ impl Listener for Events {
     fn dictation(&self, id: &str, live: &Live) {
         event(json!({ "type": "dictation", "id": id, "done": live.done, "open": live.open }));
     }
+
+    fn working(&self, on: bool) {
+        crate::mt::hold(on);
+    }
+}
+
+/// Frees the memory of the model, for translation (crate::mt).
+pub(crate) fn make_room() {
+    ENGINE.unload();
 }
 
 fn text<'a>(req: &'a Value, key: &str) -> Result<&'a str, String> {

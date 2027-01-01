@@ -140,6 +140,10 @@ pub struct ServerInfoDto {
     /// (engine/call_settings.rs). Absent on older servers: it does.
     #[serde(default)]
     pub calls_relay_policy: crate::engine::RelayPolicy,
+    /// The operator's rules for calls (engine/call_rules.rs, which reads them leniently: a wrong
+    /// value must not cost the rest of this answer). Absent on older servers: the defaults.
+    #[serde(default)]
+    pub call_rules: Option<serde_json::Value>,
     /// Public key that signs the sender certificates of sealed messages.
     #[serde(default)]
     pub sealed_sender_trust_root: Option<String>,
@@ -183,6 +187,14 @@ pub struct ServerInfoDto {
     pub phone_confirm_enabled: bool,
     #[serde(default)]
     pub phone_confirm_number: Option<String>,
+    /// The newest layout of the call statistics that the server takes with a rating
+    /// (engine/calls.rs). Absent on older servers: the second.
+    #[serde(default = "second_layout")]
+    pub call_stats_version: i64,
+}
+
+fn second_layout() -> i64 {
+    2
 }
 
 /// The `defaults` key of /v1/info: each value absent = the app's own default.

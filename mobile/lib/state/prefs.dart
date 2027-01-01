@@ -50,6 +50,8 @@ const Object _keep = Object();
 
 bool? _optBool(Object? v) => v is bool ? v : null;
 
+Set<String> _codes(Object? v) => v is List ? v.whereType<String>().toSet() : const {};
+
 class Prefs {
   const Prefs({
     this.direction = Direction.a,
@@ -71,6 +73,7 @@ class Prefs {
     this.transferLimit = 0,
     this.voiceMask = false,
     this.callDenoise = false,
+    this.callNoCapture = false,
     this.groupCallSpeakerView = false,
     this.relockAfterMinutes = 0,
     this.dndUntil = 0,
@@ -96,6 +99,15 @@ class Prefs {
     this.voiceTextSpeed,
     this.voiceTextFull,
     this.voiceTextLive,
+    this.translateAuto = false,
+    this.translateTo,
+    this.translateSkip = const {},
+    this.translateAlways = const {},
+    this.translateOff = const {},
+    this.translateAsked = const {},
+    this.translateRecent = const [],
+    this.translateButton = true,
+    this.translateSpeed,
   });
 
   final Direction direction;
@@ -146,6 +158,9 @@ class Prefs {
 
   /// AI noise reduction of the microphone in calls (services/voice_fx.dart).
   final bool callDenoise;
+
+  /// One-to-one calls ask to be kept out of captures (state/call_privacy.dart).
+  final bool callNoCapture;
 
   /// Group calls show the active speaker large (else a grid of everyone), as last chosen on
   /// the call screen.
@@ -218,6 +233,32 @@ class Prefs {
   final double? voiceTextFull;
   final double? voiceTextLive;
 
+  /// Translation of received messages (state/translate.dart): by themselves, from every language;
+  /// and the language to translate into (null: the app's own).
+  final bool translateAuto;
+  final String? translateTo;
+
+  /// Languages the user reads besides that one.
+  final Set<String> translateSkip;
+
+  /// Languages translated by themselves although [translateAuto] is off, and those that are not
+  /// although it is on.
+  final Set<String> translateAlways;
+  final Set<String> translateOff;
+
+  /// Languages for which "always translate?" was asked: once each.
+  final Set<String> translateAsked;
+
+  /// The languages last picked to translate a single message into, the latest first.
+  final List<String> translateRecent;
+
+  /// The small button under messages in another language.
+  final bool translateButton;
+
+  /// How the speed test went: "ok", or "below" and the version of the app that found this phone
+  /// too slow. Anything else counts as not tested.
+  final String? translateSpeed;
+
   Prefs copyWith({
     Direction? direction,
     ThemePref? theme,
@@ -239,6 +280,7 @@ class Prefs {
     int? transferLimit,
     bool? voiceMask,
     bool? callDenoise,
+    bool? callNoCapture,
     bool? groupCallSpeakerView,
     int? relockAfterMinutes,
     int? dndUntil,
@@ -264,6 +306,15 @@ class Prefs {
     String? voiceTextSpeed,
     double? voiceTextFull,
     double? voiceTextLive,
+    bool? translateAuto,
+    String? translateTo,
+    Set<String>? translateSkip,
+    Set<String>? translateAlways,
+    Set<String>? translateOff,
+    Set<String>? translateAsked,
+    List<String>? translateRecent,
+    bool? translateButton,
+    String? translateSpeed,
   }) =>
       Prefs(
         direction: direction ?? this.direction,
@@ -285,6 +336,7 @@ class Prefs {
         transferLimit: transferLimit ?? this.transferLimit,
         voiceMask: voiceMask ?? this.voiceMask,
         callDenoise: callDenoise ?? this.callDenoise,
+        callNoCapture: callNoCapture ?? this.callNoCapture,
         groupCallSpeakerView: groupCallSpeakerView ?? this.groupCallSpeakerView,
         relockAfterMinutes: relockAfterMinutes ?? this.relockAfterMinutes,
         dndUntil: dndUntil ?? this.dndUntil,
@@ -310,6 +362,15 @@ class Prefs {
         voiceTextSpeed: voiceTextSpeed ?? this.voiceTextSpeed,
         voiceTextFull: voiceTextFull ?? this.voiceTextFull,
         voiceTextLive: voiceTextLive ?? this.voiceTextLive,
+        translateAuto: translateAuto ?? this.translateAuto,
+        translateTo: translateTo ?? this.translateTo,
+        translateSkip: translateSkip ?? this.translateSkip,
+        translateAlways: translateAlways ?? this.translateAlways,
+        translateOff: translateOff ?? this.translateOff,
+        translateAsked: translateAsked ?? this.translateAsked,
+        translateRecent: translateRecent ?? this.translateRecent,
+        translateButton: translateButton ?? this.translateButton,
+        translateSpeed: translateSpeed ?? this.translateSpeed,
       );
 
   Map<String, dynamic> toJson() => {
@@ -332,6 +393,7 @@ class Prefs {
         'transferLimit': transferLimit,
         'voiceMask': voiceMask,
         'callDenoise': callDenoise,
+        'callNoCapture': callNoCapture,
         'groupCallSpeakerView': groupCallSpeakerView,
         'relockAfterMinutes': relockAfterMinutes,
         'dndUntil': dndUntil,
@@ -357,6 +419,15 @@ class Prefs {
         'voiceTextSpeed': voiceTextSpeed,
         'voiceTextFull': voiceTextFull,
         'voiceTextLive': voiceTextLive,
+        'translateAuto': translateAuto,
+        'translateTo': translateTo,
+        'translateSkip': translateSkip.toList(),
+        'translateAlways': translateAlways.toList(),
+        'translateOff': translateOff.toList(),
+        'translateAsked': translateAsked.toList(),
+        'translateRecent': translateRecent,
+        'translateButton': translateButton,
+        'translateSpeed': translateSpeed,
       };
 
   factory Prefs.fromJson(Map<String, dynamic> j) {
@@ -381,6 +452,7 @@ class Prefs {
       transferLimit: j['transferLimit'] is int ? j['transferLimit'] as int : 0,
       voiceMask: j['voiceMask'] == true,
       callDenoise: j['callDenoise'] == true,
+      callNoCapture: j['callNoCapture'] == true,
       groupCallSpeakerView: j['groupCallSpeakerView'] == true,
       relockAfterMinutes: kRelockChoicesMinutes.contains(j['relockAfterMinutes']) ? j['relockAfterMinutes'] as int : 0,
       dndUntil: j['dndUntil'] is int ? j['dndUntil'] as int : 0,
@@ -407,6 +479,15 @@ class Prefs {
       voiceTextSpeed: j['voiceTextSpeed'] is String ? j['voiceTextSpeed'] as String : null,
       voiceTextFull: j['voiceTextFull'] is num ? (j['voiceTextFull'] as num).toDouble() : null,
       voiceTextLive: j['voiceTextLive'] is num ? (j['voiceTextLive'] as num).toDouble() : null,
+      translateAuto: j['translateAuto'] == true,
+      translateTo: j['translateTo'] is String ? j['translateTo'] as String : null,
+      translateSkip: _codes(j['translateSkip']),
+      translateAlways: _codes(j['translateAlways']),
+      translateOff: _codes(j['translateOff']),
+      translateAsked: _codes(j['translateAsked']),
+      translateRecent: _codes(j['translateRecent']).toList(),
+      translateButton: j['translateButton'] != false,
+      translateSpeed: j['translateSpeed'] is String ? j['translateSpeed'] as String : null,
     );
   }
 }

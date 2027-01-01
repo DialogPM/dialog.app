@@ -14,10 +14,11 @@ flate2 = "1"
 # Which cores the recognition thread runs on, its priority, and the memory there is (src/cpu.rs).
 libc = "0.2"
 log = "0.4"
+# Downloads the packs and checks them.
+pack-fetch = { path = "../pack-fetch" }
 # Only the types: the caller hands over the client, so downloads take the app's route (its proxy).
 reqwest = { version = "0.12", default-features = false }
 serde_json = "1"
-sha2 = "0.10"
 # Voice messages are AAC in an MP4 container, or WAV.
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "isomp4", "wav", "pcm"] }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
@@ -29,5 +30,6 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
 
 [dev-dependencies]
+sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }

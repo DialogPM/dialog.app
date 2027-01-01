@@ -16,6 +16,7 @@ import '../features/lock/lock_screen.dart';
 import '../features/onboarding/onboarding.dart';
 import '../features/onboarding/setup_screen.dart';
 import '../l10n/i18n.dart';
+import '../services/foreground.dart';
 import '../services/keep_alive.dart';
 import '../services/media.dart';
 import '../services/app_icon.dart' show applyNotificationDisguise;
@@ -31,6 +32,7 @@ import '../state/events.dart';
 import '../state/prefs.dart';
 import '../state/store.dart';
 import '../state/system_call_back.dart';
+import '../state/translate.dart';
 import '../state/voice_text.dart';
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
@@ -74,7 +76,7 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
 
   void _hidden() {
     appInForeground = false;
-    voiceText.appVisible(false);
+    foreground.visible(false);
     liveLocationsVisible(false);
     nearby?.visible(false);
     onAppHidden();
@@ -101,7 +103,7 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
       onShow: () {
         if (_starting(true)) return;
         appInForeground = true;
-        voiceText.appVisible(true);
+        foreground.visible(true);
         liveLocationsVisible(true);
         nearby?.visible(true);
         setAppHidden(false);
@@ -115,16 +117,17 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
       onPause: () {
         if (_starting(false)) return;
         appInForeground = false;
-        voiceText.appVisible(false);
+        foreground.visible(false);
         liveLocationsVisible(false);
         nearby?.visible(false);
         setAppHidden(true);
         voiceText.unload();
+        translation.unload();
       },
       onResume: () {
         if (_starting(true)) return;
         appInForeground = true;
-        voiceText.appVisible(true);
+        foreground.visible(true);
         liveLocationsVisible(true);
         nearby?.visible(true);
         setAppHidden(false);
@@ -148,6 +151,7 @@ class _ChatAppState extends ConsumerState<ChatApp> with WidgetsBindingObserver {
   void didHaveMemoryPressure() {
     dropMemoryCaches();
     voiceText.unload();
+    translation.unload();
   }
 
   @override

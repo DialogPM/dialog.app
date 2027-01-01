@@ -1,0 +1,32 @@
+# fxtranslate 0.5.1 with changes: see NOTICE. The model download, the network client and the
+# command-line parts of the original are left out.
+[package]
+name = "fxtranslate"
+version = "0.5.1"
+edition = "2021"
+description = "Rust reimplementation of the Firefox Translations inference engine (vendored, changed: see NOTICE)"
+license = "MPL-2.0"
+repository = "https://github.com/gregtatum/translations"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+# The model file is mapped into memory instead of copied onto the heap.
+memmap2 = { version = "0.9", optional = true }
+
+[build-dependencies]
+cc = "1"
+
+[features]
+default = ["fast"]
+fast = ["lean-embed", "gemmology", "mmap"]
+mmap = ["dep:memmap2"]
+lean-embed = []
+gemmology = []
+
+[lints.rust]
+# Switches of the original that this copy does not have.
+unexpected_cfgs = "allow"
+dead_code = "allow"

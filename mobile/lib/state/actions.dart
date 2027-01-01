@@ -25,6 +25,7 @@ import 'calls.dart' show callState;
 import 'call_log.dart';
 import 'notices.dart';
 import 'store.dart';
+import 'translate.dart';
 import 'stories.dart' show stories;
 import 'unread.dart';
 import '../services/boot_clock.dart';
@@ -115,6 +116,7 @@ Future<void> loadSession() async {
   unawaited(loadProfiles());
   unawaited(loadHiddenClose());
   unawaited(loadChatBackgrounds());
+  unawaited(translation.loadChats());
   unawaited(loadNotices());
   unawaited(loadCallLog());
   unawaited(stories.refresh().catchError((Object e) => debugPrint('stories: $e')));
@@ -141,6 +143,7 @@ void signedOut(String? reason) {
   final defaultServer = appData.appState?.defaultServerUrl ?? kDefaultServer;
   store.resetSession();
   resetChatBackgrounds();
+  translation.leaveAccount();
   resetAutoAnswer();
   applyDnd(0);
   applyProfiles(const NotificationProfiles());

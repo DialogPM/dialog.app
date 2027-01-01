@@ -229,14 +229,14 @@ pub(super) mod tests {
 
     const PW: &str = "auto answer pass 1";
     const ME: &str = "00000000-0000-4000-8000-000000000001";
-    const FRIEND: &str = "00000000-0000-4000-8000-000000000002";
-    const KNOWN: &str = "00000000-0000-4000-8000-000000000003";
+    pub(in crate::engine) const FRIEND: &str = "00000000-0000-4000-8000-000000000002";
+    pub(in crate::engine) const KNOWN: &str = "00000000-0000-4000-8000-000000000003";
     const STRANGER: &str = "00000000-0000-4000-8000-000000000004";
     const BLOCKED: &str = "00000000-0000-4000-8000-000000000005";
     const NO_KEY: &str = "00000000-0000-4000-8000-000000000006";
 
     #[derive(Default)]
-    struct Events(Mutex<Vec<(String, Value)>>);
+    pub(in crate::engine) struct Events(Mutex<Vec<(String, Value)>>);
     impl EventSink for Events {
         fn emit(&self, e: &str, v: Value) {
             self.0.lock().unwrap().push((e.to_string(), v));
@@ -244,7 +244,7 @@ pub(super) mod tests {
     }
 
     impl Events {
-        fn take(&self, name: &str) -> Vec<Value> {
+        pub(in crate::engine) fn take(&self, name: &str) -> Vec<Value> {
             let mut all = self.0.lock().unwrap();
             let (hit, rest): (Vec<_>, Vec<_>) = all.drain(..).partition(|(e, _)| e == name);
             *all = rest;
@@ -279,7 +279,7 @@ pub(super) mod tests {
         .join("\r\n")
     }
 
-    fn start(events: Arc<Events>, dir: &tempfile::TempDir) -> Core {
+    pub(in crate::engine) fn start(events: Arc<Events>, dir: &tempfile::TempDir) -> Core {
         let secrets: Arc<dyn crate::secrets::SecretStore> = Arc::new(crate::secrets::MemorySecrets::default());
         Core::start_with_secrets(
             CoreConfig { data_dir: dir.path().to_path_buf(), db_key: [9u8; 32], default_server_url: String::new(), platform: "test".into(), events },
@@ -291,7 +291,7 @@ pub(super) mod tests {
     /// Logged in (no server behind it), data locked with `PW`, and a few people: a contact, a
     /// known person whose chat we accepted, a stranger whose chat we did not, someone blocked,
     /// and a contact whose key we do not hold yet.
-    async fn setup(i: &Rc<Inner>) -> Result<()> {
+    pub(in crate::engine) async fn setup(i: &Rc<Inner>) -> Result<()> {
         let account = AccountInfo { account_id: ME.into(), number: "100".into(), device_id: 1, server_url: "http://127.0.0.1:9".into() };
         i.set_session(account, "token".into(), &AccountSecret([3u8; 32]), 1)?;
         i.lock_with_password(PW).await?;

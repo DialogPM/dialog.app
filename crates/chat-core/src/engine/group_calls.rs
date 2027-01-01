@@ -72,6 +72,14 @@
 //! client from recording without saying so, as with any call. Clients from before recording
 //! ignore `rec`.
 //!
+//! Consent to a recording: every recording has an id, `rid` next to `rec`. A device whose app
+//! asks its user says `consent` in `caps`; while someone the rule allows records and the user
+//! has not agreed, the app holds back its microphone and camera and asks. Agreed: the presence
+//! names the recording in `agree: [rid]`, and the recorder mixes that device in from then on
+//! (`GroupCallParticipant::recorded`). Not agreed within the server's `consent_seconds`
+//! (call_rules.rs): this device leaves the call. The conference's creator, who made the rule, is not asked. A device without
+//! `consent` (an older version) is told by `rec` and recorded, as before all this.
+//!
 //! In the call (clients from before these ignore them; none rings or counts as presence):
 //! * A raised hand is part of the presence like recording: `group_join` with `hand: true`, sent
 //!   at once when it goes up or down. A device's hand is listed with the time we first saw it
@@ -89,6 +97,25 @@
 //!   acts on: it closes that connection). Someone who joins later learns of the
 //!   removal from an admin in the call (`removed` in its presence reply) and, in a large call,
 //!   from anyone in it (the room certificate above).
+//!
+//! Calls without captures (engine/call_privacy.rs has the one-to-one kind), also part of the
+//! presence, so mesh and large calls have them alike and whoever joins later knows at once:
+//! * `caps: ["no_capture"]`: this device can keep the call out of screenshots and recordings. A
+//!   device whose presence does not say so (an older version, a browser, Linux) cannot.
+//! * `protect: true`: the call is kept out of captures. Any participant may ask; everyone who
+//!   heard it repeats it in their own presence, so it outlives the one who asked. There is no
+//!   way back: it holds until the call is over. Nobody records such a call either.
+//! * `group_protect` `{"captured": "screenshot" | "recording"}` (to the whole group, online
+//!   only): a capture was seen on the sender's device all the same.
+//! A one-to-one call without captures that continues here starts protected (`carry`).
+//!
+//! In a conference the organiser decides (`GroupCall::decides`): its creator, or while the
+//! creator is not in the call, the group admins in it. `protect` counts from them only (from
+//! others just for someone who is not in the call yet, or when nobody who decides is there:
+//! they repeat what was decided before). Everyone else asks with `ask: true` in the presence,
+//! so an organiser who comes later learns it too; the answer is `protect`, or a pairwise
+//! `group_protect` `{"declined": true}`, after which the same person cannot ask again for
+//! [`ASK_AGAIN_MS`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -98,9 +125,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::send::Job;
+use super::call_privacy;
+use super::calls::{CAPTURES_PER_WINDOW, CAPTURE_WINDOW_MS};
 use super::sfu_keys::{self, KeyAction, KeyState, RoomCert, SenderKey};
-use super::{call_checks, Inner};
-use crate::content::{CallSignal, Content};
+use super::{call_checks, conferences, Inner};
+use crate::content::{CallSignal, ConferenceMeta, Content};
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::util::{new_id, now_ms};
 
@@ -128,8 +157,11 @@ const SWEEP_EVERY: Duration = Duration::from_secs(5);
 const PAIR_KINDS: &[&str] = &["offer", "answer", "ice", "hangup", "media", "mute"];
 /// Kinds of the UI for the whole call: "hand" (`{"up": bool}`, sent in our presence),
 /// "react" (`{"emoji"}`, sent as `group_react`) and "remove" (a group admin takes the account
-/// `account_id` out of the call, sent as `group_remove`).
-const CALL_KINDS: &[&str] = &["hand", "react", "remove"];
+/// `account_id` out of the call, sent as `group_remove`), "protect" (`{"on": true}` keeps the call
+/// out of captures, or asks a conference's organiser to, sent in our presence; `{"captured"}`, sent
+/// as `group_protect`; `{"decline": true}`: the organiser says no to the account `account_id`),
+/// "consent" (`{"agree": true}`: we agree to be recorded, sent in our presence).
+const CALL_KINDS: &[&str] = &["hand", "react", "remove", "protect", "consent"];
 /// Reactions per sender device and window; more are dropped (the UI shows repeats as "×n").
 pub const REACTIONS_PER_WINDOW: usize = 5;
 pub const REACTION_WINDOW_MS: i64 = 3_000;
@@ -146,6 +178,14 @@ const HAND_WINDOW_MS: i64 = 60_000;
 /// says so). Lower than the mesh's limit of [`MAX_PARTICIPANTS`]: from there on, one more open
 /// microphone is mostly noise.
 pub const AUTO_MUTE_FROM: usize = 4;
+/// After the organiser declined a conference without captures, the same person may ask again
+/// this much later.
+pub const ASK_AGAIN_MS: i64 = 5 * 60_000;
+/// Requests to the organiser per device and window.
+const ASKS_PER_WINDOW: usize = 3;
+const ASK_WINDOW_MS: i64 = 60_000;
+/// More recordings than this at once are not something our apps agree to.
+const MAX_AGREED: usize = MAX_PARTICIPANTS;
 /// Requests for our key answered per requester device and window (large calls).
 pub const KEY_REQUESTS_PER_WINDOW: usize = 3;
 pub const KEY_REQUEST_WINDOW_MS: i64 = 10_000;
@@ -220,10 +260,31 @@ pub struct GroupCall {
     ringing: bool,
     ring_at: i64,
     declined: bool,
-    /// Devices in the call that say they are recording it.
-    recording: BTreeSet<(String, u32)>,
+    /// Devices in the call that say they are recording it -> the recording's id ("" from an
+    /// app that gives none).
+    recording: BTreeMap<(String, u32), String>,
+    /// Devices whose app asks its user before they are recorded.
+    can_consent: BTreeSet<(String, u32)>,
+    /// Devices -> the recordings they agreed to (ours included).
+    agreed: BTreeMap<(String, u32), BTreeSet<String>>,
+    /// We are asked to agree to a recording: until when (ms).
+    consent_until: Option<i64>,
     /// Devices with a raised hand -> when we first saw it up (our clock).
     hands: BTreeMap<(String, u32), i64>,
+    /// The call is kept out of captures: someone in it asked, until it is over.
+    protected: bool,
+    /// We are (one of) those who asked.
+    asked_by_me: bool,
+    /// Devices in the call -> whether they can keep it out of captures, from their presence.
+    can_protect: BTreeMap<(String, u32), bool>,
+    /// Conference: we asked the organiser to keep it out of captures, no answer yet.
+    asking: bool,
+    /// The organiser declined our request at this time (ms).
+    declined_us: Option<i64>,
+    /// Conference: devices that ask the organiser to keep it out of captures.
+    asks: BTreeSet<(String, u32)>,
+    /// Accounts whose request was declined here -> when (ms).
+    declined_asks: BTreeMap<String, i64>,
     /// Accounts a group admin took out of this call.
     removed: BTreeSet<String>,
     /// Large call: the secret the media server's room is derived from (None: mesh).
@@ -280,12 +341,43 @@ pub struct GroupCallParticipant {
     pub recording: bool,
     /// Its hand is raised: since when (ms, our clock; orders the queue).
     pub hand: Option<i64>,
+    /// It can keep the call out of captures; null until its presence said.
+    pub no_capture: Option<bool>,
+    /// While we record: it is part of our recording (its user agreed, or its app is from before
+    /// asking and was told).
+    pub recorded: bool,
     /// Its stream tag on the media server (large calls). Only streams with the tag of a
     /// participant listed here belong to the call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
     /// In a large call with an app that cannot take part in it (shown as "needs an update").
     pub outdated: bool,
+}
+
+/// Where a group call stands with captures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct GroupCallPrivacy {
+    /// Someone in the call asked: every device that can keeps it out of captures until it ends.
+    pub protected: bool,
+    pub asked_by_me: bool,
+    /// We asked the conference's organiser, who has not answered yet.
+    pub asking: bool,
+    /// Asking turns it on (always, outside conferences); else it goes to the organiser.
+    pub decides: bool,
+}
+
+/// What this device says about captures as it enters a call.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default)]
+pub struct GroupCallPrivacyRequest {
+    /// This device can keep the call out of captures.
+    pub can: bool,
+    /// We ask for it from the start.
+    pub ask: bool,
+    /// We come from a one-to-one call that was kept out of captures: so is this one.
+    pub carry: bool,
+    /// This app asks its user before they are recorded, and leaves when they do not agree.
+    pub consent: bool,
 }
 
 /// State of a group call (also the payload of the `group_call` event).
@@ -309,6 +401,12 @@ pub struct GroupCallInfo {
     pub recording_rule: Option<String>,
     /// The rule lets this account record.
     pub can_record: bool,
+    pub privacy: GroupCallPrivacy,
+    /// People who ask us, who decide in this conference, to keep it out of captures.
+    pub capture_requests: Vec<String>,
+    /// People who record and wait for us to agree: until then the app sends no sound or video
+    /// of ours.
+    pub consent_to: Vec<String>,
     /// We are a group admin: we may take someone out of the call.
     pub can_remove: bool,
     /// A group admin took us out of this call: no ring, no joining it again.
@@ -415,13 +513,15 @@ pub struct GroupCallSignalEvent {
     pub device_id: u32,
     /// "offer" | "answer" | "ice" | "hangup" | "media" | "mute" (asks us to mute), or for the
     /// whole call "react" (`{"emoji"}`) | "remove" (`{"account_id"}` was taken out of the call
-    /// by the sender, a group admin)
+    /// by the sender, a group admin) | "protect" (`{"captured"}`: seen on the sender's device;
+    /// `{"declined": true}`: the organiser said no to our request) | "consent" (`{"left":
+    /// true}`: we did not agree to a recording in time and are out of the call)
     pub kind: String,
     pub data: Value,
     pub relay: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct GroupCallStartRequest {
     pub conversation_id: String,
     #[serde(default)]
@@ -433,9 +533,11 @@ pub struct GroupCallStartRequest {
     /// group, starting joins it, whatever its kind. (`sfu` says so too.)
     #[serde(default)]
     pub sfu_capable: bool,
+    #[serde(default)]
+    pub privacy: GroupCallPrivacyRequest,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct GroupCallJoinRequest {
     pub conversation_id: String,
     pub call_id: String,
@@ -444,6 +546,8 @@ pub struct GroupCallJoinRequest {
     /// This app can encrypt frames and join large calls.
     #[serde(default)]
     pub sfu_capable: bool,
+    #[serde(default)]
+    pub privacy: GroupCallPrivacyRequest,
 }
 
 #[derive(Debug, Deserialize)]
@@ -476,8 +580,18 @@ impl GroupCall {
             ringing: false,
             ring_at: 0,
             declined: false,
-            recording: BTreeSet::new(),
+            recording: BTreeMap::new(),
+            can_consent: BTreeSet::new(),
+            agreed: BTreeMap::new(),
+            consent_until: None,
             hands: BTreeMap::new(),
+            protected: false,
+            asked_by_me: false,
+            can_protect: BTreeMap::new(),
+            asking: false,
+            declined_us: None,
+            asks: BTreeSet::new(),
+            declined_asks: BTreeMap::new(),
             removed: BTreeSet::new(),
             sfu: None,
             tags: BTreeMap::new(),
@@ -619,13 +733,171 @@ impl GroupCall {
     /// What our presence (`group_join` as a heartbeat) says about this device.
     fn presence(&self, me: &(String, u32)) -> Value {
         let mut data = json!({ "heartbeat": true, "video": self.video });
-        if self.recording.contains(me) {
+        if let Some(id) = self.recording.get(me) {
             data["rec"] = Value::Bool(true);
+            data["rid"] = Value::String(id.clone());
         }
         if self.hands.contains_key(me) {
             data["hand"] = Value::Bool(true);
         }
-        self.with_sfu(data)
+        self.with_sfu(self.with_privacy(me, data))
+    }
+
+    /// Adds to a presence what this device can do about captures and recordings, that the call
+    /// is to be kept out of captures (or that we ask for it), and what we agreed to.
+    fn with_privacy(&self, me: &(String, u32), mut data: Value) -> Value {
+        let mut caps = Vec::new();
+        if self.can_protect.get(me) == Some(&true) {
+            caps.push(call_privacy::CAP);
+        }
+        if self.can_consent.contains(me) {
+            caps.push(call_privacy::CONSENT_CAP);
+        }
+        if !caps.is_empty() {
+            data["caps"] = json!(caps);
+        }
+        if self.protected {
+            data["protect"] = Value::Bool(true);
+        } else if self.asking {
+            data["ask"] = Value::Bool(true);
+        }
+        let agreed: Vec<&String> = self.agreed.get(me).into_iter().flatten().filter(|id| !id.is_empty()).collect();
+        if !agreed.is_empty() {
+            data["agree"] = json!(agreed);
+        }
+        data
+    }
+
+    /// Whether `account` decides if the call is kept out of captures: everyone in a group call;
+    /// in a conference its creator or, while the creator is not in the call, a group admin.
+    fn decides(&self, conf: Option<&ConferenceMeta>, account: &str, admin: bool) -> bool {
+        conf.is_none_or(|m| account == m.created_by || (admin && !self.participants.keys().any(|(a, _)| *a == m.created_by)))
+    }
+
+    fn protect(&mut self) {
+        self.protected = true;
+        self.asked_by_me |= std::mem::take(&mut self.asking);
+        self.asks.clear();
+    }
+
+    /// We enter the call: what this device can do, and what it asks for or brings along.
+    /// `decides`: see [`GroupCall::decides`].
+    fn enter_privacy(&mut self, me: &(String, u32), req: GroupCallPrivacyRequest, decides: bool) {
+        self.can_protect.insert(me.clone(), req.can);
+        if req.consent {
+            self.can_consent.insert(me.clone());
+        } else {
+            self.can_consent.remove(me);
+        }
+        if decides {
+            self.asked_by_me |= req.ask;
+            if req.ask || req.carry {
+                self.protect();
+            }
+        } else if req.ask {
+            // Once: not again after the organiser said no.
+            self.asked_by_me |= self.protected;
+            self.asking = !self.protected && self.declined_us.is_none();
+        }
+    }
+
+    /// What a presence of `key` says about captures. One without `protect` takes nothing back.
+    /// `is_admin`: whether an account is a group admin.
+    fn take_privacy(&mut self, key: &(String, u32), data: &Value, conf: Option<&ConferenceMeta>, is_admin: impl Fn(&str) -> bool) {
+        self.can_protect.insert(key.clone(), call_privacy::can(data));
+        if !call_privacy::asks(data) || self.protected {
+            return;
+        }
+        let counts = self.decides(conf, &key.0, is_admin(&key.0)) || {
+            // Someone who repeats what was decided before: not over the head of an organiser
+            // who is in the call with us, and never against a recording.
+            let decided_here = self.joined && self.participants.keys().any(|(a, _)| conf.is_some_and(|m| *a == m.created_by) || is_admin(a));
+            !decided_here && self.recording.is_empty()
+        };
+        if counts {
+            self.protect();
+        }
+    }
+
+    /// What a presence of `key` says about recordings: its own, and the ones it agreed to.
+    fn take_recording(&mut self, key: &(String, u32), data: &Value) {
+        let id = |v: &Value| v.as_str().filter(|x| crate::util::is_id(x)).map(str::to_string);
+        // Every time (absent: it is not recording).
+        if data.get("rec").and_then(Value::as_bool).unwrap_or(false) {
+            self.recording.insert(key.clone(), data.get("rid").and_then(id).unwrap_or_default());
+        } else {
+            self.recording.remove(key);
+        }
+        if call_privacy::has_cap(data, call_privacy::CONSENT_CAP) {
+            self.can_consent.insert(key.clone());
+        } else {
+            self.can_consent.remove(key);
+        }
+        let agreed = data.get("agree").and_then(Value::as_array).into_iter().flatten().filter_map(id).take(MAX_AGREED).collect();
+        self.agreed.insert(key.clone(), agreed);
+    }
+
+    /// Whether our recording has the device `key`.
+    fn recorded(&self, me: &(String, u32), key: &(String, u32), conf: &ConferenceMeta) -> bool {
+        let Some(id) = self.recording.get(me) else { return false };
+        key.0 == me.0
+            || key.0 == conf.created_by
+            // Its presence was heard, and its app does not ask.
+            || (self.can_protect.contains_key(key) && !self.can_consent.contains(key))
+            || self.agreed.get(key).is_some_and(|a| a.contains(id))
+    }
+
+    /// The devices whose recording we have not agreed to and have to: the rule lets them record,
+    /// and it is not for us to decide who may.
+    fn consent_to(&self, me: &(String, u32), conf: Option<&ConferenceMeta>) -> Vec<(String, u32)> {
+        let Some(m) = conf.filter(|m| self.joined && self.can_consent.contains(me) && m.created_by != me.0) else { return Vec::new() };
+        self.recording
+            .iter()
+            .filter(|((a, _), id)| *a != me.0 && conferences::may_record(m, a) && !self.agreed.get(me).is_some_and(|x| x.contains(*id)))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// We agree to every recording that is on.
+    fn agree(&mut self, me: &(String, u32), conf: Option<&ConferenceMeta>) -> bool {
+        let ids: Vec<String> = self.consent_to(me, conf).iter().filter_map(|k| self.recording.get(k).cloned()).collect();
+        let any = !ids.is_empty();
+        self.agreed.entry(me.clone()).or_default().extend(ids);
+        any
+    }
+
+    /// Follows the recordings: what we agreed to ends with its recording, and the time to agree
+    /// (`wait_ms`) runs while there is something to agree to.
+    fn settle_consent(&mut self, me: &(String, u32), conf: Option<&ConferenceMeta>, now: i64, wait_ms: i64) {
+        let on: BTreeSet<&String> = self.recording.values().collect();
+        if let Some(mine) = self.agreed.get_mut(me) {
+            mine.retain(|id| on.contains(id));
+        }
+        if self.consent_to(me, conf).is_empty() {
+            self.consent_until = None;
+        } else {
+            self.consent_until.get_or_insert(now + wait_ms);
+        }
+    }
+
+    /// Drops what devices no longer in the call said of themselves.
+    fn retain_devices(&mut self, keep: impl Fn(&(String, u32)) -> bool) {
+        self.recording.retain(|k, _| keep(k));
+        self.can_consent.retain(&keep);
+        self.agreed.retain(|k, _| keep(k));
+        self.hands.retain(|k, _| keep(k));
+        self.can_protect.retain(|k, _| keep(k));
+        self.asks.retain(&keep);
+    }
+
+    /// The call `old`, which we were in, gave way to this one: it stays out of captures.
+    fn carry_privacy(&mut self, old: &GroupCall) {
+        self.protected |= old.protected;
+        self.asked_by_me |= old.asked_by_me;
+    }
+
+    fn privacy(&self) -> GroupCallPrivacy {
+        GroupCallPrivacy { protected: self.protected, asked_by_me: self.asked_by_me, asking: self.asking, decides: false }
     }
 
     /// Takes an account out of the call (a group admin's `group_remove`); false if it was
@@ -635,8 +907,7 @@ impl GroupCall {
             return false;
         }
         self.participants.retain(|(a, _), _| a != account);
-        self.recording.retain(|(a, _)| a != account);
-        self.hands.retain(|(a, _), _| a != account);
+        self.retain_devices(|(a, _)| a != account);
         self.tags.retain(|(a, _), _| a != account);
         self.outdated.retain(|(a, _)| a != account);
         self.peer_keys.retain(|(a, _), _| a != account);
@@ -708,6 +979,11 @@ impl Inner {
     fn group_call_info(&self, c: &GroupCall, ended: bool) -> GroupCallInfo {
         let (me, dev) = self.me_device().unwrap_or_default();
         let relay_only = self.calls_relay_only();
+        let mine = (me.clone(), dev);
+        let conf = self.conference_meta(&c.group_id);
+        let admin = self.is_group_admin(&c.group_id, &me);
+        let decides = c.decides(conf.as_ref(), &me, admin);
+        let people = |keys: Vec<&(String, u32)>| -> Vec<String> { keys.into_iter().map(|(a, _)| a.clone()).collect::<BTreeSet<_>>().into_iter().collect() };
         GroupCallInfo {
             group_id: c.group_id.clone(),
             conversation_id: c.conversation_id.clone(),
@@ -723,8 +999,10 @@ impl Inner {
                     device_id: *d,
                     me: *a == me && *d == dev,
                     relay: !(*a == me && *d == dev) && (relay_only || self.relays_stranger(a)),
-                    recording: c.recording.contains(&(a.clone(), *d)),
+                    recording: c.recording.contains_key(&(a.clone(), *d)),
                     hand: c.hands.get(&(a.clone(), *d)).copied(),
+                    no_capture: c.can_protect.get(&(a.clone(), *d)).copied(),
+                    recorded: conf.as_ref().is_some_and(|m| c.recorded(&mine, &(a.clone(), *d), m)),
                     tag: if *a == me && *d == dev { c.my_tag.clone() } else { c.tags.get(&(a.clone(), *d)).cloned() },
                     outdated: c.outdated.contains(&(a.clone(), *d)),
                 })
@@ -733,9 +1011,12 @@ impl Inner {
             ringing: c.ringing && !ended,
             ended,
             max_participants: c.limit(),
-            recording_rule: self.conference_meta(&c.group_id).map(|m| m.recording),
-            can_record: self.may_record_in(&c.group_id),
-            can_remove: self.is_group_admin(&c.group_id, &me),
+            recording_rule: conf.as_ref().map(|m| m.recording.clone()),
+            can_record: !c.protected && self.may_record_in(&c.group_id),
+            privacy: GroupCallPrivacy { decides, ..c.privacy() },
+            capture_requests: if c.joined && decides { people(c.asks.iter().filter(|(a, _)| *a != me).collect()) } else { Vec::new() },
+            consent_to: people(c.consent_to(&mine, conf.as_ref()).iter().collect()),
+            can_remove: admin,
             removed: c.removed.contains(&me),
             auto_mute_from: AUTO_MUTE_FROM,
             sfu: c.sfu.is_some(),
@@ -746,6 +1027,10 @@ impl Inner {
     }
 
     fn emit_group_call(&self, group_id: &str) {
+        let wait_ms = self.call_rules().consent_seconds * 1000;
+        if let (Ok(me), Some(c)) = (self.me_device(), self.group_calls.borrow_mut().get_mut(group_id)) {
+            c.settle_consent(&me, self.conference_meta(group_id).as_ref(), now_ms(), wait_ms);
+        }
         let info = self.group_calls.borrow().get(group_id).map(|c| self.group_call_info(c, false));
         if let Some(info) = info {
             self.emit("group_call", &info);
@@ -803,7 +1088,7 @@ impl Inner {
         let existing = self.group_calls.borrow().get(&gid).filter(|c| c.live()).map(|c| c.call_id.clone());
         if let Some(call_id) = existing {
             return self
-                .group_call_join(GroupCallJoinRequest { conversation_id: req.conversation_id, call_id, video: req.video, sfu_capable: req.sfu || req.sfu_capable })
+                .group_call_join(GroupCallJoinRequest { conversation_id: req.conversation_id, call_id, video: req.video, sfu_capable: req.sfu || req.sfu_capable, privacy: req.privacy })
                 .await;
         }
         // A conference's call opens shortly before its start (engine/conferences.rs).
@@ -821,7 +1106,7 @@ impl Inner {
         self.group_calls.borrow_mut().insert(gid.clone(), call);
         // A call link's members are not rung: people come by the link when they mean to.
         let ring = !self.is_call_link_group(&gid);
-        self.join_group_call(&gid, &req.conversation_id, ring, req.video, req.sfu || req.sfu_capable)
+        self.join_group_call(&gid, &req.conversation_id, ring, req.video, req.sfu || req.sfu_capable, req.privacy)
     }
 
     /// Joins the call in progress in the group.
@@ -831,7 +1116,7 @@ impl Inner {
         if !known {
             return Err(CoreError::not_found("this call is over"));
         }
-        self.join_group_call(&gid, &req.conversation_id, false, req.video, req.sfu_capable)
+        self.join_group_call(&gid, &req.conversation_id, false, req.video, req.sfu_capable, req.privacy)
     }
 
     /// Whether the server offers a media server for large calls (`sfu_enabled` in /v1/info).
@@ -846,7 +1131,8 @@ impl Inner {
         }
     }
 
-    fn join_group_call(self: &Rc<Self>, gid: &str, conv_id: &str, ring: bool, video: bool, sfu_capable: bool) -> Result<GroupCallInfo> {
+    #[allow(clippy::too_many_arguments)]
+    fn join_group_call(self: &Rc<Self>, gid: &str, conv_id: &str, ring: bool, video: bool, sfu_capable: bool, privacy: GroupCallPrivacyRequest) -> Result<GroupCallInfo> {
         if !self.calls_allowed() {
             return Err(CoreError::new(ErrorCode::Forbidden, "calls are turned off in settings"));
         }
@@ -894,7 +1180,9 @@ impl Inner {
             c.heartbeat_at = now;
             c.hands.remove(&me);
             c.participants.insert(me.clone(), now);
-            (c.call_id.clone(), c.with_sfu(json!({ "ring": ring, "video": video })))
+            let decides = c.decides(self.conference_meta(gid).as_ref(), &me.0, self.is_group_admin(gid, &me.0));
+            c.enter_privacy(&me, privacy, decides);
+            (c.call_id.clone(), c.with_sfu(c.with_privacy(&me, json!({ "ring": ring, "video": video }))))
         };
         // Calling into a group we were added to accepts it.
         self.accept_on_send(conv_id)?;
@@ -933,8 +1221,8 @@ impl Inner {
             }
             c.joined = false;
             c.participants.remove(&me);
-            c.recording.remove(&me);
-            c.hands.remove(&me);
+            c.retain_devices(|k| *k != me);
+            c.asking = false;
             c.my_tag = None;
             c.my_tag_nonce = None;
             c.keys = None;
@@ -985,7 +1273,17 @@ impl Inner {
         let (call_id, presence, changed) = {
             let mut calls = self.group_calls.borrow_mut();
             let c = calls.get_mut(&gid).filter(|c| c.joined).ok_or_else(|| CoreError::not_found("not in this call"))?;
-            let changed = if req.on { c.recording.insert(me.clone()) } else { c.recording.remove(&me) };
+            if req.on && c.protected {
+                return Err(CoreError::new(ErrorCode::RecordingNotAllowed, "this call is kept out of recordings"));
+            }
+            let changed = if !req.on {
+                c.recording.remove(&me).is_some()
+            } else if c.recording.contains_key(&me) {
+                false
+            } else {
+                c.recording.insert(me.clone(), new_id());
+                true
+            };
             (c.call_id.clone(), c.presence(&me), changed)
         };
         if changed {
@@ -1021,7 +1319,7 @@ impl Inner {
     /// Whether this device is in the group's call and has said it is recording it.
     pub(super) fn recording_announced(&self, group_id: &str) -> bool {
         let Ok(me) = self.me_device() else { return false };
-        self.group_calls.borrow().get(group_id).is_some_and(|c| c.joined && c.recording.contains(&me))
+        self.group_calls.borrow().get(group_id).is_some_and(|c| c.joined && c.recording.contains_key(&me))
     }
 
     /// The UI is still in the call (called every few seconds); without it this device leaves.
@@ -1149,6 +1447,82 @@ impl Inner {
                 // Online only: a reaction that arrives late means nothing.
                 self.send_to_group(&gid, &group_signal(&gid, &call_id, "group_react", data, None), true).await
             }
+            "consent" => {
+                if req.data.get("agree").and_then(Value::as_bool) != Some(true) {
+                    return Err(CoreError::invalid("invalid call signal"));
+                }
+                let conf = self.conference_meta(&gid);
+                let presence = {
+                    let mut calls = self.group_calls.borrow_mut();
+                    let Some(c) = calls.get_mut(&gid) else { return Ok(()) };
+                    c.agree(&me, conf.as_ref()).then(|| c.presence(&me))
+                };
+                if let Some(data) = presence {
+                    // Reliable: whoever records waits for it.
+                    self.enqueue(&Job::Group { group_id: gid.clone(), content: group_signal(&gid, &call_id, "group_join", data, None) })?;
+                    self.emit_group_call(&gid);
+                }
+                Ok(())
+            }
+            "protect" if req.data.get("decline").and_then(Value::as_bool) == Some(true) => {
+                let (conf, admin) = (self.conference_meta(&gid), self.is_group_admin(&gid, &me.0));
+                let devices: Vec<(String, u32)> = {
+                    let mut calls = self.group_calls.borrow_mut();
+                    let Some(c) = calls.get_mut(&gid) else { return Ok(()) };
+                    if conf.is_none() || !c.decides(conf.as_ref(), &me.0, admin) {
+                        return Err(CoreError::new(ErrorCode::Forbidden, "only the organiser answers this"));
+                    }
+                    let devices: Vec<_> = c.asks.iter().filter(|(a, _)| *a == req.account_id).cloned().collect();
+                    if !devices.is_empty() {
+                        c.asks.retain(|(a, _)| *a != req.account_id);
+                        c.declined_asks.insert(req.account_id.clone(), now_ms());
+                    }
+                    devices
+                };
+                for (account_id, device) in devices {
+                    let content = group_signal(&gid, &call_id, "group_protect", json!({ "declined": true }), Some(device));
+                    self.enqueue(&Job::Account { account_id, content })?;
+                }
+                self.emit_group_call(&gid);
+                Ok(())
+            }
+            "protect" => {
+                let data = call_privacy::clean_protect(&req.data).ok_or_else(|| CoreError::invalid("invalid call signal"))?;
+                if data.get("captured").is_some() {
+                    // Told only in a call that should have none; a burst is one notice.
+                    let protected = self.group_calls.borrow().get(&gid).is_some_and(|c| c.protected);
+                    if !protected || !self.call_burst_ok("out:captured", &gid, CAPTURES_PER_WINDOW, CAPTURE_WINDOW_MS) {
+                        return Ok(());
+                    }
+                    return self.send_to_group(&gid, &group_signal(&gid, &call_id, "group_protect", data, None), true).await;
+                }
+                let (conf, admin) = (self.conference_meta(&gid), self.is_group_admin(&gid, &me.0));
+                let presence = {
+                    let mut calls = self.group_calls.borrow_mut();
+                    let Some(c) = calls.get_mut(&gid) else { return Ok(()) };
+                    let changed = if c.protected {
+                        c.asked_by_me = true;
+                        false
+                    } else if c.decides(conf.as_ref(), &me.0, admin) {
+                        c.asked_by_me = true;
+                        c.protect();
+                        true
+                    } else {
+                        // For the organiser to say; one request at a time.
+                        if c.declined_us.is_some_and(|at| now_ms() - at < ASK_AGAIN_MS) {
+                            return Err(CoreError::new(ErrorCode::RateLimited, "the organiser declined a moment ago"));
+                        }
+                        !std::mem::replace(&mut c.asking, true)
+                    };
+                    changed.then(|| c.presence(&me))
+                };
+                if let Some(data) = presence {
+                    // Reliable, like recording: everyone must know now.
+                    self.enqueue(&Job::Group { group_id: gid.clone(), content: group_signal(&gid, &call_id, "group_join", data, None) })?;
+                }
+                self.emit_group_call(&gid);
+                Ok(())
+            }
             "remove" => {
                 let target = req.account_id;
                 if !crate::util::is_id(&target) || target == me.0 {
@@ -1242,6 +1616,7 @@ impl Inner {
                 let sfu_presence = call_checks::sfu_presence(&s.data);
                 let targeted = s.target_device.is_some();
                 let i_am_admin = self.is_group_admin(&gid, &me);
+                let conf = self.conference_meta(&gid);
                 let known = self.group_calls.borrow().get(&gid).is_some_and(|c| c.call_id == s.call_id);
                 // New calls in a group we did not accept count against the same per-caller limit
                 // as one-to-one calls from strangers.
@@ -1264,10 +1639,11 @@ impl Inner {
                         // call that is not new is kept.
                         Some(c) if c.live() && keeps_running_call(&c.call_id, c.started_at, &s.call_id, now) => return Ok(()),
                         other => {
+                            let mut call = GroupCall::new(&s.call_id, &gid, &conv_id, from, sent_at, video);
                             if let Some(old) = other.filter(|c| c.joined) {
                                 replaced = Some(old.call_id.clone());
+                                call.carry_privacy(old);
                             }
-                            let call = GroupCall::new(&s.call_id, &gid, &conv_id, from, sent_at, video);
                             calls.insert(gid.clone(), call);
                         }
                     }
@@ -1294,11 +1670,17 @@ impl Inner {
                         return Ok(());
                     }
                     c.participants.insert(key.clone(), now);
-                    // What the device says about recording, every time (absent: it is not).
-                    if s.data.get("rec").and_then(Value::as_bool).unwrap_or(false) {
-                        c.recording.insert(key.clone());
-                    } else {
-                        c.recording.remove(&key);
+                    c.take_privacy(&key, &s.data, conf.as_ref(), |a| self.is_group_admin(&gid, a));
+                    c.take_recording(&key, &s.data);
+                    // Asks the conference's organiser: one request per person, not again right
+                    // after a no.
+                    if conf.is_none() || c.protected || !s.data.get("ask").and_then(Value::as_bool).unwrap_or(false) {
+                        c.asks.remove(&key);
+                    } else if !c.asks.contains(&key)
+                        && !c.declined_asks.get(from).is_some_and(|at| now - at < ASK_AGAIN_MS)
+                        && self.call_burst_ok("ask", &format!("{from}:{device}"), ASKS_PER_WINDOW, ASK_WINDOW_MS)
+                    {
+                        c.asks.insert(key.clone());
                     }
                     // The same for a raised hand; one raised too often stays down.
                     if !s.data.get("hand").and_then(Value::as_bool).unwrap_or(false) {
@@ -1404,8 +1786,7 @@ impl Inner {
                 let removed = {
                     let mut calls = self.group_calls.borrow_mut();
                     calls.get_mut(&gid).filter(|c| c.call_id == s.call_id).is_some_and(|c| {
-                        c.recording.remove(&key);
-                        c.hands.remove(&key);
+                        c.retain_devices(|k| *k != key);
                         c.tags.remove(&key);
                         c.outdated.remove(&key);
                         c.peer_keys.remove(&key);
@@ -1450,6 +1831,40 @@ impl Inner {
                     return Ok(());
                 }
                 self.emit_call_signal(&gid, conv_id, s.call_id, from, device, "react", data);
+            }
+            "group_protect" => {
+                if age > SIGNAL_MAX_AGE_MS {
+                    return Ok(());
+                }
+                if s.data.get("declined").and_then(Value::as_bool) == Some(true) {
+                    let (conf, admin) = (self.conference_meta(&gid), self.is_group_admin(&gid, from));
+                    let presence = {
+                        let mut calls = self.group_calls.borrow_mut();
+                        let Some(c) = calls.get_mut(&gid).filter(|c| c.joined && c.asking && c.call_id == s.call_id && c.participants.contains_key(&key)) else {
+                            return Ok(());
+                        };
+                        if s.target_device != Some(my_dev) || conf.is_none() || !c.decides(conf.as_ref(), from, admin) {
+                            return Ok(());
+                        }
+                        c.asking = false;
+                        c.declined_us = Some(now_ms());
+                        c.presence(&(me.clone(), my_dev))
+                    };
+                    // The request goes away for whoever else decides too.
+                    self.enqueue(&Job::Group { group_id: gid.clone(), content: group_signal(&gid, &s.call_id, "group_join", presence, None) })?;
+                    self.emit_group_call(&gid);
+                    self.emit_call_signal(&gid, conv_id, s.call_id, from, device, "protect", json!({ "declined": true }));
+                    return Ok(());
+                }
+                // Asking travels in the presence; else this only tells of a capture.
+                let Some(data) = call_privacy::clean_protect(&s.data).filter(|d| d.get("captured").is_some()) else { return Ok(()) };
+                let counts = self.group_calls.borrow().get(&gid).is_some_and(|c| {
+                    c.joined && c.protected && c.call_id == s.call_id && c.participants.contains_key(&key) && !c.removed.contains(from)
+                });
+                if !counts || !self.call_burst_ok("captured", &format!("{from}:{device}"), CAPTURES_PER_WINDOW, CAPTURE_WINDOW_MS) {
+                    return Ok(());
+                }
+                self.emit_call_signal(&gid, conv_id, s.call_id, from, device, "protect", data);
             }
             "group_remove" => {
                 if age > SIGNAL_MAX_AGE_MS {
@@ -2220,14 +2635,14 @@ impl Inner {
                 if let Some(c) = self.group_calls.borrow_mut().get_mut(&gid) {
                     c.joined = false;
                     c.participants.clear();
-                    c.recording.clear();
-                    c.hands.clear();
+                    c.retain_devices(|_| false);
                 }
                 self.end_group_call_if_empty(&gid);
                 continue;
             }
             let attested = self.attested(&gid);
             let mut leave = false;
+            let mut not_agreed: Option<(String, String)> = None;
             let mut heartbeat: Option<(String, Value)> = None;
             let changed = {
                 let mut calls = self.group_calls.borrow_mut();
@@ -2242,9 +2657,9 @@ impl Inner {
                     member && now - *seen <= PRESENCE_TIMEOUT_MS
                 });
                 let mut changed = c.participants.len() != before;
+                let present: BTreeSet<(String, u32)> = c.participants.keys().cloned().collect();
+                c.retain_devices(|k| present.contains(k));
                 let present = &c.participants;
-                c.recording.retain(|k| present.contains_key(k));
-                c.hands.retain(|k, _| present.contains_key(k));
                 c.tags.retain(|k, _| present.contains_key(k));
                 c.outdated.retain(|k| present.contains_key(k));
                 c.peer_keys.retain(|k, _| present.contains_key(k));
@@ -2255,12 +2670,22 @@ impl Inner {
                 }
                 if c.joined && now - c.ui_seen > UI_TIMEOUT_MS {
                     leave = true;
+                } else if c.joined && c.consent_until.is_some_and(|t| now >= t) {
+                    not_agreed = Some((c.conversation_id.clone(), c.call_id.clone()));
                 } else if c.joined && now - c.heartbeat_at >= HEARTBEAT_MS {
                     c.heartbeat_at = now;
                     heartbeat = Some((c.call_id.clone(), c.presence(&me)));
                 }
                 changed
             };
+            if let Some((conv_id, call_id)) = not_agreed {
+                // Recorded, and the user did not agree: out of the call.
+                self.emit_call_signal(&gid, conv_id, call_id, &me.0, me.1, "consent", json!({ "left": true }));
+                if let Err(e) = self.leave_group_call(&gid, true) {
+                    log::warn!("group call leave: {e}");
+                }
+                continue;
+            }
             if leave {
                 log::warn!("leaving group call in {gid}: the UI stopped confirming it");
                 if let Err(e) = self.leave_group_call(&gid, true) {
@@ -2392,8 +2817,8 @@ mod tests {
         let mut c = GroupCall::new(&new_id(), "g", "conv", "a", 0, true);
         assert_eq!(c.presence(&me), json!({ "heartbeat": true, "video": true }));
         c.hands.insert(me.clone(), 5);
-        c.recording.insert(me.clone());
-        assert_eq!(c.presence(&me), json!({ "heartbeat": true, "video": true, "rec": true, "hand": true }));
+        c.recording.insert(me.clone(), "r".into());
+        assert_eq!(c.presence(&me), json!({ "heartbeat": true, "video": true, "rec": true, "rid": "r", "hand": true }));
         // Someone else's hand is not ours.
         c.hands.clear();
         c.hands.insert(("b".to_string(), 1), 5);
@@ -2569,12 +2994,12 @@ mod tests {
         for k in [("a".to_string(), 1), ("b".to_string(), 1), ("b".to_string(), 2), ("c".to_string(), 1)] {
             c.participants.insert(k.clone(), 0);
             c.hands.insert(k.clone(), 0);
-            c.recording.insert(k);
+            c.recording.insert(k, String::new());
         }
         assert!(c.remove_account("b", "a"));
         assert!(!c.remove_account("b", "a"), "only once");
         assert_eq!(c.participants.len(), 2);
-        assert!(c.participants.keys().chain(c.hands.keys()).chain(c.recording.iter()).all(|(a, _)| a != "b"));
+        assert!(c.participants.keys().chain(c.hands.keys()).chain(c.recording.keys()).all(|(a, _)| a != "b"));
         assert!(!c.declined);
         c.ringing = true;
         assert!(c.remove_account("c", "c"));
@@ -2648,5 +3073,484 @@ mod tests {
         assert!(keeps_running_call(big, t, small, t + GLARE_WINDOW_MS + 1));
         assert!(keeps_running_call(big, t, small, t + 3_600_000));
         assert!(keeps_running_call(small, t, big, t + 3_600_000));
+    }
+
+    /// What presences say about captures: from a device that can, one that cannot and one from
+    /// before all this; nothing takes a request back, and everyone who heard it passes it on.
+    #[test]
+    fn presence_carries_captures() {
+        let (a, b, c) = (("a".to_string(), 1), ("b".to_string(), 1), ("c".to_string(), 1));
+        let enter = |can, ask, carry| GroupCallPrivacyRequest { can, ask, carry, consent: false };
+        let call = || GroupCall::new(&new_id(), "g", "conv", "a", 0, false);
+
+        let (mut ana, mut bob) = (call(), call());
+        ana.enter_privacy(&a, enter(true, false, false), true);
+        bob.enter_privacy(&b, enter(false, false, false), true);
+        assert_eq!(ana.presence(&a)["caps"], json!(["no_capture"]));
+        assert_eq!(bob.presence(&b), json!({ "heartbeat": true, "video": false }));
+        ana.take_privacy(&b, &bob.presence(&b), None, |_| false);
+        bob.take_privacy(&a, &ana.presence(&a), None, |_| false);
+        assert_eq!((ana.can_protect.get(&b), bob.can_protect.get(&a)), (Some(&false), Some(&true)));
+        assert_eq!(ana.privacy(), GroupCallPrivacy::default());
+
+        // Ana asks; Bob hears it and tells Cris, who comes when Ana has left.
+        ana.enter_privacy(&a, enter(true, true, false), true);
+        bob.take_privacy(&a, &ana.presence(&a), None, |_| false);
+        assert_eq!(bob.privacy(), GroupCallPrivacy { protected: true, asked_by_me: false, ..Default::default() });
+        let mut cris = call();
+        cris.take_privacy(&b, &bob.reply_presence(&b, false), None, |_| false);
+        cris.enter_privacy(&c, enter(true, false, false), true);
+        assert_eq!(cris.privacy(), GroupCallPrivacy { protected: true, asked_by_me: false, ..Default::default() });
+        assert_eq!(cris.presence(&c)["protect"], true);
+        // A presence without it (an older version) takes nothing back.
+        cris.take_privacy(&b, &json!({ "heartbeat": true, "video": false }), None, |_| false);
+        assert!(cris.protected);
+
+        // A one-to-one call without captures continues here; a call that gave way to another.
+        let mut moved = call();
+        moved.enter_privacy(&a, enter(true, false, true), true);
+        assert_eq!(moved.privacy(), GroupCallPrivacy { protected: true, asked_by_me: false, ..Default::default() });
+        let mut winner = call();
+        winner.carry_privacy(&ana);
+        assert_eq!(winner.privacy(), ana.privacy());
+    }
+
+    /// The same through the signals: someone asks before we join, a device that cannot comes and
+    /// goes, a capture is told once, and nobody records.
+    #[tokio::test]
+    async fn a_group_call_without_captures() {
+        use crate::engine::auto_answer::tests::{setup, start, Events, FRIEND};
+        const GROUP: &str = "00000000-0000-4000-8000-0000000000aa";
+        const OTHER: &str = "00000000-0000-4000-8000-000000000003";
+        let dir = tempfile::tempdir().unwrap();
+        let events = std::sync::Arc::new(Events::default());
+        let core = start(events.clone(), &dir);
+        core.run(|i| async move {
+            setup(&i).await?;
+            i.db.borrow().conn.execute("INSERT INTO groups (group_id, name, members_json, distribution_id) VALUES (?1, 'Team', '[]', 'd')", [GROUP])?;
+            i.db.borrow().conn.execute(
+                "INSERT INTO conversations (id, kind, group_id, created_at, updated_at, accepted) VALUES ('c-group', 'group', ?1, 0, 0, 1)",
+                [GROUP],
+            )?;
+            let me = i.me_device()?;
+            let members = [me.0.as_str(), FRIEND, OTHER].map(|a| (a.to_string(), "member".to_string()));
+            i.set_attested(GROUP, &crate::engine::attest::Attested { revision: 1, members: members.into(), tofu: false, removed: Default::default() })?;
+
+            let call_id = new_id();
+            let signal = |kind: &str, data: Value| CallSignal { call_id: call_id.clone(), kind: kind.into(), data, target_device: None, group_id: Some(GROUP.into()) };
+            let can = json!({ "heartbeat": true, "caps": ["no_capture"] });
+            let captured = || signal("group_protect", json!({ "captured": "screenshot" }));
+            let last = || events.take("group_call").pop().unwrap();
+            let device = |info: &Value, account: &str| info["participants"].as_array().unwrap().iter().find(|p| p["account_id"] == account).map(|p| p["no_capture"].clone());
+
+            // The call is known, and to be kept out of captures, before we are in it.
+            let mut asks = can.clone();
+            asks["protect"] = json!(true);
+            i.handle_group_call_signal(FRIEND, 1, now_ms(), Some(GROUP), signal("group_join", can.clone())).await?;
+            assert_eq!(last()["privacy"], json!({ "protected": false, "asked_by_me": false, "asking": false, "decides": true }));
+            i.handle_group_call_signal(FRIEND, 1, now_ms(), Some(GROUP), signal("group_join", asks)).await?;
+            assert_eq!(last()["privacy"]["protected"], true);
+            i.handle_group_call_signal(FRIEND, 1, now_ms(), Some(GROUP), captured()).await?;
+            assert!(events.take("group_call_signal").is_empty(), "we are not in it");
+
+            let privacy = GroupCallPrivacyRequest { can: true, ..Default::default() };
+            let info = i.group_call_join(GroupCallJoinRequest { conversation_id: "c-group".into(), call_id: call_id.clone(), privacy, ..Default::default() }).await?;
+            assert_eq!(info.privacy, GroupCallPrivacy { protected: true, decides: true, ..Default::default() });
+            assert!(info.participants.iter().all(|p| p.no_capture == Some(true)));
+
+            // An older version comes in, and leaves.
+            i.handle_group_call_signal(OTHER, 1, now_ms(), Some(GROUP), signal("group_join", json!({ "video": false }))).await?;
+            let info = last();
+            assert_eq!((device(&info, OTHER), device(&info, FRIEND)), (Some(json!(false)), Some(json!(true))));
+            i.handle_group_call_signal(OTHER, 1, now_ms(), Some(GROUP), captured()).await?;
+            assert_eq!(events.take("group_call_signal").len(), 1);
+            i.handle_group_call_signal(OTHER, 1, now_ms(), Some(GROUP), signal("group_leave", Value::Null)).await?;
+            assert_eq!(device(&last(), OTHER), None);
+
+            // A burst is one notice; asking has its place in the presence only; not from outside.
+            for _ in 0..3 {
+                i.handle_group_call_signal(FRIEND, 1, now_ms(), Some(GROUP), captured()).await?;
+            }
+            i.handle_group_call_signal(FRIEND, 1, now_ms(), Some(GROUP), signal("group_protect", json!({ "on": true }))).await?;
+            i.handle_group_call_signal(FRIEND, 2, now_ms(), Some(GROUP), captured()).await?;
+            let ev = events.take("group_call_signal");
+            assert_eq!(ev.len(), 1);
+            assert_eq!((ev[0]["kind"].as_str(), ev[0]["data"].clone()), (Some("protect"), json!({ "captured": "screenshot" })));
+
+            // We ask too: ours from then on.
+            let req = |data: Value| GroupCallSignalRequest {
+                conversation_id: "c-group".into(),
+                call_id: call_id.clone(),
+                account_id: String::new(),
+                device_id: 0,
+                kind: "protect".into(),
+                data,
+            };
+            i.group_call_signal(req(json!({ "on": true }))).await?;
+            assert_eq!(last()["privacy"], json!({ "protected": true, "asked_by_me": true, "asking": false, "decides": true }));
+            assert_eq!(i.group_call_signal(req(json!({ "on": false }))).await.unwrap_err().code, ErrorCode::InvalidInput);
+            assert!(!i.group_call_info(i.group_calls.borrow().get(GROUP).unwrap(), false).can_record);
+
+            // Out and in again: still kept.
+            i.group_call_leave("c-group")?;
+            let info = i.group_call_join(GroupCallJoinRequest { conversation_id: "c-group".into(), call_id: call_id.clone(), ..Default::default() }).await?;
+            assert!(info.privacy.protected);
+            assert_eq!(info.participants.iter().find(|p| p.me).unwrap().no_capture, Some(false));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    const CONF: &str = "00000000-0000-4000-8000-0000000000bb";
+    const DAN: &str = "00000000-0000-4000-8000-000000000004";
+
+    /// A conference's call as this device sees it: who is in the group, what the others send.
+    struct Conf {
+        i: Rc<Inner>,
+        events: std::sync::Arc<crate::engine::auto_answer::tests::Events>,
+        me: (String, u32),
+        call_id: String,
+    }
+
+    impl Conf {
+        /// `creator`: who made it (None: we did); `admins`: the other group admins.
+        async fn new(i: Rc<Inner>, events: std::sync::Arc<crate::engine::auto_answer::tests::Events>, rule: &str, creator: Option<&str>, admins: &[&str]) -> Result<Self> {
+            use crate::engine::auto_answer::tests::{setup, FRIEND, KNOWN};
+            setup(&i).await?;
+            let me = i.me_device()?;
+            let creator = creator.unwrap_or(&me.0).to_string();
+            let meta = ConferenceMeta { starts_at: now_ms(), duration_min: 60, recording: rule.into(), created_by: creator.clone(), cancelled: false };
+            i.db.borrow().conn.execute(
+                "INSERT INTO groups (group_id, name, members_json, distribution_id, conference_json) VALUES (?1, 'Sync', '[]', 'd', ?2)",
+                [CONF, &serde_json::to_string(&meta)?],
+            )?;
+            i.db.borrow().conn.execute(
+                "INSERT INTO conversations (id, kind, group_id, created_at, updated_at, accepted) VALUES ('c-conf', 'group', ?1, 0, 0, 1)",
+                [CONF],
+            )?;
+            let role = |a: &str| if a == creator || admins.contains(&a) { "admin" } else { "member" };
+            let members = [me.0.as_str(), FRIEND, KNOWN, DAN].map(|a| (a.to_string(), role(a).to_string()));
+            i.set_attested(CONF, &crate::engine::attest::Attested { revision: 1, members: members.into(), tofu: false, removed: Default::default() })?;
+            Ok(Conf { i, events, me, call_id: new_id() })
+        }
+
+        async fn hear(&self, from: &str, kind: &str, data: Value) -> Result<()> {
+            let target_device = data.get("declined").map(|_| self.me.1);
+            let s = CallSignal { call_id: self.call_id.clone(), kind: kind.into(), data, target_device, group_id: Some(CONF.into()) };
+            self.i.handle_group_call_signal(from, 1, now_ms(), if target_device.is_some() { None } else { Some(CONF) }, s).await
+        }
+
+        /// A presence of a current app, with `more` in it.
+        async fn here(&self, from: &str, more: Value) -> Result<()> {
+            let mut data = json!({ "heartbeat": true, "caps": ["no_capture", "consent"] });
+            data.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            self.hear(from, "group_join", data).await
+        }
+
+        async fn join(&self, ask: bool) -> Result<GroupCallInfo> {
+            let privacy = GroupCallPrivacyRequest { can: true, ask, carry: ask, consent: true };
+            self.i.group_call_join(GroupCallJoinRequest { conversation_id: "c-conf".into(), call_id: self.call_id.clone(), privacy, ..Default::default() }).await
+        }
+
+        async fn act(&self, kind: &str, account: &str, data: Value) -> Result<()> {
+            self.i
+                .group_call_signal(GroupCallSignalRequest {
+                    conversation_id: "c-conf".into(),
+                    call_id: self.call_id.clone(),
+                    account_id: account.into(),
+                    device_id: 0,
+                    kind: kind.into(),
+                    data,
+                })
+                .await
+        }
+
+        async fn record(&self, on: bool) -> Result<GroupCallInfo> {
+            self.i.group_call_recording(GroupCallRecordingRequest { conversation_id: "c-conf".into(), on, notice: None }).await
+        }
+
+        fn info(&self) -> GroupCallInfo {
+            self.i.group_call_info(self.i.group_calls.borrow().get(CONF).unwrap(), false)
+        }
+
+        /// What our next presence tells the others.
+        fn says(&self, what: &str) -> Value {
+            self.i.group_calls.borrow()[CONF].presence(&self.me)[what].clone()
+        }
+
+        fn recorded(&self) -> Vec<String> {
+            self.info().participants.iter().filter(|p| p.recorded && !p.me).map(|p| p.account_id.clone()).collect()
+        }
+
+        fn change(&self, f: impl FnOnce(&mut GroupCall)) {
+            f(self.i.group_calls.borrow_mut().get_mut(CONF).unwrap());
+        }
+
+        fn signals(&self) -> Vec<(String, Value)> {
+            self.events.take("group_call_signal").iter().map(|e| (e["kind"].as_str().unwrap().to_string(), e["data"].clone())).collect()
+        }
+    }
+
+    /// Runs `f` with a conference in a fresh app.
+    async fn in_conference<F: std::future::Future<Output = Result<()>> + 'static>(
+        rule: &'static str,
+        creator: Option<&'static str>,
+        admins: &'static [&'static str],
+        f: impl FnOnce(Conf) -> F + Send + 'static,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let events = std::sync::Arc::new(crate::engine::auto_answer::tests::Events::default());
+        let core = crate::engine::auto_answer::tests::start(events.clone(), &dir);
+        core.run(move |i| async move { f(Conf::new(i, events, rule, creator, admins).await?).await }).await.unwrap();
+    }
+
+    use crate::engine::auto_answer::tests::{FRIEND, KNOWN};
+
+    /// The organiser records: who agreed is in the recording, who has not is not, someone from
+    /// before asking is as ever.
+    #[tokio::test]
+    async fn an_organiser_records_who_agreed() {
+        in_conference("creator", None, &[], |c| async move {
+            c.here(FRIEND, json!({})).await?;
+            c.here(KNOWN, json!({})).await?;
+            c.join(false).await?;
+            assert!(c.recorded().is_empty(), "nobody records");
+            c.record(true).await?;
+            let rid = c.says("rid");
+            assert!(crate::util::is_id(rid.as_str().unwrap()));
+            assert!(c.recorded().is_empty(), "nobody agreed yet");
+            c.here(FRIEND, json!({ "agree": [rid] })).await?;
+            c.here(KNOWN, json!({ "agree": [new_id(), 5] })).await?;
+            assert_eq!(c.recorded(), [FRIEND]);
+            // Someone comes in later, with an older app: told by `rec`, recorded as before.
+            c.hear(DAN, "group_join", json!({ "video": false })).await?;
+            assert_eq!(c.recorded(), [FRIEND, DAN]);
+            c.hear(FRIEND, "group_leave", Value::Null).await?;
+            assert_eq!(c.recorded(), [DAN]);
+            // Another recording is another question.
+            c.here(FRIEND, json!({ "agree": [rid] })).await?;
+            c.record(false).await?;
+            c.record(true).await?;
+            assert_ne!(c.says("rid"), rid);
+            assert_eq!(c.recorded(), [DAN]);
+            Ok(())
+        })
+        .await;
+    }
+
+    /// We are recorded: agree; again for the next recording; not for one the rule forbids.
+    #[tokio::test]
+    async fn agreeing_to_a_recording() {
+        in_conference("creator", Some(FRIEND), &[], |c| async move {
+            let (first, second) = (new_id(), new_id());
+            c.here(FRIEND, json!({})).await?;
+            c.join(false).await?;
+            c.here(KNOWN, json!({ "rec": true, "rid": new_id() })).await?;
+            assert!(c.info().consent_to.is_empty(), "the rule does not let them record");
+            c.here(FRIEND, json!({ "rec": true, "rid": first })).await?;
+            assert_eq!(c.info().consent_to, [FRIEND]);
+            assert_eq!(c.says("agree"), Value::Null);
+            assert!(c.act("consent", "", json!({ "agree": false })).await.is_err());
+            c.act("consent", "", json!({ "agree": true })).await?;
+            assert!(c.info().consent_to.is_empty());
+            assert_eq!(c.says("agree"), json!([first]));
+            c.i.sweep_group_calls().await;
+            assert!(c.info().joined);
+            c.here(FRIEND, json!({})).await?;
+            assert_eq!(c.says("agree"), Value::Null);
+            c.here(FRIEND, json!({ "rec": true, "rid": second })).await?;
+            assert_eq!(c.info().consent_to, [FRIEND]);
+            // An app from before recordings had an id: asked all the same.
+            c.here(FRIEND, json!({ "rec": true })).await?;
+            assert_eq!(c.info().consent_to, [FRIEND]);
+            c.act("consent", "", json!({ "agree": true })).await?;
+            assert!(c.info().consent_to.is_empty());
+            Ok(())
+        })
+        .await;
+    }
+
+    /// The time to answer is the server's.
+    #[tokio::test]
+    async fn the_time_to_agree_is_the_servers() {
+        in_conference("all", Some(FRIEND), &[], |c| async move {
+            c.i.note_call_rules(crate::engine::CallRules { consent_seconds: 90, ..Default::default() })?;
+            c.here(FRIEND, json!({ "rec": true, "rid": new_id() })).await?;
+            c.join(false).await?;
+            let left = c.i.group_calls.borrow()[CONF].consent_until.unwrap() - now_ms();
+            assert!((85_000..=90_000).contains(&left), "{left}");
+            Ok(())
+        })
+        .await;
+    }
+
+    /// Coming in while a recording runs, leaving instead of agreeing, and no answer in time.
+    #[tokio::test]
+    async fn a_latecomer_is_asked_and_no_answer_leaves() {
+        in_conference("all", Some(FRIEND), &[], |c| async move {
+            let rec = || json!({ "rec": true, "rid": "00000000-0000-4000-8000-0000000000cc" });
+            c.here(FRIEND, rec()).await?;
+            let info = c.join(false).await?;
+            assert_eq!(info.consent_to, [FRIEND], "known as we come in");
+            c.act("consent", "", json!({ "agree": true })).await?;
+            c.i.group_call_leave("c-conf")?;
+            assert_eq!(c.join(false).await?.consent_to, [FRIEND], "asked again after leaving");
+
+            c.i.sweep_group_calls().await;
+            assert!(c.info().joined, "there is time to answer");
+            let until = c.i.group_calls.borrow()[CONF].consent_until.unwrap();
+            c.here(KNOWN, json!({ "rec": true, "rid": new_id() })).await?;
+            assert_eq!(c.info().consent_to, [FRIEND, KNOWN]);
+            assert_eq!(c.i.group_calls.borrow()[CONF].consent_until, Some(until), "one more recording gives no more time");
+            let left = until - now_ms();
+            assert!((25_000..=30_000).contains(&left), "{left}");
+            c.signals();
+            c.change(|g| g.consent_until = Some(now_ms()));
+            c.i.sweep_group_calls().await;
+            assert!(!c.info().joined);
+            assert_eq!(c.signals(), [("consent".to_string(), json!({ "left": true }))]);
+
+            // An app that does not ask (or the recording ends) is not put out.
+            c.i.group_call_join(GroupCallJoinRequest { conversation_id: "c-conf".into(), call_id: c.call_id.clone(), ..Default::default() }).await?;
+            assert!(c.info().consent_to.is_empty() && c.i.group_calls.borrow()[CONF].consent_until.is_none());
+            Ok(())
+        })
+        .await;
+    }
+
+    /// A participant asks for no captures: the organiser's yes and no. The request alone changes
+    /// nothing, and stops no recording.
+    #[tokio::test]
+    async fn a_participant_asks_the_organiser() {
+        in_conference("creator", None, &[], |c| async move {
+            c.here(FRIEND, json!({})).await?;
+            c.join(false).await?;
+            c.record(true).await?;
+            c.here(FRIEND, json!({ "ask": true })).await?;
+            c.here(KNOWN, json!({ "ask": true, "protect": true })).await?;
+            let info = c.info();
+            assert_eq!(info.capture_requests, [FRIEND, KNOWN]);
+            assert!(!info.privacy.protected && info.can_record && info.participants.iter().any(|p| p.me && p.recording));
+
+            c.act("protect", FRIEND, json!({ "decline": true })).await?;
+            assert_eq!(c.info().capture_requests, [KNOWN]);
+            // Not again right after, but later.
+            c.here(FRIEND, json!({})).await?;
+            c.here(FRIEND, json!({ "ask": true })).await?;
+            assert_eq!(c.info().capture_requests, [KNOWN]);
+            c.change(|g| *g.declined_asks.get_mut(FRIEND).unwrap() -= ASK_AGAIN_MS);
+            c.here(FRIEND, json!({ "ask": true })).await?;
+            assert_eq!(c.info().capture_requests, [FRIEND, KNOWN]);
+
+            c.act("protect", "", json!({ "on": true })).await?;
+            let info = c.info();
+            assert!(info.privacy.protected && !info.can_record && info.capture_requests.is_empty());
+            assert_eq!(c.says("protect"), true);
+            assert_eq!(c.record(true).await.unwrap_err().code, ErrorCode::RecordingNotAllowed);
+            Ok(())
+        })
+        .await;
+    }
+
+    /// The same from the participant's side.
+    #[tokio::test]
+    async fn we_ask_the_organiser() {
+        in_conference("creator", Some(FRIEND), &[], |c| async move {
+            // "Always ask": the request goes out once as we come in; nothing is switched.
+            c.here(FRIEND, json!({ "rec": true, "rid": new_id() })).await?;
+            let info = c.join(true).await?;
+            assert_eq!(info.privacy, GroupCallPrivacy { asking: true, ..Default::default() });
+            assert_eq!((c.says("ask"), c.says("protect")), (json!(true), Value::Null));
+            assert!(c.act("protect", FRIEND, json!({ "decline": true })).await.is_err(), "not ours to answer");
+
+            // Only the organiser answers.
+            c.here(KNOWN, json!({ "protect": true })).await?;
+            c.hear(KNOWN, "group_protect", json!({ "declined": true })).await?;
+            assert!(c.info().privacy.asking && !c.info().privacy.protected);
+            c.signals();
+            c.hear(FRIEND, "group_protect", json!({ "declined": true })).await?;
+            assert_eq!(c.info().privacy, GroupCallPrivacy::default());
+            assert_eq!(c.signals(), [("protect".to_string(), json!({ "declined": true }))]);
+            assert_eq!(c.says("ask"), Value::Null);
+
+            // Neither by hand right after, nor by the setting when we come in again.
+            assert_eq!(c.act("protect", "", json!({ "on": true })).await.unwrap_err().code, ErrorCode::RateLimited);
+            c.i.group_call_leave("c-conf")?;
+            assert!(!c.join(true).await?.privacy.asking);
+            c.change(|g| g.declined_us = Some(now_ms() - ASK_AGAIN_MS));
+            c.act("protect", "", json!({ "on": true })).await?;
+            assert!(c.info().privacy.asking);
+
+            // Allowed: on for us, who asked.
+            c.here(FRIEND, json!({ "protect": true })).await?;
+            assert_eq!(c.info().privacy, GroupCallPrivacy { protected: true, asked_by_me: true, ..Default::default() });
+            Ok(())
+        })
+        .await;
+    }
+
+    /// The organiser needs nobody: the button, and "always ask".
+    #[tokio::test]
+    async fn the_organiser_switches_it_on() {
+        in_conference("creator", None, &[], |c| async move {
+            c.here(FRIEND, json!({})).await?;
+            assert!(!c.join(false).await?.privacy.protected);
+            c.act("protect", "", json!({ "on": true })).await?;
+            assert!(c.info().privacy.protected);
+            Ok(())
+        })
+        .await;
+        in_conference("creator", None, &[], |c| async move {
+            c.here(FRIEND, json!({})).await?;
+            assert_eq!(c.join(true).await?.privacy, GroupCallPrivacy { protected: true, asked_by_me: true, asking: false, decides: true });
+            Ok(())
+        })
+        .await;
+    }
+
+    /// Without the creator in the call: a group admin decides; with neither the request waits
+    /// for whoever comes, and what was decided before is passed on.
+    #[tokio::test]
+    async fn without_the_organiser() {
+        in_conference("creator", Some(FRIEND), &[KNOWN], |c| async move {
+            c.here(DAN, json!({})).await?;
+            c.join(false).await?;
+            c.act("protect", "", json!({ "on": true })).await?;
+            assert!(c.info().privacy.asking && !c.info().privacy.protected, "nobody to answer yet");
+            c.here(FRIEND, json!({})).await?;
+            assert_eq!(c.says("ask"), true, "the organiser learns it on coming in");
+            // While the creator is here the admin has no say.
+            c.here(KNOWN, json!({ "protect": true })).await?;
+            c.hear(KNOWN, "group_protect", json!({ "declined": true })).await?;
+            assert!(c.info().privacy.asking && !c.info().privacy.protected);
+            c.hear(FRIEND, "group_leave", Value::Null).await?;
+            c.here(KNOWN, json!({ "protect": true })).await?;
+            assert!(c.info().privacy.protected && c.info().privacy.asked_by_me);
+            Ok(())
+        })
+        .await;
+        // We are the admin.
+        in_conference("creator", Some(FRIEND), &["me"], |c| async move {
+            let me = c.me.0.clone();
+            let mut a = c.i.attested(CONF).unwrap();
+            a.members.insert(me, "admin".into());
+            c.i.set_attested(CONF, &a)?;
+            c.here(DAN, json!({ "ask": true })).await?;
+            c.join(false).await?;
+            assert_eq!(c.info().capture_requests, [DAN]);
+            assert!(c.info().privacy.decides);
+            c.here(FRIEND, json!({})).await?;
+            assert!(c.info().capture_requests.is_empty() && !c.info().privacy.decides);
+            Ok(())
+        })
+        .await;
+        // The organiser left after deciding: a latecomer hears it from whoever is there.
+        in_conference("creator", Some(FRIEND), &[], |c| async move {
+            c.here(DAN, json!({ "protect": true })).await?;
+            assert!(c.join(false).await?.privacy.protected);
+            Ok(())
+        })
+        .await;
     }
 }

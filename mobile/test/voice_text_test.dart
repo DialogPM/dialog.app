@@ -20,6 +20,7 @@ import 'package:chatapp/features/conversation/voice_text.dart';
 import 'package:chatapp/features/settings/voice_text_page.dart';
 import 'package:chatapp/l10n/i18n.dart';
 import 'package:chatapp/services/device_class.dart';
+import 'package:chatapp/services/foreground.dart';
 import 'package:chatapp/services/microphone.dart';
 import 'package:chatapp/state/voice_text.dart';
 import 'package:chatapp/theme/app_theme.dart';
@@ -155,11 +156,13 @@ void main() {
     recorder = _Recorder();
     debugNewRecorder = () => recorder;
     voiceText.debugReset();
+    foreground.debugReset();
   });
   tearDown(() {
     deviceClassOverride = null;
     debugNewRecorder = AudioRecorder.new;
     voiceText.debugReset();
+    foreground.debugReset();
   });
 
   /// Turned on earlier, with Romanian on the phone.
@@ -224,6 +227,7 @@ void main() {
       expect(engine.names, ['asr_status']);
       expect((voiceText.ready, voiceText.canDictate, voiceText.offered), (false, false, true));
       voiceText.debugReset();
+      foreground.debugReset();
       engine.calls.clear();
       deviceClassOverride = DeviceClass.lowMemory;
       await voiceText.start();
@@ -344,7 +348,7 @@ void main() {
       final first = engine.holdProbe = Completer();
       final result = voiceText.turnOn();
       await pumpEventQueue();
-      voiceText.appVisible(false);
+      foreground.visible(false);
       first.complete();
       await pumpEventQueue();
       expect((voiceText.testing, prefs.voiceTextSpeed, prefs.voiceTextFull), (true, null, null));
@@ -353,7 +357,7 @@ void main() {
 
       engine.speed = (41, 6.2);
       engine.holdProbe = null;
-      voiceText.appVisible(true);
+      foreground.visible(true);
       expect(await result, VoiceTextResult.ok);
       expect(engine.names.where((n) => n == 'asr_probe'), hasLength(2));
       expect((prefs.voiceTextSpeed, prefs.voiceTextFull, voiceText.ready), ('ok', 41, true));
@@ -362,6 +366,7 @@ void main() {
     test('also when the app is back before that test ends, or the test failed', () async {
       for (final fails in [false, true]) {
         voiceText.debugReset();
+        foreground.debugReset();
         prefsNotifier.update((p) => p.copyWith(voiceTextSpeed: '', voiceText: false));
         engine.calls.clear();
         await voiceText.load();
@@ -369,8 +374,8 @@ void main() {
         final first = engine.holdProbe = Completer();
         final result = voiceText.turnOn();
         await pumpEventQueue();
-        voiceText.appVisible(false);
-        voiceText.appVisible(true);
+        foreground.visible(false);
+        foreground.visible(true);
         engine.speed = (41, 6.2);
         engine.holdProbe = null;
         fails ? first.completeError('cancelled: x') : first.complete();
@@ -384,11 +389,11 @@ void main() {
       engine.holdDownload = Completer();
       final result = voiceText.turnOn();
       await pumpEventQueue();
-      voiceText.appVisible(false);
+      foreground.visible(false);
       engine.holdDownload!.complete();
       await pumpEventQueue();
       expect(engine.names, isNot(contains('asr_probe')));
-      voiceText.appVisible(true);
+      foreground.visible(true);
       expect(await result, VoiceTextResult.ok);
     });
 
@@ -563,6 +568,7 @@ void main() {
       expect(engine.names, isNot(contains('asr_transcribe')));
       await tester.pumpWidget(const SizedBox());
       voiceText.debugReset();
+      foreground.debugReset();
       await voiceText.load();
       await pump(tester, bubble());
       await tester.pumpAndSettle();

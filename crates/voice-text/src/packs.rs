@@ -9,10 +9,9 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
+use pack_fetch::{remove, storage};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::{err, Result};
 
@@ -217,17 +216,6 @@ pub fn delete(dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn remove(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => storage(e),
-        _ => Ok(()),
-    }
-}
-
-fn storage<T>(e: std::io::Error) -> Result<T> {
-    err(if e.kind() == std::io::ErrorKind::StorageFull { "no_space" } else { "storage" }, e)
-}
-
 /// Downloads a pack and whatever else it needs. `progress` gets the bytes received and the total.
 /// Dropping the future stops it; what was received stays for the next time.
 pub async fn download(client: &reqwest::Client, base: &str, dir: &Path, id: &str, progress: impl Fn(u64, u64)) -> Result<()> {
@@ -236,6 +224,11 @@ pub async fn download(client: &reqwest::Client, base: &str, dir: &Path, id: &str
     // The pack last: it is what makes the language available.
     let files: Vec<&File> = SHARED.into_iter().chain([&p.file]).filter(|f| !installed(dir, f)).collect();
     fetch_all(client, base, dir, &files, progress).await
+}
+
+/// Gets the rest of a file into its ".part".
+async fn fetch(client: &reqwest::Client, base: &str, dir: &Path, f: &File, progress: impl Fn(u64)) -> Result<()> {
+    pack_fetch::fetch(client, &format!("{base}{}.gz", f.name), &part(dir, f), f.size, progress).await
 }
 
 async fn fetch_all(client: &reqwest::Client, base: &str, dir: &Path, files: &[&File], progress: impl Fn(u64, u64)) -> Result<()> {
@@ -255,112 +248,14 @@ async fn fetch_all(client: &reqwest::Client, base: &str, dir: &Path, files: &[&F
     Ok(())
 }
 
-/// Longest wait for the next piece of a file.
-const STALLED: Duration = Duration::from_secs(30);
-const PROGRESS_EVERY: Duration = Duration::from_millis(200);
-
-/// Gets the rest of a file into its ".part".
-async fn fetch(client: &reqwest::Client, base: &str, dir: &Path, f: &File, progress: impl Fn(u64)) -> Result<()> {
-    let path = part(dir, f);
-    let mut have = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    if have > f.size {
-        remove(&path)?;
-        have = 0;
-    }
-    progress(have);
-    if have == f.size {
-        return Ok(());
-    }
-    let mut resp = request(client, &format!("{base}{}.gz", f.name), have).await?;
-    // A server that does not take up where it stopped sends everything again.
-    let go_on = have > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    if !go_on {
-        have = 0;
-    }
-    // Written in place, not by a background task: a download that is stopped leaves nothing being
-    // written behind the back of the next one.
-    let mut file = fs::OpenOptions::new().create(true).append(true).open(&path).or_else(storage)?;
-    if !go_on {
-        file.set_len(0).or_else(storage)?;
-    }
-    let mut told = Instant::now();
-    loop {
-        let piece = match tokio::time::timeout(STALLED, resp.chunk()).await {
-            Ok(Ok(Some(b))) => b,
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => return network(e),
-            Err(_) => return network("no answer"),
-        };
-        have += piece.len() as u64;
-        if have > f.size {
-            drop(file);
-            remove(&path)?;
-            return err("damaged", "the file is larger than it should be");
-        }
-        file.write_all(&piece).or_else(storage)?;
-        if told.elapsed() >= PROGRESS_EVERY {
-            told = Instant::now();
-            progress(have);
-        }
-    }
-    file.sync_all().or_else(storage)?;
-    if have < f.size {
-        return network("the connection was closed early");
-    }
-    progress(have);
-    Ok(())
-}
-
-fn network<T>(e: impl std::fmt::Display) -> Result<T> {
-    err("network", e)
-}
-
-/// Asks for a file from byte `from` on. The app's HTTP client follows no redirects by itself; here
-/// they are followed (file hosts use them), but never from https to anything else.
-async fn request(client: &reqwest::Client, url: &str, from: u64) -> Result<reqwest::Response> {
-    let mut url = reqwest::Url::parse(url).or_else(network)?;
-    for _ in 0..5 {
-        let mut req = client.get(url.clone());
-        if from > 0 {
-            req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
-        }
-        let resp = match tokio::time::timeout(STALLED, req.send()).await {
-            Ok(r) => r.or_else(network)?,
-            Err(_) => return network("no answer"),
-        };
-        let status = resp.status();
-        if status.is_success() {
-            return Ok(resp);
-        }
-        let next = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).and_then(|v| url.join(v).ok());
-        match next {
-            Some(next) if status.is_redirection() && may_follow(&url, &next) => url = next,
-            _ => return network(status),
-        }
-    }
-    network("too many redirects")
-}
-
-fn may_follow(from: &reqwest::Url, to: &reqwest::Url) -> bool {
-    to.scheme() == "https" || (from.scheme() == "http" && to.scheme() == "http")
-}
-
 /// Unpacks a downloaded file if it is the right one. A wrong one is deleted.
 fn check_and_unpack(from: &Path, to: &Path, size: u64, sha256: &str) -> Result<()> {
-    let mut file = fs::File::open(from).or_else(storage)?;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0; 256 * 1024];
-    loop {
-        match file.read(&mut buf).or_else(storage)? {
-            0 => break,
-            n => hash.update(&buf[..n]),
-        }
-    }
-    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let got = pack_fetch::sha256(from)?;
     if got != sha256 {
         remove(from)?;
         return err("damaged", "the file is not the expected one");
     }
+    let mut buf = vec![0; 256 * 1024];
     let tmp = to.with_extension("tmp");
     let mut unpack = || {
         let mut out = fs::File::create(&tmp)?;
@@ -385,6 +280,7 @@ fn check_and_unpack(from: &Path, to: &Path, size: u64, sha256: &str) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -487,14 +383,6 @@ mod tests {
         let e = fetch_all(&client(), &base, dir.path(), &[&f], |_, _| {}).await.unwrap_err();
         assert!(e.starts_with("damaged: "), "{e}");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "nothing of it is kept");
-    }
-
-    #[test]
-    fn https_is_never_left() {
-        let u = |s: &str| reqwest::Url::parse(s).unwrap();
-        assert!(may_follow(&u("https://a/x"), &u("https://b/y")));
-        assert!(!may_follow(&u("https://a/x"), &u("http://a/x")));
-        assert!(!may_follow(&u("https://a/x"), &u("file:///x")));
     }
 
     #[test]

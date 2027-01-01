@@ -540,9 +540,9 @@ impl Inner {
                     self.spawn_bot_chats_sync();
                     let me = self.clone();
                     crate::platform::rt::spawn_local(async move {
-                        // Whether the server wants the calls with non-contacts relayed.
-                        if let Err(e) = me.refresh_relay_strangers().await {
-                            log::warn!("call relay setting: {e}");
+                        // How the server wants calls: relayed or not, and the operator's rules.
+                        if let Err(e) = me.refresh_server_call_settings().await {
+                            log::warn!("call settings of the server: {e}");
                         }
                         if let Err(e) = me.refresh_keys().await {
                             log::warn!("key refresh: {e}");
@@ -619,7 +619,9 @@ impl Inner {
             let db = self.db.borrow();
             db.kv_set_json("max_attachment_bytes", &info.max_attachment_bytes)?;
             db.kv_set_json("attachment_resumable", &info.attachment_resumable)?;
+            db.kv_set_json("call_stats_version", &info.call_stats_version)?;
         }
+        self.note_server_call_settings(&info)?;
         self.note_story_features(info.public_stories, info.story_reports)?;
         self.note_stories_supported(info.stories_enabled)?;
         self.server_info_at.set(crate::util::now_ms());

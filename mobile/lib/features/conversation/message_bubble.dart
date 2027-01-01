@@ -22,6 +22,7 @@ import '../../state/calls.dart' show startCall;
 import '../calls/pre_join.dart' show openPreJoin;
 import '../../state/actions.dart';
 import '../../state/store.dart';
+import '../../state/translate.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/oklch.dart';
 import '../../theme/tokens.dart';
@@ -50,6 +51,7 @@ import 'share_contacts.dart';
 import 'video_note.dart';
 import 'view_once_bubble.dart';
 import 'voice.dart';
+import 'translate.dart';
 import 'voice_text.dart';
 
 /// Colors of a bubble depending on its direction. A virtual assistant's reply ([assistant]) has
@@ -571,29 +573,32 @@ class MessageRow extends ConsumerWidget {
       } else if (m.text?.isNotEmpty ?? false) {
         children.add(Padding(
           padding: innerPad.add(EdgeInsets.only(top: media ? 7 : 0)),
-          child: RichMessageText(
-            text: m.text!,
-            mentions: shownMentions(m),
-            mentionChat: selecting ? null : m.conversationId,
-            codeBg: c.replyBg,
-            link: c.link,
-            style: emojiOnly ? const TextStyle(fontSize: 42, height: 1.15) : ts(15, color: c.fg, height: 1.42),
+          child: ShownText(
+            message: m,
+            builder: (text, mentions) => RichMessageText(
+              text: text,
+              mentions: mentions,
+              mentionChat: selecting ? null : m.conversationId,
+              codeBg: c.replyBg,
+              link: c.link,
+              style: emojiOnly ? const TextStyle(fontSize: 42, height: 1.15) : ts(15, color: c.fg, height: 1.42),
+            ),
           ),
         ));
       }
       if (!overlayMeta) {
-        children.add(Padding(
+        children.add(TranslateLine(
+          message: m.kind == 'voice' ? null : m,
+          c: c,
+          enabled: !selecting,
           padding: innerPad.add(const EdgeInsets.only(top: 1)),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: emojiOnly
-                ? Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(color: t.pane, borderRadius: BorderRadius.circular(999), border: Border.all(color: t.line)),
-                    child: _Meta(m: m, c: BubbleColors(t, false)),
-                  )
-                : _Meta(m: m, c: c),
-          ),
+          time: emojiOnly
+              ? Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(color: t.pane, borderRadius: BorderRadius.circular(999), border: Border.all(color: t.line)),
+                  child: _Meta(m: m, c: BubbleColors(t, false)),
+                )
+              : _Meta(m: m, c: c),
         ));
       }
       if (m.buttons.isNotEmpty) children.add(BotButtons(message: m, enabled: !selecting));
@@ -922,7 +927,7 @@ void showMessageActions(BuildContext context, Message m) {
       icon: 'copy',
       hidden: m.deleted || m.isViewOnce || (m.text?.isEmpty ?? true),
       onTap: () async {
-        await Clipboard.setData(ClipboardData(text: m.text ?? ''));
+        await Clipboard.setData(ClipboardData(text: translation.shownOf(m)?.text ?? m.text ?? ''));
         notifyOk(tr('common.copied'));
       },
     ),
@@ -931,6 +936,26 @@ void showMessageActions(BuildContext context, Message m) {
       icon: 'edit',
       hidden: m.deleted || m.isViewOnce || (m.text?.isEmpty ?? true),
       onTap: () => unawaited(showSelectText(context, m)),
+    ),
+    SheetAction(
+      label: context.t(translation.shownOf(m) != null ? 'mobile.mt.original' : 'mobile.mt.do'),
+      icon: 'translate',
+      hidden: translation.shownOf(m) == null && !translation.canAsk(m),
+      onTap: () {
+        final text = Translatable.of(m);
+        // What failed for a picked language is asked for in the default one here.
+        if (text != null) unawaited(translation.of(text)?.state == TranslationState.failed ? translation.ask(text) : translation.toggle(text));
+      },
+    ),
+    SheetAction(
+      label: context.t('mobile.mt.into'),
+      icon: 'translate',
+      // Also where there is no button: the message may be in a language the user reads.
+      hidden: !translation.canPick(m),
+      onTap: () {
+        final text = Translatable.of(m);
+        if (text != null) unawaited(pickForMessage(context, text));
+      },
     ),
     SheetAction(label: context.t('message.forward'), icon: 'forward', hidden: m.deleted || m.isViewOnce || mediaExpired, onTap: () => showForwardSheet(context, [m.id])),
     SheetAction(
@@ -988,10 +1013,12 @@ Future<void> showSelectText(BuildContext context, Message m) => showAppDialog<vo
       title: context.t('mobile.selectText'),
       builder: (ctx) {
         final t = ctx.tk;
+        // What the bubble shows: the message or its translation.
+        final shown = translation.shownOf(m);
         return RichMessageText(
           key: const ValueKey('select-text'),
-          text: m.text ?? '',
-          mentions: shownMentions(m),
+          text: shown?.text ?? m.text ?? '',
+          mentions: shown?.mentions ?? shownMentions(m),
           link: t.accentText,
           codeBg: t.sunk,
           style: ts(16, color: t.ink, height: 1.45),

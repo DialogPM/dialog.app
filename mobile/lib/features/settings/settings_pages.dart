@@ -38,6 +38,7 @@ import '../../state/nearby.dart' show nearbyState;
 import '../../state/phone_confirm.dart';
 import '../../state/prefs.dart';
 import '../../state/store.dart';
+import '../../state/translate.dart';
 import '../../theme/app_theme.dart';
 import '../lock/remember_password.dart';
 import 'accessibility_notice.dart';
@@ -64,6 +65,7 @@ import 'aliases_page.dart';
 import 'proxy_page.dart';
 import 'settings_menu.dart' show SettingsGeneralPage;
 import 'storage_page.dart';
+import 'translate_page.dart' show TranslatePage;
 import 'voice_text_page.dart';
 import 'passkeys_page.dart';
 import 'phone_page.dart';
@@ -1273,6 +1275,20 @@ class _MessagesFromCard extends StatelessWidget {
 
 /// Calls: allowed at all, only through the server's TURN relay, who may ring, and "use less
 /// data for calls" (synced to our devices).
+/// "Always ask for calls without captures" (state/call_privacy.dart), kept on this phone.
+class CallNoCaptureRow extends ConsumerWidget {
+  const CallNoCaptureRow({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => ToggleRow(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+        label: context.t('settings.calls.noCapture'),
+        sub: context.t('settings.calls.noCaptureHint'),
+        on: ref.watch(prefsProvider.select((p) => p.callNoCapture)),
+        onToggle: () => prefsNotifier.update((x) => x.copyWith(callNoCapture: !x.callNoCapture)),
+      );
+}
+
 class _CallSettingsCard extends StatelessWidget {
   const _CallSettingsCard();
 
@@ -1312,6 +1328,7 @@ class _CallSettingsCard extends StatelessWidget {
               onToggle: () => prefsNotifier.update((x) => x.copyWith(callDenoise: !x.callDenoise)),
             ),
           ),
+          if (c.rules.noCapture) const CallNoCaptureRow(),
         ]),
         if (isMobilePlatform) ...[const SizedBox(height: 16), const _CallSystemCard()],
         const SizedBox(height: 16),
@@ -1887,6 +1904,13 @@ class _ChatsSectionState extends ConsumerState<_ChatsSection> {
           title: context.t('mobile.asr.title'),
           onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const VoiceTextPage())),
         ),
+        // Not on a phone that cannot translate at all.
+        if (translation.possible)
+          ListRow(
+            icon: 'translate',
+            title: context.t('mobile.mt.title'),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const TranslatePage())),
+          ),
         ListRow(
           icon: 'server',
           title: context.t('mobile.storage.title'),

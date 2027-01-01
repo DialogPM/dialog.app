@@ -40,6 +40,7 @@ import 'state/stories_engine.dart';
 import 'state/prefs.dart';
 import 'state/push_handling.dart';
 import 'state/system_call_back.dart';
+import 'state/translate.dart';
 import 'state/voice_text.dart';
 import 'app/nav.dart';
 import 'services/share_in.dart';
@@ -138,6 +139,8 @@ void _open() {
   startRemoteWipeWatcher();
   // Which languages voice to text has on this phone (nothing when it is off).
   unawaited(voiceText.start());
+  // And translation.
+  unawaited(translation.start());
   // Firebase, which nothing on screen waits for (services/push.dart: what needs it does).
   unawaited(Push.instance.startFirebase().then((_) => pushAvailabilityKnown()));
   Timer(const Duration(seconds: 10), () => unawaited(_removeOldDbKey(dataDir)));

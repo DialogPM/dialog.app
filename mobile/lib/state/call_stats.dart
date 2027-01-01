@@ -3,7 +3,8 @@
 // moments of the call's setup (state/calls.dart). Held in memory only; sent only when
 // "Include technical call statistics" is ticked in the rating of the call. No identifier and
 // no address is ever part of it: numbers, the codecs' names, how long the call took to
-// connect, the types of the connection's ends (never their addresses), the type of network,
+// connect and each step of that, the types of the connection's ends (never their addresses),
+// the type of network, the names of the video encoder and decoder, the size of the pictures,
 // the phone's model and system, and how the call ended. The same as the desktop app's
 // (app/src/lib/callStats.ts); kept free of Flutter so it can be tested alone.
 
@@ -88,6 +89,9 @@ double? _round(double? v, [int digits = 0]) {
 
 double? _num(Object? v) => v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
 
+/// The video sent or received: frames per second and size.
+typedef CallPicture = ({double? fps, double width, double height});
+
 /// What the diagnostics keep of one getStats() report.
 class CallStatsReading {
   CallStatsReading({
@@ -103,6 +107,14 @@ class CallStatsReading {
     this.localCandidate,
     this.remoteCandidate,
     this.relayProtocol,
+    this.outLoss,
+    this.concealed = 0,
+    this.samples = 0,
+    this.limitedBy,
+    this.encoder,
+    this.decoder,
+    this.sent,
+    this.got,
   });
 
   /// Round trip and jitter of the received audio (s).
@@ -122,6 +134,24 @@ class CallStatsReading {
   String? localCandidate;
   String? remoteCandidate;
   String? relayProtocol;
+
+  /// Share of our audio packets the peer lost since its last report (0..1).
+  double? outLoss;
+  /// Received sound made up to fill gaps, and all of it (samples, cumulative).
+  double concealed;
+  double samples;
+  /// What holds back the video we send (cpu, bandwidth, none, other); null: we send none.
+  String? limitedBy;
+  String? encoder;
+  String? decoder;
+  CallPicture? sent;
+  CallPicture? got;
+}
+
+CallPicture? _picture(Map<dynamic, dynamic> v) {
+  final width = _num(v['frameWidth']) ?? 0;
+  final height = _num(v['frameHeight']) ?? 0;
+  return width > 0 && height > 0 ? (fps: _num(v['framesPerSecond']), width: width, height: height) : null;
 }
 
 /// Picks what the diagnostics keep out of a report (type, id and values of each entry).
@@ -147,14 +177,25 @@ CallStatsReading readCallStats(Iterable<({String type, String id, Map<dynamic, d
       final j = _num(v['jitter']);
       if (j != null && j > (out.jitter ?? 0)) out.jitter = j;
       out.audioCodec ??= callCodecName(codecs[v['codecId']]);
+      // Silence made up between words is no gap.
+      final made = (_num(v['concealedSamples']) ?? 0) - (_num(v['silentConcealedSamples']) ?? 0);
+      if (made > 0) out.concealed += made;
+      out.samples += _num(v['totalSamplesReceived']) ?? 0;
     } else if (r.type == 'inbound-rtp' && kind == 'video') {
       out.freezes += _num(v['freezeCount']) ?? 0;
       out.freezeSeconds += _num(v['totalFreezesDuration']) ?? 0;
       inVideo ??= callCodecName(codecs[v['codecId']]);
+      out.decoder ??= callStatsLabel(v['decoderImplementation'], 64);
+      out.got ??= _picture(v);
     } else if (r.type == 'outbound-rtp' && kind == 'video') {
       out.videoCodec ??= callCodecName(codecs[v['codecId']]);
-    } else if (r.type == 'remote-inbound-rtp' && kind == 'audio' && out.rtt == null) {
-      out.rtt = _num(v['roundTripTime']);
+      out.encoder ??= callStatsLabel(v['encoderImplementation'], 64);
+      out.sent ??= _picture(v);
+      // A camera that is off keeps its sender, with no picture.
+      if (out.sent != null) out.limitedBy ??= v['qualityLimitationReason'] as String?;
+    } else if (r.type == 'remote-inbound-rtp' && kind == 'audio') {
+      out.rtt ??= _num(v['roundTripTime']);
+      out.outLoss ??= _num(v['fractionLost']);
     } else if (r.type == 'candidate-pair' && (r.id == pairId || (pairId == null && v['nominated'] == true && v['state'] == 'succeeded'))) {
       out.rtt = _num(v['currentRoundTripTime']) ?? out.rtt;
       final ends = [candidates[v['localCandidateId']], candidates[v['remoteCandidateId']]];
@@ -178,6 +219,7 @@ class CallDiagnostics {
   final _rtt = <double>[];
   final _jitter = <double>[];
   final _loss = <double>[];
+  final _outLoss = <double>[];
   double _lost = 0;
   double _received = 0;
   double _freezes = 0;
@@ -199,6 +241,31 @@ class CallDiagnostics {
   int _reconnects = 0;
   String? _net;
   bool _netChanged = false;
+  int? _iceFetchMs;
+  int? _mediaMs;
+  int? _firstCandMs;
+  int? _iceUpMs;
+  int _videoReadings = 0;
+  int _byCpu = 0;
+  int _byNet = 0;
+  double _concealed = 0;
+  double _samples = 0;
+  String? _encoder;
+  String? _decoder;
+  CallPicture? _sent;
+  CallPicture? _got;
+
+  /// How long the call waited for the list of servers, and for the microphone and camera (ms).
+  void waitedForServers(int ms) => _iceFetchMs ??= _clampMs(ms);
+  void waitedForMedia(int ms) => _mediaMs ??= _clampMs(ms);
+
+  /// Our first candidate came at [at]. The first only, like the next one.
+  void candidate(int at) => _firstCandMs ??= _sinceStart(at);
+
+  /// A network path to the peer was up at [at] (the media's keys come after it).
+  void iceUp(int at) => _iceUpMs ??= _sinceStart(at);
+
+  int? _sinceStart(int at) => _startAt == null ? null : _clampMs(at - _startAt!);
 
   /// The call starts on this side at [at] (ms): placed (caller) or answer tapped (callee).
   void started(CallRole role, int at) {
@@ -256,6 +323,18 @@ class CallDiagnostics {
     // Cumulative counters: a restarted connection may start them over, keep the largest.
     if (r.freezes > _freezes) _freezes = r.freezes;
     if (r.freezeSeconds > _freezeSeconds) _freezeSeconds = r.freezeSeconds;
+    if (r.concealed > _concealed) _concealed = r.concealed;
+    if (r.samples > _samples) _samples = r.samples;
+    if (r.outLoss != null) _outLoss.add((r.outLoss! * 100).clamp(0, 100));
+    if (r.limitedBy != null) {
+      _videoReadings++;
+      if (r.limitedBy == 'cpu') _byCpu++;
+      if (r.limitedBy == 'bandwidth') _byNet++;
+    }
+    _encoder = r.encoder ?? _encoder;
+    _decoder = r.decoder ?? _decoder;
+    _sent = r.sent ?? _sent;
+    _got = r.got ?? _got;
     if (r.relayed != null) _relayed = r.relayed! || _relayed == true;
     _audioCodec = r.audioCodec ?? _audioCodec;
     _videoCodec = r.videoCodec ?? _videoCodec;
@@ -264,7 +343,7 @@ class CallDiagnostics {
       _remoteCandidate = r.remoteCandidate;
       _relayProtocol = r.relayProtocol;
     }
-    for (final list in [_rtt, _jitter, _loss]) {
+    for (final list in [_rtt, _jitter, _loss, _outLoss]) {
       if (list.length > _maxSamples) {
         final kept = [for (var i = 0; i < list.length; i += 2) list[i]];
         list
@@ -276,15 +355,15 @@ class CallDiagnostics {
 
   /// The summary, as the rating sends it (`stats`, see server-rs/src/api/calls.rs CallStats).
   /// [video]: how the video we sent was adapted (call_video.dart VideoAdapter); [device]: the
-  /// phone's model and system. Layout 2: the fields after `samples` are there only when known
-  /// (the core falls back to layout 1 for an older server).
+  /// phone's model and system. The fields after `samples` (layout 2) and those after `os`
+  /// (layout 3) are there only when known; the core takes out what the server does not know.
   Map<String, Object?> summary(int connectedMs, CallEnd end, [VideoAdaptation? video, CallDevice? device]) {
     final relay = _localCandidate == 'relay' || _remoteCandidate == 'relay';
     final setup = _setupMs;
     final model = callStatsLabel(device?.model, 64);
     final os = callStatsLabel(device?.os, 32);
     return {
-      'v': 2,
+      'v': 3,
       'duration_s': (connectedMs < 0 ? 0 : connectedMs) ~/ 1000,
       'rtt_p50': _round(callPercentile(_rtt, 0.5)),
       'rtt_p90': _round(callPercentile(_rtt, 0.9)),
@@ -315,6 +394,28 @@ class CallDiagnostics {
       if (_net != null) 'net_changed': _netChanged,
       'device': ?model,
       'os': ?os,
+      'ice_fetch_ms': ?_iceFetchMs,
+      'media_ms': ?_mediaMs,
+      'first_cand_ms': ?_firstCandMs,
+      if (_answerAt != null) 'answer_ms': ?_sinceStart(_answerAt!),
+      'ice_up_ms': ?_iceUpMs,
+      if (_videoReadings > 0) 'limited_cpu': _round(_byCpu / _videoReadings * 100),
+      if (_videoReadings > 0) 'limited_net': _round(_byNet / _videoReadings * 100),
+      'encoder': ?_encoder,
+      'decoder': ?_decoder,
+      ..._pictureFields('sent', _sent),
+      ..._pictureFields('recv', _got),
+      if (_samples > 0) 'concealed': _round((_concealed / _samples * 100).clamp(0, 100).toDouble(), 2),
+      if (_outLoss.isNotEmpty) 'loss_out_p50': _round(callPercentile(_outLoss, 0.5), 2),
+      if (_outLoss.isNotEmpty) 'loss_out_p90': _round(callPercentile(_outLoss, 0.9), 2),
     };
   }
+
+  static Map<String, Object?> _pictureFields(String side, CallPicture? p) => p == null
+      ? const {}
+      : {
+          if (p.fps != null) '${side}_fps': _round(p.fps!.clamp(0, 1000).toDouble()),
+          '${side}_w': p.width.clamp(0, 16384).toDouble(),
+          '${side}_h': p.height.clamp(0, 16384).toDouble(),
+        };
 }

@@ -23,6 +23,7 @@ import '../core/backend.dart';
 import '../core/models.dart';
 import '../l10n/i18n.dart';
 import '../services/device_class.dart';
+import '../services/foreground.dart';
 import '../services/network_type.dart';
 import 'prefs.dart';
 
@@ -98,24 +99,6 @@ class VoiceText extends ChangeNotifier {
 
   /// The speed test runs, or waits for the app to be on screen again.
   bool testing = false;
-
-  bool _visible = true;
-
-  /// How many times the app was left.
-  int _left = 0;
-  Completer<void>? _back;
-
-  /// The app came on screen or left it.
-  void appVisible(bool visible) {
-    if (visible == _visible) return;
-    _visible = visible;
-    if (visible) {
-      _back?.complete();
-      _back = null;
-    } else {
-      _left++;
-    }
-  }
 
   /// The language the feature is being turned on with: from the download to the end of the test.
   String? enabling;
@@ -311,7 +294,7 @@ class VoiceText extends ChangeNotifier {
     testing = true;
     notifyListeners();
     try {
-      final r = await _measure(code);
+      final r = await foreground.whole(() async => await backend.call('asr_probe', {'lang': code}) as Map);
       final (full, live) = ((r['full'] as num).toDouble(), (r['live'] as num).toDouble());
       debugPrint('voice to text: ${full}x, live ${live}x');
       final verdict = r['dictates'] == true
@@ -329,22 +312,6 @@ class VoiceText extends ChangeNotifier {
     } finally {
       testing = false;
       notifyListeners();
-    }
-  }
-
-  /// One test with the app on screen from its start to its end; any other is thrown away, also if
-  /// it failed, and made again once the app is back.
-  Future<Map> _measure(String code) async {
-    while (true) {
-      if (!_visible) await (_back ??= Completer<void>()).future;
-      final left = _left;
-      try {
-        final r = await backend.call('asr_probe', {'lang': code}) as Map;
-        if (left == _left) return r;
-      } catch (_) {
-        if (left == _left) rethrow;
-      }
-      debugPrint('voice to text: the app was left during the test');
     }
   }
 
@@ -475,8 +442,6 @@ class VoiceText extends ChangeNotifier {
     _loaded = false;
     downloading = null;
     testing = false;
-    _visible = true;
-    _back = null;
     enabling = null;
     _waiting.clear();
     _transcripts.clear();

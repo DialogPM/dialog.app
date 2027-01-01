@@ -302,6 +302,7 @@ impl Inner {
                 params![d.id, serde_json::to_string(&expired)?],
             )?;
             self.drop_transcript(&d.id)?;
+            self.drop_translation(&d.id)?;
         }
         let files: Vec<PathBuf> = files.into_iter().filter(|f| crate::platform::fs::exists(f)).collect();
         let n_files = files.len();

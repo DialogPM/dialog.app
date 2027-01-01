@@ -28,6 +28,8 @@ import '../../widgets/ui.dart';
 import 'audio_output.dart';
 import 'call_extras.dart';
 import 'call_screen.dart';
+import 'capture_privacy.dart';
+import 'conference_consent.dart';
 import 'lobby_requests.dart';
 import 'pre_join.dart' show openPreJoin;
 
@@ -428,6 +430,7 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
           child: Column(children: [
             if (recording != null) _RecordingBanner(text: recording),
             LobbyRequests(conversationId: call.conversationId),
+            CaptureRequest(call: call),
             // Minimize (the call goes on in a bar on top of the app) and the group's chat;
             // on the right the layout (grid or speaker).
             Padding(
@@ -469,7 +472,10 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
                 ),
               ]),
             ),
-            Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 8), child: _header(context, status, mono: call.joinedAt != null)),
+            Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
+              _header(context, status, mono: call.joinedAt != null),
+              GroupCapturePrivacyLine(call: call),
+            ])),
             if (call.screenOn)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
@@ -544,6 +550,7 @@ class _GroupCallScreenState extends State<_GroupCallScreen> {
             ),
           ]),
         ),
+        RecordingConsent(call: call),
       ]),
     );
   }

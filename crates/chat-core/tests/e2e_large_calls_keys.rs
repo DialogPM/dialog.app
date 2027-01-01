@@ -109,13 +109,13 @@ impl Client {
 
     async fn start(&self, sfu: bool, sfu_capable: bool) -> chat_core::error::Result<chat_core::engine::GroupCallInfo> {
         let conv = self.conv.clone();
-        self.core.run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu, sfu_capable }).await }).await
+        self.core.run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu, sfu_capable, ..Default::default() }).await }).await
     }
 
     async fn join(&self, call_id: &str) -> chat_core::error::Result<chat_core::engine::GroupCallInfo> {
         let (conv, cid) = (self.conv.clone(), call_id.to_string());
         self.core
-            .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: conv, call_id: cid, video: false, sfu_capable: true }).await })
+            .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: conv, call_id: cid, video: false, sfu_capable: true, ..Default::default() }).await })
             .await
     }
 

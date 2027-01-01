@@ -37,6 +37,26 @@ pub trait Listener: Send + Sync + 'static {
     /// A recording is being transcribed: the text so far, and how much of it was heard (0 to 1).
     fn progress(&self, id: &str, text: &str, part: f64);
     fn dictation(&self, id: &str, live: &Live);
+    /// The thread is about to recognize something (true), or is done with it. Called on that
+    /// thread, which waits for the return: what else takes much memory or processor, translation,
+    /// makes room here.
+    fn working(&self, _on: bool) {}
+}
+
+/// Tells the listener for as long as one request is worked on, also when that panics.
+struct Working<'a>(&'a dyn Listener);
+
+impl<'a> Working<'a> {
+    fn start(listener: &'a dyn Listener) -> Self {
+        listener.working(true);
+        Self(listener)
+    }
+}
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.working(false);
+    }
 }
 
 enum Sound {
@@ -229,7 +249,10 @@ fn work(jobs: Receiver<Job>, listener: Arc<dyn Listener>, shared: Arc<Shared>, t
         };
         // The recognizer reads files from outside; if it panics, that request fails (its reply is
         // dropped) and the next one starts with a model loaded again.
-        match catch_unwind(AssertUnwindSafe(|| run(job, &mut loaded, threads, &*listener, &shared))) {
+        let working = (!matches!(job, Job::Wake)).then(|| Working::start(&*listener));
+        let done = catch_unwind(AssertUnwindSafe(|| run(job, &mut loaded, threads, &*listener, &shared)));
+        drop(working);
+        match done {
             Ok(Some(again)) => queue.push_front(again),
             Ok(None) => {}
             Err(_) => {
@@ -523,6 +546,27 @@ mod tests {
         assert!(e.hear("other", vec![]).unwrap_err().starts_with("cancelled: "));
         assert!(e.finish("other").await.is_err());
         e.unload();
+    }
+
+    #[tokio::test]
+    async fn others_are_told_while_something_is_worked_on() {
+        #[derive(Default)]
+        struct Told(Mutex<Vec<bool>>);
+        impl Listener for Told {
+            fn progress(&self, _: &str, _: &str, _: f64) {}
+            fn dictation(&self, _: &str, _: &Live) {}
+            fn working(&self, on: bool) {
+                self.0.lock().unwrap().push(on);
+            }
+        }
+        let (dir, told) = (tempfile::tempdir().unwrap(), Arc::new(Told::default()));
+        let e = Engine::new(told.clone());
+        for _ in 0..2 {
+            e.unload();
+            let _ = e.transcribe("1", dir.path(), "ro", vec![]).await;
+        }
+        // The last "done" may still be on its way; waking the thread is not work.
+        assert_eq!(told.0.lock().unwrap()[..3], [true, false, true]);
     }
 
     #[tokio::test]

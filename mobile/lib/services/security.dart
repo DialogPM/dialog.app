@@ -17,6 +17,10 @@ bool get _native => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 bool _settingOn = false;
 int _holds = 0;
 
+/// Something on screen forces screen security on now ([holdScreenSecurity]).
+@visibleForTesting
+bool get screenSecurityHeld => _holds > 0;
+
 /// Turns screen security on or off (setting "Block screenshots", on by default). While a
 /// [holdScreenSecurity] is active it stays on regardless.
 Future<void> applyScreenSecurity(bool on) async {
@@ -31,7 +35,7 @@ Future<void> _pushScreenSecurity() async {
   } catch (_) {}
 }
 
-/// Forces screen security on (view-once viewer) until the returned function is called, which
+/// Forces screen security on (view-once viewer, a call without captures) until the returned function is called, which
 /// restores the user's setting. Calling it more than once is harmless.
 Future<void> Function() holdScreenSecurity() {
   _holds++;

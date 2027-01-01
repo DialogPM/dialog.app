@@ -150,7 +150,7 @@ impl Client {
 
     async fn start_call(&self, conv: &str) -> chat_core::Result<GroupCallInfo> {
         let conv = conv.to_string();
-        self.core.run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false }).await }).await
+        self.core.run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await }).await
     }
 
     async fn leave_call(&self, conv: &str) {
@@ -295,7 +295,7 @@ async fn a_group_call_taken_on_another_device_is_not_missed() {
     let (conv, id) = (phone_conv.clone(), call.clone());
     phone
         .core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: conv, call_id: id, video: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: conv, call_id: id, video: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     wait_until("the desktop sees the phone in the call", || async {

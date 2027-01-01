@@ -61,6 +61,7 @@ pub fn start_core(config: BridgeConfig) -> anyhow::Result<()> {
         return Ok(());
     }
     crate::asr::set_data_dir(config.data_dir.as_ref());
+    crate::mt::set_data_dir(config.data_dir.as_ref());
     // The phone's secret store holds one thing: the key of an account whose "remember the
     // password on this phone" is on (crate::secrets).
     let secrets: chat_core::secrets::Secrets = Some(Arc::new(crate::secrets::DartSecrets));
@@ -99,6 +100,10 @@ pub async fn invoke(cmd: String, req_json: String) -> anyhow::Result<String> {
     }
     // Speech to text, which is this app's only (crate::asr).
     if let Some(done) = crate::asr::invoke(profiles, &cmd, &req).await {
+        return done.map(|v| v.to_string()).map_err(|e| anyhow::anyhow!(e));
+    }
+    // Translation of received messages, likewise (crate::mt).
+    if let Some(done) = crate::mt::invoke(&cmd, &req).await {
         return done.map(|v| v.to_string()).map_err(|e| anyhow::anyhow!(e));
     }
     match profiles.invoke(&cmd, req).await {

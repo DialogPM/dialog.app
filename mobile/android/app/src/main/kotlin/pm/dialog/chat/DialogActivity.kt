@@ -55,6 +55,21 @@ class DialogActivity : FlutterFragmentActivity() {
         val OWN_ICONS = setOf("default", "black", "white", "coral", "violet")
     }
 
+    /**
+     * Whether the chip has a VP9 encoder (mobile/lib/state/call_video.dart). Before Android 10
+     * the list does not say which encoders are hardware: the two makers whose are, by name.
+     */
+    private fun hardwareVp9Encoder(): Boolean = try {
+        android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { codec ->
+            codec.isEncoder &&
+                codec.supportedTypes.any { it.equals(android.media.MediaFormat.MIMETYPE_VIDEO_VP9, ignoreCase = true) } &&
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) codec.isHardwareAccelerated
+                else codec.name.startsWith("OMX.qcom.") || codec.name.startsWith("OMX.Exynos.")
+        }
+    } catch (_: Exception) {
+        false
+    }
+
     private fun aliasComponent(alias: String) = ComponentName(packageName, "${DialogActivity::class.java.`package`!!.name}.$alias")
 
     /** The icon in use: the enabled launcher alias ("default" when none is, which the manifest
@@ -674,6 +689,26 @@ class DialogActivity : FlutterFragmentActivity() {
                     val memory = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
                     result.success(manager.isLowRamDevice || memory.totalMem <= 3L * 1024 * 1024 * 1024)
                 }
+                // The names of languages in the language of the app (mobile/lib/services/languages.dart).
+                "languageNames" -> {
+                    val written = java.util.Locale.forLanguageTag(call.argument<String>("in") ?: "en")
+                    result.success(call.argument<List<String>>("of").orEmpty().associateWith { code ->
+                        val lang = java.util.Locale.forLanguageTag(code)
+                        // The script only where it tells two of the app's languages apart.
+                        if (code.startsWith("zh")) lang.getDisplayName(written) else lang.getDisplayLanguage(written)
+                    })
+                }
+                // 2 GB or less: the camera of a video call starts smaller still.
+                "veryLowMemory" -> {
+                    val manager = getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                    val memory = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+                    result.success(memory.totalMem <= 2L * 1024 * 1024 * 1024)
+                }
+                // Off the main thread: the first reading of the list of codecs takes a while.
+                "hardwareVp9Encoder" -> Thread {
+                    val has = hardwareVp9Encoder()
+                    runOnUiThread { result.success(has) }
+                }.start()
                 else -> result.notImplemented()
             }
         }

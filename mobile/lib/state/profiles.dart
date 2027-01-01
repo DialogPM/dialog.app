@@ -27,6 +27,7 @@ import 'notices.dart';
 import 'auto_answer.dart' show resetAutoAnswer;
 import 'push_handling.dart' show onPushSessionEnded;
 import 'store.dart';
+import 'translate.dart';
 import 'stories.dart' show stories;
 import 'video_note_drafts.dart' show videoNoteDrafts;
 import 'voice_drafts.dart' show voiceDrafts;
@@ -79,6 +80,7 @@ Future<void> reloadAfterProfileSwitch({required bool opened}) async {
   stories.reset();
   resetCallLinks();
   resetChatBackgrounds();
+  translation.leaveAccount();
   try {
     final s = await backend.getState();
     store.set((d) => d.copyWith(appState: s));

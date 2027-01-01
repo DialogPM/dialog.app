@@ -38,14 +38,17 @@
 //!   the device ("show who is calling", "calls in the phone's call history"), from the
 //!   `defaults` object of `/v1/info`, read with `relay_strangers`. They only apply while the
 //!   user has not chosen; each absent value means the app's own default.
+//! * `rules` (read only): how the operator wants calls to be set up (engine/call_rules.rs), read
+//!   the same way.
 //!
 //! Like do not disturb (engine/dnd.rs), the settings reach our other devices through the vault
 //! settings record (engine/vault.rs); the newest change wins.
 
 use serde::{Deserialize, Serialize};
 
+use super::call_rules::CallRules;
 use super::Inner;
-use crate::api::ClientDefaultsDto;
+use crate::api::{ClientDefaultsDto, ServerInfoDto};
 use crate::error::Result;
 use crate::util::now_ms;
 
@@ -56,6 +59,8 @@ const RELAY_STRANGERS_KEY: &str = "calls_relay_strangers";
 const RELAY_POLICY_KEY: &str = "calls_relay_policy";
 /// The server's `defaults` as last read from `/v1/info` (absent = none).
 const CLIENT_DEFAULTS_KEY: &str = "client_defaults";
+/// The server's `call_rules` as last read from `/v1/info` ([`CallRules`]; absent = the defaults).
+const CALL_RULES_KEY: &str = "call_rules";
 
 /// "Use less data for calls".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -126,7 +131,7 @@ impl Default for CallSettingsRecord {
 }
 
 /// Payload of `get_call_settings` / `set_call_settings` and of the `call_settings_changed` event.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CallSettings {
     pub allow_calls: bool,
     pub relay_only: bool,
@@ -142,6 +147,8 @@ pub struct CallSettings {
     /// The server's defaults for settings the apps keep on the device (each null when the
     /// server does not say).
     pub defaults: ClientDefaultsDto,
+    /// The server's rules for calls, not ours either.
+    pub rules: CallRules,
 }
 
 /// `set_call_settings`: absent fields stay as they are.
@@ -172,6 +179,7 @@ impl Inner {
             relay_strangers: self.relay_strangers(),
             relay_policy: self.relay_policy(),
             defaults: self.client_defaults(),
+            rules: self.call_rules(),
         }
     }
 
@@ -257,12 +265,33 @@ impl Inner {
         Ok(())
     }
 
+    /// The server's rules for calls, as last read (the defaults when it never said).
+    pub fn call_rules(&self) -> CallRules {
+        self.db.borrow().kv_get_json(CALL_RULES_KEY).ok().flatten().unwrap_or_default()
+    }
+
+    /// Remembers the server's rules for calls, and tells the UIs when they changed.
+    pub(super) fn note_call_rules(&self, rules: CallRules) -> Result<()> {
+        if self.call_rules() == rules {
+            return Ok(());
+        }
+        self.db.borrow().kv_set_json(CALL_RULES_KEY, &rules)?;
+        self.emit("call_settings_changed", &self.get_call_settings());
+        Ok(())
+    }
+
     /// Reads the server's settings (`/v1/info`), each time the connection comes up.
-    pub(super) async fn refresh_relay_strangers(&self) -> Result<()> {
+    pub(super) async fn refresh_server_call_settings(&self) -> Result<()> {
         let info = self.session()?.api.info().await?;
+        self.note_server_call_settings(&info)
+    }
+
+    /// What `/v1/info` says about calls; also while the connection stays up (engine/net.rs).
+    pub(super) fn note_server_call_settings(&self, info: &ServerInfoDto) -> Result<()> {
         self.note_relay_strangers(info.calls_relay_strangers)?;
         self.note_relay_policy(info.calls_relay_policy)?;
-        self.note_client_defaults(info.defaults.unwrap_or_default())
+        self.note_client_defaults(info.defaults.unwrap_or_default())?;
+        self.note_call_rules(CallRules::read(info.call_rules.as_ref()))
     }
 
     pub async fn set_call_settings(&self, patch: CallSettingsPatch) -> Result<CallSettings> {
@@ -345,16 +374,16 @@ mod tests {
         })
         .unwrap();
         core.run(|i| async move {
-            assert_eq!(i.get_call_settings(), CallSettings { allow_calls: true, relay_only: false, low_data: LowData::Mobile, calls_from: CallsFrom::Everyone, relay_strangers: false, relay_policy: RelayPolicy::User, defaults: Default::default() });
+            assert_eq!(i.get_call_settings(), CallSettings { allow_calls: true, relay_only: false, low_data: LowData::Mobile, calls_from: CallsFrom::Everyone, relay_strangers: false, relay_policy: RelayPolicy::User, defaults: Default::default(), rules: Default::default() });
             assert!(i.calls_allowed() && !i.relay_only());
 
             let st = i.set_call_settings(CallSettingsPatch { allow_calls: Some(false), ..Default::default() }).await?;
-            assert_eq!(st, CallSettings { allow_calls: false, relay_only: false, low_data: LowData::Mobile, calls_from: CallsFrom::Everyone, relay_strangers: false, relay_policy: RelayPolicy::User, defaults: Default::default() });
+            assert_eq!(st, CallSettings { allow_calls: false, relay_only: false, low_data: LowData::Mobile, calls_from: CallsFrom::Everyone, relay_strangers: false, relay_policy: RelayPolicy::User, defaults: Default::default(), rules: Default::default() });
             let st = i.set_call_settings(CallSettingsPatch { relay_only: Some(true), ..Default::default() }).await?;
-            assert_eq!(st, CallSettings { allow_calls: false, relay_only: true, low_data: LowData::Mobile, calls_from: CallsFrom::Everyone, relay_strangers: false, relay_policy: RelayPolicy::User, defaults: Default::default() }, "a patch keeps the other field");
+            assert_eq!(st, CallSettings { allow_calls: false, relay_only: true, low_data: LowData::Mobile, calls_from: CallsFrom::Everyone, relay_strangers: false, relay_policy: RelayPolicy::User, defaults: Default::default(), rules: Default::default() }, "a patch keeps the other field");
             let patch: CallSettingsPatch = serde_json::from_value(serde_json::json!({ "low_data": "always" })).unwrap();
             let st = i.set_call_settings(patch).await?;
-            assert_eq!(st, CallSettings { allow_calls: false, relay_only: true, low_data: LowData::Always, calls_from: CallsFrom::Everyone, relay_strangers: false, relay_policy: RelayPolicy::User, defaults: Default::default() });
+            assert_eq!(st, CallSettings { allow_calls: false, relay_only: true, low_data: LowData::Always, calls_from: CallsFrom::Everyone, relay_strangers: false, relay_policy: RelayPolicy::User, defaults: Default::default(), rules: Default::default() });
             assert!(!i.calls_allowed() && i.relay_only());
             assert!(!i.calls_from_accepted_only());
             let patch: CallSettingsPatch = serde_json::from_value(serde_json::json!({ "calls_from": "accepted" })).unwrap();
@@ -419,7 +448,7 @@ mod tests {
             assert!(!i.relay_only(), "the user's own setting is not touched");
             // Changing our own settings neither changes nor loses the server's.
             let st = i.set_call_settings(CallSettingsPatch { relay_only: Some(true), ..Default::default() }).await?;
-            assert_eq!(st, CallSettings { allow_calls: true, relay_only: true, low_data: LowData::Mobile, calls_from: CallsFrom::Everyone, relay_strangers: true, relay_policy: RelayPolicy::User, defaults: Default::default() });
+            assert_eq!(st, CallSettings { allow_calls: true, relay_only: true, low_data: LowData::Mobile, calls_from: CallsFrom::Everyone, relay_strangers: true, relay_policy: RelayPolicy::User, defaults: Default::default(), rules: Default::default() });
             i.note_relay_strangers(true)?;
 
             // And off again: back to direct, while the user's relay-only stays on.
@@ -502,6 +531,50 @@ mod tests {
             ["user", "direct", "relay", "user", "user", "direct", "relay", "user", "direct", "direct", "direct", "direct", "user"],
             "the UIs hear of each change, and only of changes"
         );
+    }
+
+    /// The rules for calls follow the server, are kept, and go back to the
+    /// defaults with a server that does not say.
+    #[tokio::test]
+    async fn call_rules_follow_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Arc::new(Events::default());
+        let core = Core::start(CoreConfig {
+            data_dir: dir.path().to_path_buf(),
+            db_key: [9u8; 32],
+            default_server_url: String::new(),
+            platform: "test".into(),
+            events: events.clone(),
+        })
+        .unwrap();
+        let info = |rules: Option<serde_json::Value>| {
+            let mut info = serde_json::json!({ "name": "s", "version": "1", "registration_enabled": true, "max_attachment_bytes": 1, "max_devices": 6 });
+            if let Some(r) = rules {
+                info["call_rules"] = r;
+            }
+            serde_json::from_value::<ServerInfoDto>(info).unwrap()
+        };
+        let off = info(Some(serde_json::json!({ "no_capture": false, "consent_seconds": 60, "echo_models": ["Pixel*"], "video_models": 5 })));
+        core.run(move |i| async move {
+            i.note_server_call_settings(&info(None))?;
+            i.note_server_call_settings(&info(Some(serde_json::json!("x"))))?;
+            assert_eq!(i.get_call_settings().rules, CallRules::default());
+            i.note_server_call_settings(&off)?;
+            i.note_server_call_settings(&off)?;
+            let r = i.get_call_settings().rules;
+            assert_eq!(r, CallRules { no_capture: false, consent_seconds: 60, echo_models: vec!["Pixel*".into()], ..Default::default() });
+            // Our own settings do not touch them.
+            assert_eq!(i.set_call_settings(CallSettingsPatch::default()).await?.rules, r);
+            // Kept in the database: a start without a connection has them too.
+            assert!(i.db.borrow().kv_get_json::<CallRules>(CALL_RULES_KEY)?.is_some_and(|kept| kept == r));
+            i.note_server_call_settings(&info(None))?;
+            assert_eq!(i.call_rules(), CallRules::default());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let told: Vec<_> = events.0.lock().unwrap().iter().filter(|(e, _)| e == "call_settings_changed").map(|(_, v)| v["rules"]["consent_seconds"].clone()).collect();
+        assert_eq!(told, [60, 60, 30], "the change, our own setting, and the way back");
     }
 
     /// The policy in `/v1/info`: absent (an older server) or unknown (a newer one) means the

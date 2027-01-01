@@ -522,7 +522,7 @@ async fn f302c925695_a_hand_picked_call_id_does_not_take_over_a_group_call() {
     let conv = group.id.clone();
     let info = ana
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     let call_id = info.call_id.clone();
@@ -532,7 +532,7 @@ async fn f302c925695_a_hand_picked_call_id_does_not_take_over_a_group_call() {
     bob.wait_event("ring", move |n, v| n == "group_call" && v["call_id"].as_str() == Some(cid.as_str())).await;
     let (cc, cid) = (cris_conv.clone(), call_id.clone());
     cris.core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: cc, call_id: cid, video: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: cc, call_id: cid, video: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     let cid = call_id.clone();

@@ -1,0 +1,22 @@
+fxtranslate 0.5.1 by Greg Tatum, from https://crates.io/crates/fxtranslate/0.5.1
+(source: https://github.com/gregtatum/translations), under the Mozilla Public License 2.0 (LICENSE).
+It contains, in vendor/:
+  gemmology   https://github.com/mozilla/gemmology    MIT             vendor/gemmology/LICENSE
+  xsimd       https://github.com/xtensor-stack/xsimd  BSD-3-Clause    vendor/xsimd/LICENSE
+
+This copy was changed for Dialog. The changes are under the same licence (MPL-2.0):
+
+- build.rs, src/gemm.rs, src/gemmology_shim.cpp: the matrix kernels are compiled for several
+  instruction sets (i8mm and NEON on ARM, AVX2 and SSSE3 on x86) and the one to run is chosen by
+  what the processor has. The original assumed i8mm on every ARM processor and AVX2 on every x86
+  one, and ended with an illegal instruction elsewhere. Microsoft's compiler is told that it has SSE2
+  and SSSE3, whose names it does not define and gemmology.h looks for. A kernel that does not compile on these
+  architectures is an error, not a silent fall back to the scalar one.
+- src/gemmology_shim.cpp: posix_memalign (_aligned_malloc on Windows) instead of
+  std::aligned_alloc, which Android has only from API 28; an allocation that fails ends the
+  program instead of writing through a null pointer; nothing of the C++ library is linked.
+- src/spm.rs: pieces that stand for single bytes are put back as bytes, so that emoji and other
+  characters outside the vocabulary come out whole instead of as "<0xF0><0x9F>...".
+- Left out: finding and downloading models (src/cache, fetch, lang, loader, remote, route), the
+  features "threads", "gemm-threads", "icu-segmenter", "portable", "discovery", "download" and
+  "net", the WebAssembly kernel, the examples, and the tests that need files or a network.

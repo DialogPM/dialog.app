@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::group_calls::{REACTIONS_PER_WINDOW, REACTION_WINDOW_MS};
+use super::call_privacy::{clean_protect, CallPrivacy};
 use super::send::Job;
 use super::{call_checks, Inner};
 use crate::content::{CallSignal, Content};
@@ -63,13 +64,19 @@ const SIGNAL_MAX_AGE_MS: i64 = 120_000;
 /// engine/group_calls.rs) in the group `{"group_id", "call_id"}` it just started one in. The UI
 /// joins that group call and ends this one once the two are connected there; a device from
 /// before this drops the signal and the call simply goes on. What a device can do travels in
-/// the call's offer / answer (`caps`: "camera", "group"), which the core passes through.
+/// the call's offer / answer (`caps`: "camera", "group", "no_capture"), which the core passes through.
 /// "react": an emoji reaction during the call (`{"emoji"}`, exactly one emoji), to the device
 /// of the call; at most `REACTIONS_PER_WINDOW` per sender device in `REACTION_WINDOW_MS`
 /// (engine/group_calls.rs), the rest is dropped. A device from before this drops it.
-const KINDS: &[&str] = &["offer", "answer", "ice", "ringing", "hangup", "busy", "media", "reoffer", "renegotiate", "screen", "move", "react"];
+/// "protect": the call is kept out of screenshots and recordings, or a capture was seen all the
+/// same (engine/call_privacy.rs), to the device of the call. A device from before this drops it.
+const KINDS: &[&str] = &["offer", "answer", "ice", "ringing", "hangup", "busy", "media", "reoffer", "renegotiate", "screen", "move", "react", "protect"];
 /// A reaction older than this (server time) is not shown anymore.
 const REACTION_MAX_AGE_MS: i64 = 10_000;
+/// Capture notices of a protected call taken from one device in `CAPTURE_WINDOW_MS`, and sent
+/// by us (a burst of screenshots is one notice).
+pub(super) const CAPTURES_PER_WINDOW: usize = 1;
+pub(super) const CAPTURE_WINDOW_MS: i64 = 10_000;
 /// "unavailable": the callee does not accept calls (hangup reason `calls_disabled`).
 const STATUSES: &[&str] = &["answered", "missed", "declined", "busy", "failed", "cancelled", "unavailable"];
 /// New calls (distinct call ids) accepted per stranger (conversation not accepted) in
@@ -143,6 +150,24 @@ pub struct CallFeedbackRequest {
 /// Largest statistics object passed on with a rating (serialized).
 const MAX_FEEDBACK_STATS: usize = 2048;
 
+/// The fields that layout 3 of the statistics added: the steps of the setup, and what limited the
+/// picture and the sound. Sent only to a server that says it takes them (`call_stats_version` in
+/// /v1/info).
+const FEEDBACK_STATS_V3: &[&str] = &[
+    "ice_fetch_ms", "media_ms", "first_cand_ms", "answer_ms", "ice_up_ms", "limited_cpu", "limited_net", "encoder", "decoder", "sent_fps",
+    "sent_w", "sent_h", "recv_fps", "recv_w", "recv_h", "concealed", "loss_out_p50", "loss_out_p90",
+];
+
+/// The statistics as a server that takes layouts up to `accepted` can read them.
+fn feedback_stats_for(stats: Value, accepted: i64) -> Value {
+    let Value::Object(mut obj) = stats else { return stats };
+    if accepted < 3 && obj.get("v").and_then(Value::as_i64).is_some_and(|v| v >= 3) {
+        obj.retain(|k, _| !FEEDBACK_STATS_V3.contains(&k.as_str()));
+        obj.insert("v".into(), json!(2));
+    }
+    Value::Object(obj)
+}
+
 /// The fields of the first layout of the statistics (`v` 1): what a server from before the
 /// second layout accepts. Layout 2 adds how the connection was set up and routed, the type of
 /// network and the device's model and system.
@@ -184,6 +209,9 @@ pub struct CallSignalEvent {
     /// With `auto_answer`: answer with the camera on (false: the microphone only, even when the
     /// call is a video call). False whenever `auto_answer` is.
     pub auto_answer_video: bool,
+    /// Where the call stands with captures (engine/call_privacy.rs): on "offer", "answer" and
+    /// "protect"; null on the others.
+    pub privacy: Option<CallPrivacy>,
 }
 
 fn valid_call_id(id: &str) -> bool {
@@ -194,7 +222,7 @@ fn valid_call_id(id: &str) -> bool {
 /// strings (the server checks each field); anything else is left out of the rating.
 fn valid_feedback_stats(v: &Value) -> bool {
     let Some(obj) = v.as_object() else { return false };
-    obj.len() <= 40
+    obj.len() <= 60
         && obj.values().all(|x| match x {
             Value::Number(_) | Value::Bool(_) | Value::Null => true,
             Value::String(s) => s.len() <= 64,
@@ -256,7 +284,7 @@ impl Inner {
         }
         // A restart, a renegotiation or a move is for the device of the call in progress, never a
         // broadcast.
-        if matches!(req.kind.as_str(), "reoffer" | "renegotiate" | "move" | "react") && (req.to_own_devices || req.target_device.is_none()) {
+        if matches!(req.kind.as_str(), "reoffer" | "renegotiate" | "move" | "react" | "protect") && (req.to_own_devices || req.target_device.is_none()) {
             return Err(CoreError::invalid("a call restart needs its target device"));
         }
         if req.kind == "react" {
@@ -267,6 +295,19 @@ impl Inner {
         }
         if req.kind == "move" && !valid_move(&data) {
             return Err(CoreError::invalid("invalid call signal"));
+        }
+        if req.kind == "protect" {
+            data = clean_protect(&data).ok_or_else(|| CoreError::invalid("invalid call signal"))?;
+            // A capture is told only in a call that should have none.
+            if data.get("captured").is_some()
+                && (!self.call_privacy.borrow().protected(&to, &req.call_id)
+                    || !self.call_burst_ok("out:captured", &to, CAPTURES_PER_WINDOW, CAPTURE_WINDOW_MS))
+            {
+                return Ok(());
+            }
+        }
+        if !req.to_own_devices {
+            self.call_privacy.borrow_mut().sent(&to, &req.call_id, &req.kind, &data);
         }
         if req.kind == "offer" && !req.to_own_devices {
             self.remember_call_video(&req.call_id, offer_is_video(&data));
@@ -293,9 +334,13 @@ impl Inner {
         match s.kind.as_str() {
             "offer" | "answer" | "reoffer" | "renegotiate" if !call_checks::valid_sdp_signal(&s.data) => return Ok(()),
             // A restart or a renegotiation names the device of the call in progress.
-            "reoffer" | "renegotiate" | "move" | "react" if s.target_device.is_none() => return Ok(()),
+            "reoffer" | "renegotiate" | "move" | "react" | "protect" if s.target_device.is_none() => return Ok(()),
             "move" if !valid_move(&s.data) => return Ok(()),
             "react" => match call_checks::clean_reaction(&s.data) {
+                Some(data) => s.data = data,
+                None => return Ok(()),
+            },
+            "protect" => match clean_protect(&s.data) {
                 Some(data) => s.data = data,
                 None => return Ok(()),
             },
@@ -405,6 +450,21 @@ impl Inner {
             }
             return Ok(());
         }
+        let mut privacy = None;
+        if !from_me {
+            let protected = self.call_privacy.borrow().protected(from, &s.call_id);
+            if s.data.get("captured").is_some()
+                && s.kind == "protect"
+                && (!protected || !self.call_burst_ok("captured", &format!("{from}:{device}"), CAPTURES_PER_WINDOW, CAPTURE_WINDOW_MS))
+            {
+                return Ok(());
+            }
+            privacy = self.call_privacy.borrow_mut().received(from, device, &s.call_id, &s.kind, &s.data);
+            // From a device the call is not with.
+            if s.kind == "protect" && privacy.is_none() {
+                return Ok(());
+            }
+        }
         let relay = !from_me && (self.calls_relay_only() || self.relays_stranger(from));
         self.emit(
             "call_signal",
@@ -419,6 +479,7 @@ impl Inner {
                 relay,
                 auto_answer: auto_answer.is_some(),
                 auto_answer_video: auto_answer.unwrap_or(false),
+                privacy,
             },
         );
         Ok(())
@@ -559,7 +620,9 @@ impl Inner {
         let s = self.session()?;
         let version = req.version.filter(|v| crate::model::is_plain_version(v));
         let mut body = json!({ "stars": req.stars, "video": req.video, "issues": req.issues, "version": version });
-        let stats = req.stats.filter(valid_feedback_stats);
+        // Nothing read yet from this server: the layout every server of the last versions takes.
+        let accepted = self.db.borrow().kv_get_json::<i64>("call_stats_version")?.unwrap_or(2);
+        let stats = req.stats.filter(valid_feedback_stats).map(|x| feedback_stats_for(x, accepted));
         let older = stats.as_ref().and_then(feedback_stats_v1);
         if let Some(stats) = stats {
             body["stats"] = stats;
@@ -573,12 +636,6 @@ impl Inner {
             }
             (r, _) => r.map(|_| ()),
         }
-    }
-
-    /// ICE servers (STUN/TURN with short-lived credentials) from our server.
-    pub async fn get_ice_servers(&self) -> Result<Value> {
-        let s = self.session()?;
-        s.api.get::<Value>("/v1/calls/ice").await
     }
 }
 
@@ -675,6 +732,67 @@ mod tests {
         .unwrap();
     }
 
+    /// A call the peer asks to keep out of captures: what the apps are told, one capture notice
+    /// at a time. It can continue as a group call (which the apps enter protected).
+    #[tokio::test]
+    async fn protected_calls() {
+        use crate::engine::auto_answer::tests::{audio_offer, setup, start, Events, FRIEND};
+        let dir = tempfile::tempdir().unwrap();
+        let events = Arc::new(Events::default());
+        let core = start(events.clone(), &dir);
+        core.run(|i| async move {
+            setup(&i).await?;
+            let signal = |kind: &str, data: Value| CallSignal { call_id: "c-1".into(), kind: kind.into(), data, target_device: Some(1), group_id: None };
+            let captured = || signal("protect", json!({ "captured": "screenshot" }));
+            let moved = json!({ "group_id": "00000000-0000-4000-8000-0000000000aa", "call_id": "g-1" });
+
+            i.handle_call_signal(FRIEND, 1, now_ms(), signal("offer", json!({ "sdp": audio_offer(), "caps": ["camera", "no_capture"] }))).await?;
+            let ev = events.take("call_signal");
+            assert_eq!(ev[0]["privacy"], json!({ "asked_by_me": false, "asked_by_peer": false, "peer_can": true }));
+            // Nobody asked: a capture is nobody's business.
+            i.handle_call_signal(FRIEND, 1, now_ms(), captured()).await?;
+            assert!(events.take("call_signal").is_empty());
+
+            i.handle_call_signal(FRIEND, 1, now_ms(), signal("protect", json!({ "on": true }))).await?;
+            let ev = events.take("call_signal");
+            assert_eq!((ev[0]["kind"].as_str(), ev[0]["privacy"]["asked_by_peer"].as_bool()), (Some("protect"), Some(true)));
+            // Only from the device of the call, and never a broadcast.
+            i.handle_call_signal(FRIEND, 2, now_ms(), signal("protect", json!({ "on": true }))).await?;
+            let mut broadcast = signal("protect", json!({ "on": true }));
+            broadcast.target_device = None;
+            i.handle_call_signal(FRIEND, 1, now_ms(), broadcast).await?;
+            assert!(events.take("call_signal").is_empty());
+
+            i.handle_call_signal(FRIEND, 1, now_ms(), captured()).await?;
+            i.handle_call_signal(FRIEND, 1, now_ms(), captured()).await?;
+            let ev = events.take("call_signal");
+            assert_eq!(ev.len(), 1, "a burst is one notice");
+            assert_eq!(ev[0]["data"], json!({ "captured": "screenshot" }));
+
+            i.handle_call_signal(FRIEND, 1, now_ms(), signal("move", moved.clone())).await?;
+            assert_eq!(events.take("call_signal")[0]["kind"], "move");
+            let req = |kind: &str, data: Value, target: Option<u32>| CallSignalRequest {
+                account_id: FRIEND.into(),
+                call_id: "c-1".into(),
+                kind: kind.into(),
+                data,
+                target_device: target,
+                to_own_devices: false,
+            };
+            // Ours is not refused either: it gets as far as the network (there is no server here).
+            assert_eq!(i.call_signal(req("move", moved, Some(1))).await.unwrap_err().code, ErrorCode::Network);
+            for (data, target) in [(json!({ "on": false }), Some(1)), (json!({ "on": true }), None)] {
+                assert_eq!(i.call_signal(req("protect", data, target)).await.unwrap_err().code, ErrorCode::InvalidInput);
+            }
+
+            i.handle_call_signal(FRIEND, 1, now_ms(), signal("hangup", json!({}))).await?;
+            assert!(!i.call_privacy.borrow().protected(FRIEND, "c-1"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
     #[test]
     fn feedback_stats_are_small_and_flat() {
         assert!(valid_feedback_stats(&json!({"v": 1, "rtt_p50": 80, "relayed": true, "audio_codec": "opus", "video_codec": null})));
@@ -682,8 +800,24 @@ mod tests {
         assert!(!valid_feedback_stats(&json!({"nested": {"a": 1}})));
         assert!(valid_feedback_stats(&json!({"v": 2, "device": "Pixel 8 Pro", "os": "Android 14"})));
         assert!(!valid_feedback_stats(&json!({"device": "x".repeat(65)})));
-        let many: serde_json::Map<String, Value> = (0..41).map(|n| (format!("k{n}"), json!(n))).collect();
+        let many: serde_json::Map<String, Value> = (0..61).map(|n| (format!("k{n}"), json!(n))).collect();
         assert!(!valid_feedback_stats(&Value::Object(many)));
+    }
+
+    /// The fields of layout 3 go only to a server that says it takes them.
+    #[test]
+    fn feedback_stats_follow_what_the_server_takes() {
+        let mut v3 = json!({"v": 3, "duration_s": 30, "role": "callee", "device": "Pixel 8"});
+        for k in FEEDBACK_STATS_V3 {
+            v3[*k] = json!(1);
+        }
+        assert_eq!(feedback_stats_for(v3.clone(), 3), v3);
+        assert_eq!(feedback_stats_for(v3.clone(), 4), v3);
+        let v2 = json!({"v": 2, "duration_s": 30, "role": "callee", "device": "Pixel 8"});
+        assert_eq!(feedback_stats_for(v3.clone(), 2), v2);
+        assert_eq!(feedback_stats_for(v2.clone(), 2), v2);
+        assert_eq!(feedback_stats_for(v2.clone(), 3), v2);
+        assert_eq!(feedback_stats_v1(&v3), Some(json!({"v": 1, "duration_s": 30})));
     }
 
     /// For a server from before layout 2: the same statistics with only the first layout's

@@ -1,0 +1,13 @@
+[package]
+name = "pack-fetch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Gets the files of language packs (speech, translation): downloads that go on where they stopped, and checking them"
+publish = false
+
+[dependencies]
+# Only the types: the caller hands over the client, so downloads take the app's route (its proxy).
+reqwest = { version = "0.12", default-features = false }
+sha2 = "0.10"
+tokio = { version = "1", features = ["time"] }

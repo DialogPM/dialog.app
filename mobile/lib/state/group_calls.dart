@@ -13,6 +13,12 @@
 // asking someone to mute (they mute themselves; nobody unmutes anyone) and, for group admins,
 // taking someone out of the call. Joining a call that already has `auto_mute_from` others in it
 // starts muted. The layout (grid or speaker) is remembered on this device; a pinned tile is not.
+//
+// Calls without captures (call_privacy.dart, [protectGroupCall]): anyone in the call asks, and
+// every device that can keeps the call out of screenshots and recordings until it ends. Who can,
+// and that it was asked, comes with the core's participant list, so also to who joins later. A
+// one-to-one call without captures that continues here brings that along. A capture seen here all
+// the same is told to everyone in the call.
 
 import 'dart:async';
 import 'dart:convert';
@@ -30,6 +36,7 @@ import '../services/callkit.dart';
 import '../services/network_type.dart';
 import '../services/notifications.dart';
 import '../services/screen_share.dart';
+import '../services/security.dart';
 import '../services/voice_fx.dart';
 import '../util/conference.dart';
 import '../widgets/toast.dart';
@@ -39,6 +46,7 @@ import 'call_video.dart';
 import 'call_camera.dart';
 import 'call_checks.dart';
 import 'call_identity.dart';
+import 'call_privacy.dart';
 import 'call_reactions.dart';
 import 'call_settings.dart';
 import 'group_call_sfu_logic.dart';
@@ -171,6 +179,13 @@ class GroupCallUi {
   final Map<String, int> hands;
   /// Our own hand is raised.
   final bool handUp;
+  /// Whether the call is kept out of captures, and who cannot (call_privacy.dart).
+  final GroupPrivacy privacy;
+  /// People who ask us, the conference's organiser, to keep it out of captures (account, name).
+  final List<(String, String)> captureRequests;
+  /// Names of those who record and wait for us to agree: until then our microphone, camera and
+  /// screen send nothing, and the core leaves the call after a while.
+  final List<String> consentTo;
   /// We are a group admin: we may take someone out of the call.
   final bool canRemove;
   /// Speaker view (one big tile and a strip) instead of the grid.
@@ -208,6 +223,9 @@ class GroupCallUi {
     this.recorderNames = const [],
     this.hands = const {},
     this.handUp = false,
+    this.privacy = const GroupPrivacy(),
+    this.captureRequests = const [],
+    this.consentTo = const [],
     this.canRemove = false,
     this.speakerView = false,
     this.pinned,
@@ -236,6 +254,9 @@ class GroupCallUi {
     List<String>? recorderNames,
     Map<String, int>? hands,
     bool? handUp,
+    GroupPrivacy? privacy,
+    List<(String, String)>? captureRequests,
+    List<String>? consentTo,
     bool? canRemove,
     bool? speakerView,
     String? pinned,
@@ -268,6 +289,9 @@ class GroupCallUi {
         recorderNames: recorderNames ?? this.recorderNames,
         hands: hands ?? this.hands,
         handUp: handUp ?? this.handUp,
+        privacy: privacy ?? this.privacy,
+        captureRequests: captureRequests ?? this.captureRequests,
+        consentTo: consentTo ?? this.consentTo,
         canRemove: canRemove ?? this.canRemove,
         speakerView: speakerView ?? this.speakerView,
         pinned: clearPinned ? null : (pinned ?? this.pinned),
@@ -377,6 +401,10 @@ class _Session {
   /// The one-to-one call (its id) that continues here (a person was added to it): on iOS this
   /// call keeps that call's entry on the system call screen instead of making its own.
   String? movedFrom;
+  /// Ends the screen security of a call without captures.
+  Future<void> Function()? unprotect;
+  /// The core was asked, as we entered, for a call without captures.
+  bool asked = false;
   final reactions = BurstLimit();
   final speaker = ActiveSpeaker();
   final lowerHand = LowerHandHint();
@@ -818,6 +846,134 @@ void _cleanup({bool local = false}) {
     }
     await stream?.dispose().catchError((_) {});
   });
+  // The same moment later: the call screen's last frame is gone too.
+  final unprotect = s.unprotect;
+  s.unprotect = null;
+  if (unprotect != null) Timer(const Duration(milliseconds: 400), () => unawaited(unprotect()));
+}
+
+// --- calls without captures -----------------------------------------------------------------
+
+/// Where the call stands now; once it is kept out of captures this phone's screen security is on
+/// until the call ends, whatever the user's own setting says.
+void _setPrivacy(GroupPrivacy privacy) {
+  final s = _session;
+  if (s == null || groupCallState.value == null) return;
+  _set((c) => c.copyWith(privacy: privacy));
+  if (privacy.protected) {
+    s.unprotect ??= holdScreenSecurity();
+    return;
+  }
+  // "Always ask" in a conference: held while we entered, but it is the organiser's to say.
+  final unprotect = s.unprotect;
+  s.unprotect = null;
+  if (unprotect != null) unawaited(unprotect());
+}
+
+void _syncPrivacy(GroupCallInfo info) {
+  final call = groupCallState.value;
+  if (call != null) _setPrivacy(call.privacy.withInfo(info, (id) => _peerName(id, info.conversationId).name));
+}
+
+/// Entering a call: the setting, or what the one-to-one call that continues here was.
+void _bringPrivacy(_Session s) {
+  final call = groupCallState.value;
+  if (call == null) return;
+  final from = s.movedFrom != null ? callState.value?.privacy : null;
+  _setPrivacy(call.privacy.asked(byMe: alwaysAskNoCapture() || (from?.askedByMe ?? false), carry: from?.protected ?? false));
+}
+
+Map<String, bool>? _privacyRequest() {
+  final p = groupCallState.value?.privacy;
+  _session?.asked = p?.askedByMe ?? false;
+  return p?.request();
+}
+
+/// Asks that the call is kept out of captures by everyone in it (a conference: asks its
+/// organiser, unless that is us).
+void protectGroupCall() {
+  final call = groupCallState.value;
+  if (_session == null || call == null || call.phase == GroupCallPhase.incoming || call.privacy.askedByMe) return;
+  if (call.phase == GroupCallPhase.active && !call.privacy.decides) {
+    if (!call.privacy.asking) unawaited(_askOrganiser(_session!));
+    return;
+  }
+  _setPrivacy(call.privacy.asked(byMe: true));
+  // While we are still entering, [_enter] tells the core.
+  if (call.phase == GroupCallPhase.active) unawaited(_callAction('protect', {'on': true}));
+}
+
+Future<void> _askOrganiser(_Session s) async {
+  _setPrivacy(groupCallState.value!.privacy.withAsking(true));
+  try {
+    await backend.groupCallSignal(conversationId: s.conversationId, callId: s.callId, accountId: s.meAccount ?? '', deviceId: 0, kind: 'protect', data: {'on': true});
+  } catch (e) {
+    debugPrint('group call: ask the organiser: $e');
+    final call = groupCallState.value;
+    if (_session != s || call == null) return;
+    _setPrivacy(call.privacy.withAsking(false));
+    // They said no a moment ago.
+    showToast(tr(parseError(e).code == 'rate_limited' ? 'call.noCapture.declined' : 'errors.title'));
+  }
+}
+
+/// The organiser's answer to a participant who asks for a conference without captures.
+void answerCaptureRequest(String accountId, bool allow) {
+  if (allow) {
+    protectGroupCall();
+  } else {
+    unawaited(_callAction('protect', {'decline': true}, accountId: accountId));
+  }
+}
+
+/// We agree to be recorded: the core tells whoever records, and our microphone is back.
+void agreeToRecording() => unawaited(_callAction('consent', {'agree': true}));
+
+/// Our microphone, camera and screen send what the buttons say, and nothing while someone
+/// records and we have not agreed.
+void _syncTracks(_Session s) {
+  final call = groupCallState.value;
+  if (call == null || _session != s) return;
+  final held = call.consentTo.isNotEmpty;
+  for (final t in s.stream?.getAudioTracks() ?? const <MediaStreamTrack>[]) {
+    t.enabled = !held && !call.muted;
+  }
+  for (final t in s.stream?.getVideoTracks() ?? const <MediaStreamTrack>[]) {
+    t.enabled = !held && call.cameraOn;
+  }
+  for (final t in s.screen?.getTracks() ?? const <MediaStreamTrack>[]) {
+    t.enabled = !held;
+  }
+}
+
+/// Recordings and requests that wait for us, from a participant list.
+void _syncConsent(GroupCallInfo info) {
+  final s = _session;
+  final call = groupCallState.value;
+  if (s == null || call == null) return;
+  String nameOf(String id) {
+    final name = _peerName(id, info.conversationId).name;
+    return name.isEmpty ? tr('common.someone') : name;
+  }
+
+  final consentTo = [for (final a in info.consentTo) nameOf(a)];
+  _set((c) => c.copyWith(consentTo: consentTo, captureRequests: [for (final a in info.captureRequests) (a, nameOf(a))]));
+  _syncTracks(s);
+  if (consentTo.isEmpty || call.consentTo.isNotEmpty) return;
+  // Answered on the call screen.
+  groupCallMinimized.value = false;
+  if (!appInForeground) {
+    unawaited(Notifications.instance.showSimple(showCallerOn() && call.title.trim().isNotEmpty ? call.title : kBrandName, tr('recording.wants', args: {'name': consentTo.first})));
+  }
+}
+
+/// This phone saw a capture ("screenshot" | "recording"): told to everyone in a group call that
+/// should have none. False when we are not in one.
+bool reportGroupCallCapture(String kind) {
+  final call = groupCallState.value;
+  if (call == null || call.phase != GroupCallPhase.active || !call.privacy.protected) return false;
+  unawaited(_callAction('protect', {'captured': kind}));
+  return true;
 }
 
 /// Accounts recording the call of this device, as of the last participant list (to tell a
@@ -834,7 +990,8 @@ void _syncRecording(GroupCallInfo info, {bool announce = false}) {
   final call = groupCallState.value;
   if (call == null || call.conversationId != info.conversationId) return;
   final accounts = recordingAccounts(info.participants);
-  final started = newRecorders(_recordingAccounts, accounts);
+  // Who waits for us to agree is asked about on the call screen.
+  final started = [for (final a in newRecorders(_recordingAccounts, accounts)) if (!info.consentTo.contains(a)) a];
   _recordingAccounts = accounts;
   _set((c) => c.copyWith(recordingKeys: recordingKeys(info.participants), recorderNames: _recorderNames(info)));
   if (announce && started.isNotEmpty) {
@@ -932,7 +1089,7 @@ Future<void> _checkQuality(_Session s) async {
       final ui = groupCallState.value;
       final sending = ui != null && (ui.cameraOn || ui.screenOn);
       if (sending) {
-        pair.video.update(q.level, q.outBitrate, videoBudget(caps));
+        pair.video.update(q.level, q.outBitrate, videoBudget(caps), cpuLimited: q.cpuLimited);
       } else {
         pair.video.idle();
       }
@@ -1042,6 +1199,11 @@ Future<void> _enter(_Session s, bool video, Future<GroupCallInfo> Function() joi
       maxParticipants: info.maxParticipants));
   unawaited(CallKit.connected(_kitId(s)));
   _setOngoing(info);
+  // Asked while the core was letting us in.
+  if ((groupCallState.value?.privacy.askedByMe ?? false) && !s.asked) unawaited(_callAction('protect', {'on': true}));
+  _syncPrivacy(info);
+  // Before anyone hears us.
+  _syncConsent(info);
   // Already being recorded when we come in: shown at once, without the "started" toast.
   _syncRecording(info);
   _syncHands(info);
@@ -1096,6 +1258,8 @@ Future<void> startGroupCall(String conversationId, {bool video = false, String? 
   final members = appData.groups[conversationId]?.members.length ?? 0;
   final sfu = wantsLargeCall(members: members, cryptoSupported: crypto, asked: large);
   if (!_canCall(movingFrom)) return;
+  // A call that continues here has its camera open already.
+  if (movingFrom == null) useVideoRules(callRules());
   final s = _Session(conversationId, '')..movedFrom = movingFrom;
   // Keys may come before the core's answer: kept until the call is set up.
   if (sfu) s.sfu = _Sfu();
@@ -1109,11 +1273,12 @@ Future<void> startGroupCall(String conversationId, {bool video = false, String? 
     phase: GroupCallPhase.joining,
     cameraOn: video,
   );
+  _bringPrivacy(s);
   // A call that continues here keeps its own entry on the system call screen.
   if (movingFrom == null) {
     unawaited(CallKit.startCall(groupCallKitId(conversationId), name: _callKitName(conversationId), video: video));
   }
-  await _enter(s, video, () => backend.groupCallStart(conversationId, video: video, sfu: sfu), muted: muted);
+  await _enter(s, video, () => backend.groupCallStart(conversationId, video: video, sfu: sfu, privacy: _privacyRequest()), muted: muted);
 }
 
 /// Joins the call in progress (from the banner or the ring screen).
@@ -1144,6 +1309,7 @@ Future<void> joinGroupCall(String conversationId, {bool? video, String? movingFr
     _stopSound();
     unawaited(CallKit.answered(groupCallKitId(conversationId)));
   } else {
+    if (movingFrom == null) useVideoRules(callRules());
     _session = _Session(conversationId, info.callId)..movedFrom = movingFrom;
     if (movingFrom == null) {
       unawaited(CallKit.startCall(groupCallKitId(conversationId), name: _callKitName(conversationId), video: v));
@@ -1152,7 +1318,9 @@ Future<void> joinGroupCall(String conversationId, {bool? video, String? movingFr
   final s = _session!;
   if (info.sfu) s.sfu ??= _Sfu();
   groupCallState.value = _uiFor(info, GroupCallPhase.joining);
-  await _enter(s, v, () => backend.groupCallJoin(conversationId, info.callId, video: v, sfuCapable: crypto), muted: muted);
+  _syncPrivacy(info);
+  _bringPrivacy(s);
+  await _enter(s, v, () => backend.groupCallJoin(conversationId, info.callId, video: v, sfuCapable: crypto, privacy: _privacyRequest()), muted: muted);
 }
 
 Future<void> declineGroupCall() async {
@@ -1207,11 +1375,9 @@ void setGroupMuted(bool muted) {
   final call = groupCallState.value;
   final stream = _session?.stream;
   if (call == null || stream == null || call.muted == muted) return;
-  for (final t in stream.getAudioTracks()) {
-    t.enabled = !muted;
-  }
   _set((c) => c.copyWith(muted: muted, speaking: false));
   final s = _session;
+  if (s != null) _syncTracks(s);
   if (s != null) unawaited(CallKit.setMuted(_kitId(s), muted));
 }
 
@@ -1237,14 +1403,7 @@ Future<void> _startGroupCamera() async {
   MediaStream? camera;
   MediaStreamTrack? track;
   try {
-    camera = await navigator.mediaDevices.getUserMedia({
-      'audio': false,
-      'video': {
-        'facingMode': 'user',
-        'mandatory': {'minWidth': '1280', 'minHeight': '720', 'minFrameRate': '30'},
-        'optional': <Object>[],
-      },
-    });
+    camera = await navigator.mediaDevices.getUserMedia({'audio': false, 'video': cameraConstraints()});
     final stream = s.stream;
     final tracks = camera.getVideoTracks();
     // The call ended while the system asked for the camera.
@@ -1269,6 +1428,7 @@ Future<void> _startGroupCamera() async {
   }
   if (_session != s || s.ended) return;
   _set((c) => c.copyWith(cameraStarting: false, cameraOn: true, localStream: s.stream));
+  _syncTracks(s);
   final sfu = s.sfu;
   if (sfu != null) {
     // One video sender to the media server (while our screen is shared it keeps it).
@@ -1310,8 +1470,8 @@ void toggleGroupCamera() {
   }
   if (call == null || s == null || tracks.isEmpty) return;
   final on = !call.cameraOn;
-  tracks.first.enabled = on;
   _set((c) => c.copyWith(cameraOn: on));
+  _syncTracks(s);
   for (final pair in s.pairs.values) {
     unawaited(_signal(pair, 'media', {'camera': on}));
   }
@@ -1341,6 +1501,7 @@ Future<void> startGroupScreenShare() async {
   s.screen = stream;
   final track = stream.getVideoTracks().first;
   _set((c) => c.copyWith(screenOn: true));
+  _syncTracks(s);
   final sfu = s.sfu;
   if (sfu != null) {
     // In place of our camera on the one video sender, at full resolution.
@@ -1412,7 +1573,7 @@ Future<void> switchGroupCamera() async {
   }
 }
 
-/// A signal of ours to the whole call ("hand", "react", "remove"; see the core).
+/// A signal of ours to the whole call ("hand", "react", "remove", "protect"; see the core).
 Future<bool> _callAction(String kind, Object? data, {String accountId = '', int deviceId = 0}) async {
   final s = _session;
   final call = groupCallState.value;
@@ -1514,7 +1675,11 @@ Future<void> handleGroupCall(GroupCallInfo info) async {
   if (call != null && call.conversationId == info.conversationId) {
     if (call.phase == GroupCallPhase.incoming) {
       // Answered or declined on another device, the ring timed out, or everyone left.
-      if (info.ended || !info.ringing || info.callId != call.callId) _cleanup();
+      if (info.ended || !info.ringing || info.callId != call.callId) {
+        _cleanup();
+      } else {
+        _syncPrivacy(info);
+      }
       return;
     }
     if (call.phase == GroupCallPhase.active && s != null && info.callId != s.callId && !info.ended) {
@@ -1525,6 +1690,8 @@ Future<void> handleGroupCall(GroupCallInfo info) async {
       return;
     }
     if (!info.ended && info.callId == call.callId) {
+      _syncPrivacy(info);
+      if (call.phase == GroupCallPhase.active) _syncConsent(info);
       _syncRecording(info, announce: call.phase == GroupCallPhase.active);
       _syncHands(info, announce: call.phase == GroupCallPhase.active);
     }
@@ -1532,9 +1699,11 @@ Future<void> handleGroupCall(GroupCallInfo info) async {
     return;
   }
   if (!info.ringing || info.ended || call != null || callState.value != null) return;
+  useVideoRules(callRules());
   final ns = _Session(info.conversationId, info.callId);
   _session = ns;
   groupCallState.value = _uiFor(info, GroupCallPhase.incoming);
+  _syncPrivacy(info);
   // iOS rings through CallKit when it takes the call: no second ringtone or notification.
   if (await CallKit.reportIncoming(groupCallKitId(info.conversationId), name: _callKitName(info.conversationId), video: info.video)) {
     return;
@@ -1645,6 +1814,21 @@ Future<void> handleGroupCallSignal(GroupCallSignalEvent ev) async {
     case 'react':
       final emoji = cleanReaction(ev.data);
       if (emoji != null) groupCallReactions.add(key, emoji);
+    case 'protect':
+      if (ev.data?['declined'] == true) {
+        showToast(tr('call.noCapture.declined'));
+        return;
+      }
+      final captured = ev.data?['captured'];
+      if ((captured != 'screenshot' && captured != 'recording') || ev.accountId == s.meAccount) return;
+      final name = _peerName(ev.accountId, s.conversationId).name;
+      showToast(tr('system.$captured', args: {'actor': name.isEmpty ? tr('common.someone') : name}));
+    case 'consent':
+      // We did not agree to a recording in time: the core has left the call.
+      if (ev.data?['left'] != true || ev.accountId != s.meAccount) return;
+      showToast(tr('recording.left'), duration: const Duration(seconds: 8));
+      _cleanup(local: true);
+      callMoveLeft(call.conversationId);
     case 'mute':
       // Asked to mute: we do it ourselves (nobody can unmute us).
       final name = _peerName(ev.accountId, s.conversationId).name;

@@ -15,6 +15,8 @@ mod attest;
 mod bots;
 mod auto_answer;
 mod call_checks;
+mod call_privacy;
+mod call_rules;
 mod call_settings;
 mod call_log;
 pub mod chat_folders;
@@ -30,6 +32,7 @@ pub mod chat_alerts;
 pub mod chat_lock;
 pub mod notification_profiles;
 mod group_calls;
+mod ice_servers;
 pub mod sfu_keys;
 mod temporary;
 mod wipe;
@@ -72,6 +75,7 @@ mod scheduled;
 mod send;
 pub mod storage;
 pub mod transcripts;
+pub mod translations;
 pub mod trust;
 mod vault;
 pub mod view_once;
@@ -108,13 +112,14 @@ use crate::model::AccountInfo;
 use crate::store::SignalStore;
 
 pub use auto_answer::{AutoAnswer, AutoAnswerAccount, AutoAnswerPatch, AutoAnswerWho};
+pub use call_rules::{CallRules, VideoModel};
 pub use call_settings::{CallSettings, CallSettingsPatch, LowData, RelayPolicy};
 pub use open_line::{OpenLine, OpenLinePatch};
 pub use call_log::{CallLogDeleteRequest, CallLogEntry, CallLogRequest, CallLogState};
 pub use calls::{CallFeedbackRequest, CallSignalRequest, RecordCallRequest};
 pub use default_timer::DefaultDisappearing;
 pub use dnd::{DndState, DND_FOREVER};
-pub use group_calls::{GroupCallInfo, GroupCallJoinRequest, GroupCallKeyEvent, GroupCallKeyRequest, GroupCallRoomEvent, GroupCallSfuAccess, GroupCallSfuAnswer, GroupCallSfuJoinRequest, SFU_MAX_PARTICIPANTS, GroupCallRecordingRequest, GroupCallSignalRequest, GroupCallStartRequest, MAX_PARTICIPANTS as MAX_GROUP_CALL_PARTICIPANTS};
+pub use group_calls::{GroupCallInfo, GroupCallJoinRequest, GroupCallKeyEvent, GroupCallKeyRequest, GroupCallPrivacy, GroupCallPrivacyRequest, GroupCallRoomEvent, GroupCallSfuAccess, GroupCallSfuAnswer, GroupCallSfuJoinRequest, SFU_MAX_PARTICIPANTS, GroupCallRecordingRequest, GroupCallSignalRequest, GroupCallStartRequest, MAX_PARTICIPANTS as MAX_GROUP_CALL_PARTICIPANTS};
 pub use net::ConnState;
 
 /// Receives events for the UI (implemented by the Tauri shell).
@@ -413,6 +418,9 @@ pub struct Inner {
     pub(crate) aliases_refreshed_at: Cell<i64>,
     /// When `/v1/info` was last read (ms), 0: not yet (engine/net.rs `server_info_loop`).
     pub(crate) server_info_at: Cell<i64>,
+    /// The STUN / TURN servers of calls (engine/ice_servers.rs), and one request for them at a time.
+    pub(crate) ice_servers: RefCell<ice_servers::IceServers>,
+    pub(crate) ice_servers_lock: tokio::sync::Mutex<()>,
     /// A push said messages are waiting: reconnect now, or check that the socket still lives.
     pub net_wake: Rc<Notify>,
     pub(crate) network: net::Network,
@@ -451,6 +459,8 @@ pub struct Inner {
     pub call_offers: RefCell<HashMap<String, Vec<(String, i64)>>>,
     /// Whether the recent calls' offers said video, by call id (calls.rs, for their entries).
     pub call_video: RefCell<HashMap<String, bool>>,
+    /// Which one-to-one calls are kept out of captures (call_privacy.rs).
+    call_privacy: RefCell<call_privacy::CallPrivacies>,
     /// The notification profile last announced as on (engine/notification_profiles.rs).
     profile_last_active: RefCell<Option<String>>,
     /// Group calls in progress, by group id (group_calls.rs).
@@ -523,6 +533,8 @@ impl Inner {
             session_clock_ahead: Cell::new(std::time::Duration::ZERO),
             aliases_refreshed_at: Cell::new(0),
             server_info_at: Cell::new(0),
+            ice_servers: Default::default(),
+            ice_servers_lock: Default::default(),
             net_wake: Rc::new(Notify::new()),
             network: net::Network::default(),
             net_timing: Cell::new(net::Timing::default()),
@@ -542,6 +554,7 @@ impl Inner {
             link: RefCell::new(None),
             call_offers: RefCell::new(HashMap::new()),
             call_video: RefCell::new(HashMap::new()),
+            call_privacy: RefCell::default(),
             profile_last_active: RefCell::new(None),
             group_calls: RefCell::new(HashMap::new()),
             call_bursts: RefCell::new(HashMap::new()),
@@ -715,6 +728,7 @@ impl Inner {
     pub fn wipe_local(&self, reason: &str) -> Result<()> {
         self.stop_background();
         *self.session.borrow_mut() = None;
+        self.ice_servers.borrow_mut().clear();
         self.group_devices.borrow_mut().clear();
         self.presence_watch.borrow_mut().clear();
         self.group_calls.borrow_mut().clear();

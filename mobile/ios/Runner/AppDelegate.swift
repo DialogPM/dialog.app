@@ -3,6 +3,7 @@ import AVKit
 import CallKit
 import Flutter
 import Intents
+import NaturalLanguage
 import PushKit
 import UIKit
 import UniformTypeIdentifiers
@@ -45,8 +46,12 @@ import flutter_webrtc
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogDevice") {
       let channel = FlutterMethodChannel(name: "dialog/device", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in
-        guard call.method == "lowMemory" else { return result(FlutterMethodNotImplemented) }
-        result(ProcessInfo.processInfo.physicalMemory <= 3 * 1024 * 1024 * 1024)
+        switch call.method {
+        case "lowMemory": result(ProcessInfo.processInfo.physicalMemory <= 3 * 1024 * 1024 * 1024)
+        case "languageNames": result(Languages.names(call.arguments))
+        case "languagesOf": result(Languages.of(call.arguments as? String ?? ""))
+        default: result(FlutterMethodNotImplemented)
+        }
       }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DialogIcon") {
@@ -710,6 +715,41 @@ enum AppIconChannel {
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+}
+
+/// What the system knows about languages (mobile/lib/services/languages.dart): their names, and
+/// which one a text is in. That is judged on the phone, nothing is sent.
+enum Languages {
+  /// `{"in": code, "of": [codes]}` to code and name.
+  static func names(_ arguments: Any?) -> [String: String] {
+    let request = arguments as? [String: Any]
+    let written = Locale(identifier: request?["in"] as? String ?? "en")
+    var names: [String: String] = [:]
+    for code in request?["of"] as? [String] ?? [] {
+      // The script only where it tells two of the app's languages apart.
+      names[code] = code.hasPrefix("zh")
+        ? written.localizedString(forIdentifier: code == "zh" ? "zh-Hans" : code)
+        : written.localizedString(forLanguageCode: String(code.prefix { $0 != "-" }))
+    }
+    return names
+  }
+
+  /// The languages of the app, as far as the system can tell them. Fewer to choose from makes it
+  /// surer with short texts.
+  private static let known: [NLLanguage] = [
+    .amharic, .arabic, .bulgarian, .bengali, .czech, .danish, .german, .greek, .english, .spanish, .persian, .finnish,
+    .french, .hebrew, .hindi, .croatian, .hungarian, .indonesian, .italian, .japanese, .korean, .malay, .norwegian,
+    .dutch, .polish, .portuguese, .romanian, .russian, .slovak, .swedish, .tamil, .telugu, .thai, .turkish, .ukrainian,
+    .urdu, .vietnamese, .simplifiedChinese, .traditionalChinese,
+  ]
+
+  static func of(_ text: String) -> [String: Double] {
+    let recognizer = NLLanguageRecognizer()
+    recognizer.languageConstraints = known
+    recognizer.processString(text)
+    let found = recognizer.languageHypotheses(withMaximum: known.count)
+    return Dictionary(uniqueKeysWithValues: found.map { ($0.key.rawValue, $0.value) })
   }
 }
 

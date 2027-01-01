@@ -169,7 +169,7 @@ async fn group_calls() {
     let conv = group.id.clone();
     let info = ana
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     let call_id = info.call_id.clone();
@@ -221,7 +221,7 @@ async fn group_calls() {
     let dc = dan_conv.id.clone();
     let err = dan
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: dc, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: dc, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await;
     assert!(err.is_err(), "a direct conversation has no group call");
 
@@ -229,7 +229,7 @@ async fn group_calls() {
     let (bc, cid) = (bob_conv.clone(), call_id.clone());
     let joined = bob
         .core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     assert_eq!(joined.participants.len(), 2);
@@ -369,7 +369,7 @@ async fn group_calls() {
     let (bc, cid) = (bob_conv.clone(), call_id.clone());
     let again = bob
         .core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false, ..Default::default() }).await })
         .await;
     assert!(again.is_err(), "a removed participant does not join the same call again");
 
@@ -444,7 +444,7 @@ async fn large_call_keys() {
     let conv = group.id.clone();
     let info = ana
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: true, sfu: true, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: true, sfu: true, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     if !info.sfu {
@@ -467,12 +467,12 @@ async fn large_call_keys() {
     let (bc, cid) = (bob_conv.clone(), call_id.clone());
     let refused = bob
         .core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: false, ..Default::default() }).await })
         .await;
     assert!(refused.is_err(), "no clear media to the media server");
     let (bc, cid) = (bob_conv.clone(), call_id.clone());
     bob.core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: true }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: bc, call_id: cid, video: false, sfu_capable: true, ..Default::default() }).await })
         .await
         .unwrap();
     // Keys both ways, pairwise.
@@ -486,7 +486,7 @@ async fn large_call_keys() {
     // Cris joins: Ana ratchets (same index, new material) and only Cris is sent it.
     let (cc, cid) = (cris_conv.clone(), call_id.clone());
     cris.core
-        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: cc, call_id: cid, video: false, sfu_capable: true }).await })
+        .run(move |i| async move { i.group_call_join(GroupCallJoinRequest { conversation_id: cc, call_id: cid, video: false, sfu_capable: true, ..Default::default() }).await })
         .await
         .unwrap();
     let a_id = a.account_id.clone();

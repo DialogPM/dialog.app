@@ -14,7 +14,7 @@
 //   versions have no reliable signal: nothing is reported.
 //
 // Here the chat on screen is worked out: an open view-once viewer (and its chat), else the
-// conversation open in the foreground. The core decides whether that chat is told (always for
+// conversation open in the foreground; and a call without captures (state/calls.dart). The core decides whether that chat is told (always for
 // a view-once message, for disappearing messages when the chat's notices are on).
 
 import 'dart:io';
@@ -23,6 +23,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../app/globals.dart';
+import '../state/calls.dart' show reportCallCapture;
 
 const _channel = MethodChannel('dialog/screen_capture');
 
@@ -35,6 +36,8 @@ void startScreenCaptureNotices() {
   _channel.setMethodCallHandler((call) async {
     if (call.method != 'captured') return;
     final kind = call.arguments == 'recording' ? 'recording' : 'screenshot';
+    // In a call without captures the other side is told, whatever chat is behind it.
+    reportCallCapture(kind);
     final viewOnce = _viewOnceHolds > 0 ? _viewOnceConversation : null;
     final conversation = viewOnce ?? appData.activeId;
     if (conversation == null) return;

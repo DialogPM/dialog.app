@@ -821,6 +821,7 @@ impl Db {
             tx.commit()?;
         }
         conn.execute_batch(crate::engine::transcripts::TRIGGERS)?;
+        conn.execute_batch(crate::engine::translations::TRIGGERS)?;
         Ok(Self { conn })
     }
 

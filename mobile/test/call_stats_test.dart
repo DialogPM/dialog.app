@@ -100,7 +100,7 @@ void main() {
       ..disconnected()
       ..connected(t0 + 12000);
     final s = d.summary(30000, CallEnd.local, null, const CallDevice(model: 'Pixel 8', os: 'Android 14'));
-    expect(s['v'], 2);
+    expect(s['v'], 3);
     expect(s['role'], 'caller');
     expect(s['ring_ms'], 4000);
     expect(s['setup_ms'], 5200);
@@ -156,6 +156,53 @@ void main() {
     final s = CallDiagnostics().summary(0, CallEnd.failed, null, CallDevice(model: '™', os: 'Android 14 ${'x' * 40}'));
     expect(s.containsKey('device'), isFalse);
     expect((s['os'] as String).length, lessThanOrEqualTo(32));
+  });
+
+  test('the steps of the setup, and what the picture and the sound were made with', () {
+    CallStatsReading at(int second, {String? limited, double width = 640}) => readCallStats([
+          _r('codec', 'C', {'mimeType': 'video/H264'}),
+          _r('outbound-rtp', 'O', {
+            'kind': 'video', 'codecId': 'C', 'encoderImplementation': 'OMX.Exynos.AVC.Encoder', 'framesPerSecond': 14.6,
+            'frameWidth': width, 'frameHeight': 360, 'qualityLimitationReason': limited,
+          }),
+          _r('inbound-rtp', 'V', {'kind': 'video', 'decoderImplementation': 'libvpx <1>', 'framesPerSecond': 24, 'frameWidth': 854, 'frameHeight': 480}),
+          _r('inbound-rtp', 'A', {
+            'kind': 'audio', 'packetsReceived': 50 * second, 'totalSamplesReceived': 48000 * second,
+            'concealedSamples': 1000 * second, 'silentConcealedSamples': 40 * second,
+          }),
+          _r('remote-inbound-rtp', 'R', {'kind': 'audio', 'fractionLost': 0.02 * second}),
+        ]);
+    final d = CallDiagnostics()
+      ..started(CallRole.callee, 1000)
+      ..waitedForServers(3)
+      ..waitedForMedia(420)
+      ..candidate(1600)
+      ..candidate(1900)
+      ..answered(1610)
+      ..iceUp(1850)
+      ..iceUp(9000)
+      ..connected(1950)
+      ..add(at(1, limited: 'cpu'))
+      ..add(at(2, limited: 'bandwidth'))
+      ..add(at(3, limited: 'cpu'))
+      ..add(at(4, limited: 'none', width: 320));
+    final s = d.summary(8000, CallEnd.local);
+    expect({for (final k in ['ice_fetch_ms', 'media_ms', 'first_cand_ms', 'answer_ms', 'ice_up_ms']) k: s[k]},
+        {'ice_fetch_ms': 3, 'media_ms': 420, 'first_cand_ms': 600, 'answer_ms': 610, 'ice_up_ms': 850});
+    expect((s['limited_cpu'], s['limited_net']), (50, 25));
+    expect((s['encoder'], s['decoder']), ('OMX.Exynos.AVC.Encoder', 'libvpx 1'));
+    expect((s['sent_fps'], s['sent_w'], s['sent_h']), (15, 320, 360), reason: 'the last one');
+    expect((s['recv_fps'], s['recv_w'], s['recv_h']), (24, 854, 480));
+    expect(s['concealed'], 2);
+    expect((s['loss_out_p50'], s['loss_out_p90']), (4, 8));
+    expect(s.length, lessThanOrEqualTo(60), reason: 'more fields than this are not sent (crates/chat-core/src/engine/calls.rs)');
+  });
+
+  test('a voice call has no fields about a picture', () {
+    final s = (CallDiagnostics()..add(readCallStats([_r('outbound-rtp', 'O', {'kind': 'video', 'qualityLimitationReason': 'none'})]))).summary(1000, CallEnd.local);
+    for (final k in ['limited_cpu', 'limited_net', 'encoder', 'decoder', 'sent_w', 'recv_w', 'concealed', 'loss_out_p50', 'media_ms', 'ice_up_ms', 'answer_ms']) {
+      expect(s.containsKey(k), isFalse, reason: k);
+    }
   });
 
   test('statistics are ticked by default for a low rating and after trouble', () {

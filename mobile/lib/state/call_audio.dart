@@ -18,7 +18,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/backend.dart' show LowData;
 import 'call_stats.dart';
-import 'call_video.dart' show cameraSteps, screenFps;
+import 'call_video.dart' show videoEncoding;
 
 /// Rewrites the audio sections of a local SDP (offer or answer) before it is applied.
 String tuneAudioSdp(String sdp) {
@@ -160,9 +160,7 @@ Future<void> prioritizeAudio(RTCPeerConnection pc, [SenderCaps? caps, int? video
         }
       }
       if (videoStep != null && sender.track!.kind == 'video') {
-        final i = videoStep.clamp(0, cameraSteps.length - 1);
-        final scale = screen ? 1.0 : cameraSteps[i].scale;
-        final fps = screen ? screenFps[i] : cameraSteps[i].fps;
+        final (:scale, :fps) = videoEncoding(videoStep, screen: screen);
         final degradation = screen ? RTCDegradationPreference.MAINTAIN_RESOLUTION : RTCDegradationPreference.BALANCED;
         final e = encodings.first;
         if (e.scaleResolutionDownBy != scale || e.maxFramerate != fps) changed = true;
@@ -218,7 +216,7 @@ enum QualityWho { me, peer }
 
 @immutable
 class Quality {
-  const Quality(this.level, this.who, this.outBitrate, {this.relayed = false});
+  const Quality(this.level, this.who, this.outBitrate, {this.relayed = false, this.cpuLimited = false});
   final QualityLevel level;
   final QualityWho? who;
 
@@ -227,6 +225,9 @@ class Quality {
 
   /// The connection in use goes through a TURN relay (either end).
   final bool relayed;
+
+  /// The processor holds back the video we send.
+  final bool cpuLimited;
 }
 
 QualityLevel classifyQuality(double loss, double? rtt) {
@@ -261,6 +262,7 @@ class QualityMeter {
     String? pairId;
     final relayIds = <String>{};
     var pairEnds = <Object?>[];
+    var cpuLimited = false;
     for (final r in stats) {
       if (r.type == 'transport' && r.values['selectedCandidatePairId'] is String) pairId = r.values['selectedCandidatePairId'] as String;
       if ((r.type == 'local-candidate' || r.type == 'remote-candidate') && r.values['candidateType'] == 'relay') relayIds.add(r.id);
@@ -275,6 +277,8 @@ class QualityMeter {
         final f = _num(v['fractionLost']) ?? 0;
         if (f > outLoss) outLoss = f;
         rtt = _num(v['roundTripTime']) ?? rtt;
+      } else if (r.type == 'outbound-rtp' && kind == 'video') {
+        if (v['qualityLimitationReason'] == 'cpu') cpuLimited = true;
       } else if (r.type == 'candidate-pair' && (r.id == pairId || (pairId == null && v['nominated'] == true && v['state'] == 'succeeded'))) {
         rtt = _num(v['currentRoundTripTime']) ?? rtt;
         outBitrate = _num(v['availableOutgoingBitrate']) ?? outBitrate;
@@ -301,6 +305,6 @@ class QualityMeter {
     } else if (inLoss > 0.03) {
       who = QualityWho.peer;
     }
-    return Quality(_level, who, outBitrate, relayed: pairEnds.any(relayIds.contains));
+    return Quality(_level, who, outBitrate, relayed: pairEnds.any(relayIds.contains), cpuLimited: cpuLimited);
   }
 }

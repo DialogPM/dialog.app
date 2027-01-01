@@ -33,6 +33,12 @@
 // Only with a peer that announced "group" in `caps`: an older version would drop the "move".
 // On iOS the group call takes over this call's entry on the system call screen (CallKit), which
 // owns the audio session: ending that entry would cut the sound of the group call.
+//
+// Calls without captures (call_privacy.dart, [protectCall]): either side asks, in its offer /
+// answer (`protect: true`, the setting) or with "protect" `{on: true}`, and both keep the call out
+// of screenshots and recordings until it ends. `caps` says "no_capture" where the device can. A
+// capture seen here all the same is told with "protect" `{captured}`. When a person is
+// added, the group call it continues as is kept out of them too.
 
 import 'dart:async';
 import 'dart:io';
@@ -62,13 +68,25 @@ import 'call_audio.dart';
 import 'call_camera.dart';
 import 'call_checks.dart';
 import 'call_identity.dart';
+import 'call_privacy.dart';
 import 'call_reactions.dart';
 import 'call_rating.dart';
 import 'call_settings.dart';
+import 'call_setup.dart';
 import 'call_stats.dart';
 import 'call_video.dart';
 import 'group_calls.dart'
-    show GroupCallPhase, audioLevelOf, groupCallState, groupCallsOngoing, joinGroupCall, leaveGroupCall, refreshGroupCall, startGroupCall;
+    show
+        GroupCallPhase,
+        audioLevelOf,
+        groupCallState,
+        groupCallsOngoing,
+        joinGroupCall,
+        leaveGroupCall,
+        protectGroupCall,
+        refreshGroupCall,
+        reportGroupCallCapture,
+        startGroupCall;
 import 'dnd.dart' show dndActive;
 import 'notification_profiles.dart' show activeProfile;
 import 'events.dart' show appInForeground;
@@ -152,6 +170,8 @@ class CallState {
   final bool denoise;
   /// The connection of the call in progress went down and is being restored (ICE restart).
   final bool reconnecting;
+  /// Whether the call is kept out of captures (call_privacy.dart).
+  final CallPrivacy privacy;
 
   const CallState({
     required this.callId,
@@ -186,6 +206,7 @@ class CallState {
     this.voiceEffect = 'none',
     this.denoise = false,
     this.reconnecting = false,
+    this.privacy = const CallPrivacy(),
   });
 
   bool get hasCamera => localStream?.getVideoTracks().isNotEmpty ?? false;
@@ -223,6 +244,7 @@ class CallState {
     String? voiceEffect,
     bool? denoise,
     bool? reconnecting,
+    CallPrivacy? privacy,
   }) =>
       CallState(
         callId: callId,
@@ -257,6 +279,7 @@ class CallState {
         voiceEffect: voiceEffect ?? this.voiceEffect,
         denoise: denoise ?? this.denoise,
         reconnecting: reconnecting ?? this.reconnecting,
+        privacy: privacy ?? this.privacy,
       );
 }
 
@@ -293,8 +316,16 @@ class _Session {
   int remoteIceCount = 0;
   /// Media only through our TURN relay: the peer must not learn our IP address.
   bool relay = false;
-  /// Local candidates waiting to be sent (caller: until the answer names the device).
+  /// Local candidates waiting to be sent (call_setup.dart holdLocalIce).
   final localIce = <Map<String, dynamic>>[];
+  /// Caller: our candidates may go out while it rings (the peer's chat was accepted before this
+  /// call), and our first offer is out.
+  bool accepted = false;
+  bool offerSent = false;
+  /// Caller: the candidates sent to every device while it rang (call_setup.dart resendEarlyIce).
+  final earlyIce = <Map<String, dynamic>>[];
+  /// Ringing: the peer connection opened ahead of the answer ([_prepareAnswer]).
+  Future<_Prepared?>? prepared;
   Timer? iceTimer;
   Timer? ringTimer;
   Timer? disconnectTimer;
@@ -342,6 +373,10 @@ class _Session {
   /// hidden and the auto-answer service not running): it rings, and is answered once the app
   /// is visible.
   bool autoPending = false;
+  /// Our offer asked for a call without captures (otherwise the peer is told when it answers).
+  bool askedInOffer = false;
+  /// Ends the screen security of a call without captures.
+  Future<void> Function()? unprotect;
 }
 
 /// Reactions floating at the bottom of the call screen (sender: "me" or "peer").
@@ -393,11 +428,6 @@ Future<List<Map<String, dynamic>>> _iceServers() async {
 }
 
 const _audio = {'echoCancellation': true, 'noiseSuppression': true, 'autoGainControl': true};
-const _video = {
-  'facingMode': 'user',
-  'mandatory': {'minWidth': '1280', 'minHeight': '720', 'minFrameRate': '30'},
-  'optional': <Object>[],
-};
 
 /// Shared with group calls (group_calls.dart).
 Future<MediaStream?> callLocalMedia(bool video) => _localMedia(video);
@@ -421,7 +451,7 @@ bool callCandidateAllowed(String? candidate, bool relayOnly) =>
 Future<MediaStream?> _localMedia(bool video) async {
   if (video) {
     try {
-      return await navigator.mediaDevices.getUserMedia({'audio': _audio, 'video': _video});
+      return await navigator.mediaDevices.getUserMedia({'audio': _audio, 'video': cameraConstraints()});
     } catch (e) {
       debugPrint('camera unavailable for call: $e');
       showToast(tr('call.cameraError'));
@@ -439,10 +469,13 @@ Future<MediaStream?> _localMedia(bool video) async {
 void _flushLocalIce() {
   final s = _session;
   if (s == null || s.localIce.isEmpty) return;
-  // The caller waits for the answer: until then it does not know which device to talk to.
-  if (callState.value?.outgoing == true && s.peerDevice == null) return;
+  // Until the answer the caller does not know which device to talk to: all of them, or none.
+  if (holdLocalIce(outgoing: callState.value?.outgoing == true, peerKnown: s.peerDevice != null, accepted: s.accepted, offerSent: s.offerSent)) {
+    return;
+  }
   final candidates = List<Map<String, dynamic>>.of(s.localIce);
   s.localIce.clear();
+  if (callState.value?.outgoing == true && s.peerDevice == null) s.earlyIce.addAll(candidates);
   unawaited(_signal('ice', {'candidates': candidates}));
 }
 
@@ -452,8 +485,31 @@ bool _hasTurn(List<Map<String, dynamic>> servers) => servers.any((srv) {
       return list.any((u) => u is String && (u.startsWith('turn:') || u.startsWith('turns:')));
     });
 
-Future<RTCPeerConnection> _createPeerConnection(List<Map<String, dynamic>> servers, MediaStream stream) async {
-  final s = _session!;
+/// A peer connection opened while the call rings, and the policy it was opened with.
+typedef _Prepared = ({RTCPeerConnection pc, String policy});
+
+/// While an incoming call rings: the servers, and the peer connection with our own candidates
+/// gathering (call_setup.dart says what waits for the answer). No microphone and no camera. The
+/// offer is not set yet: the plugin takes the phone's audio for the call as soon as it sees the
+/// caller's track, and the ringtone still plays. Null when it cannot be done: the answer then
+/// does all of it.
+Future<_Prepared?> _prepareAnswer(_Session s) async {
+  try {
+    final servers = await backend.prepareIceServers();
+    if (_session != s || s.ended) return null;
+    // Refused when answered (callRelayUnavailable), with its message.
+    if ((s.relay || relayOnlyCalls()) && !_hasTurn(servers)) return null;
+    final policy = _icePolicy(s, servers);
+    final pc = await _openPeerConnection(s, servers, policy, ahead: true);
+    if (_session == s && !s.ended) return (pc: pc, policy: policy);
+    await pc.close();
+  } catch (e) {
+    debugPrint('call: preparing the answer: $e');
+  }
+  return null;
+}
+
+String _icePolicy(_Session s, List<Map<String, dynamic>> servers) {
   // While the server relays the calls with strangers, a call with someone who is not our contact
   // goes through the relay only, so they cannot learn our IP address; with "Always relay calls"
   // every call is relayed.
@@ -467,7 +523,17 @@ Future<RTCPeerConnection> _createPeerConnection(List<Map<String, dynamic>> serve
       debugPrint('call: relay-only requested but no TURN server is configured; connecting directly');
     }
   }
-  final pc = await createPeerConnection({'iceServers': servers, 'sdpSemantics': 'unified-plan', 'iceTransportPolicy': policy, ..._networkChange});
+  return policy;
+}
+
+Future<RTCPeerConnection> _createPeerConnection(List<Map<String, dynamic>> servers, MediaStream stream) async {
+  final s = _session!;
+  final policy = _icePolicy(s, servers);
+  final ready = await s.prepared;
+  s.prepared = null;
+  // "Always relay calls" was changed while it rang: not that connection.
+  if (ready != null && ready.policy != policy) unawaited(ready.pc.close());
+  final pc = ready != null && ready.policy == policy ? ready.pc : await _openPeerConnection(s, servers, policy);
   for (final track in stream.getTracks()) {
     await pc.addTrack(track, stream);
   }
@@ -478,8 +544,27 @@ Future<RTCPeerConnection> _createPeerConnection(List<Map<String, dynamic>> serve
       init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
     );
   }
+  return pc;
+}
+
+/// [ahead]: candidates are gathered before there is a description (they come out with it; the
+/// iOS plugin does not do it, and gathers with the answer).
+Future<RTCPeerConnection> _openPeerConnection(_Session s, List<Map<String, dynamic>> servers, String policy, {bool ahead = false}) async {
+  final pc = await createPeerConnection({
+    'iceServers': servers,
+    'sdpSemantics': 'unified-plan',
+    'iceTransportPolicy': policy,
+    if (ahead) 'iceCandidatePoolSize': 1,
+    ..._networkChange,
+  });
+  pc.onIceConnectionState = (state) {
+    if (state == RTCIceConnectionState.RTCIceConnectionStateConnected || state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+      s.diag.iceUp(DateTime.now().millisecondsSinceEpoch);
+    }
+  };
   pc.onIceCandidate = (c) {
     if (_session != s || !callCandidateAllowed(c.candidate, policy == 'relay')) return;
+    s.diag.candidate(DateTime.now().millisecondsSinceEpoch);
     s.localIce.add(c.toMap() as Map<String, dynamic>);
     s.iceTimer?.cancel();
     s.iceTimer = Timer(_iceBatch, _flushLocalIce);
@@ -664,6 +749,7 @@ void _cleanup({bool local = false, bool failed = false, bool moved = false}) {
   if (!moved) unawaited(VoiceFxNative.configure('none', false));
   final stream = s.stream;
   final pc = s.pc;
+  final prepared = s.prepared;
   final screen = s.screen;
   s.screen = null;
   if (screen != null) unawaited(ScreenShare.stop(screen));
@@ -683,7 +769,51 @@ void _cleanup({bool local = false, bool failed = false, bool moved = false}) {
     }
     await stream?.dispose().catchError((_) {});
     await pc?.close().catchError((_) {});
+    // Never answered here: declined, not taken in time, or taken by another of our devices.
+    await (await prepared)?.pc.close().catchError((_) {});
   });
+  // The same moment later: the call screen's last frame is gone too.
+  final unprotect = s.unprotect;
+  s.unprotect = null;
+  if (unprotect != null) Timer(const Duration(milliseconds: 400), () => unawaited(unprotect()));
+}
+
+// --- calls without captures -----------------------------------------------------------------
+
+/// Where the call stands now; from the first request on this phone's screen security is on until
+/// the call ends, whatever the user's own setting says.
+void _setPrivacy(CallPrivacy? next) {
+  final call = callState.value;
+  final s = _session;
+  if (call == null || s == null) return;
+  final privacy = call.privacy.merge(next);
+  _set((c) => c.copyWith(privacy: privacy));
+  if (privacy.protected) s.unprotect ??= holdScreenSecurity();
+}
+
+List<String> _caps() => oneToOneCaps(inProtected: callState.value?.privacy.protected ?? false);
+
+/// For our offer / answer: the setting is on, or it was asked while the call was set up.
+Map<String, dynamic> _askNow() => {if (callState.value?.privacy.askedByMe ?? false) 'protect': true};
+
+/// Asks that the call is kept out of captures on both sides. Before the answer the peer's device
+/// is unknown: it is told once it answers.
+void protectCall() {
+  final call = callState.value;
+  if (call == null || call.phase == CallPhase.incoming || call.privacy.askedByMe) return;
+  _setPrivacy(const CallPrivacy(askedByMe: true));
+  if (_session?.peerDevice != null && call.inProgress) unawaited(_signal('protect', {'on': true}));
+  // Asked while the call is moving into a group call: there too.
+  if (call.moving) protectGroupCall();
+}
+
+/// This phone saw a capture ("screenshot" | "recording"): told to the other side of a call that
+/// should have none, or to everyone in such a group call.
+void reportCallCapture(String kind) {
+  if (reportGroupCallCapture(kind)) return;
+  final call = callState.value;
+  if (call == null || !call.privacy.protected || !call.inProgress || _session?.peerDevice == null) return;
+  unawaited(_signal('protect', {'captured': kind}));
 }
 
 /// Ends the current call, records it in the conversation and optionally tells the peer.
@@ -741,7 +871,11 @@ Future<void> startCall(String conversationId, {bool video = false}) async {
   // "Calls only through the Dialog server", or the server relays the calls with strangers and
   // the peer is not a contact: media through the relay only (same rule as the desktop app and
   // the core, which filters what we send the same way).
-  final s = _Session(callId)..relay = (relayStrangerCalls() && !conv.peerIsContact) || relayOnlyCalls();
+  useVideoRules(callRules());
+  final s = _Session(callId)..relay = (relayStrangerCalls() && !conv.peerIsContact) || relayOnlyCalls()
+    // As it was before this call: the offer itself accepts the chat (call_setup.dart).
+    // The server's operator can have the candidates wait for the answer in every call.
+    ..accepted = conv.accepted && callRules().earlyCandidates;
   _session = s;
   callState.value = CallState(
     callId: callId,
@@ -756,19 +890,24 @@ Future<void> startCall(String conversationId, {bool video = false}) async {
     remoteCameraOn: video,
     startedAt: DateTime.now().millisecondsSinceEpoch,
   );
+  _setPrivacy(CallPrivacy(askedByMe: alwaysAskNoCapture()));
   s.diag.started(CallRole.caller, callState.value!.startedAt);
   _noteSetup(s);
   // iOS: the system knows about the call (keeps it alive with the screen locked, owns audio).
   // Named and listed in the phone's Recents as the call settings say (state/call_identity.dart).
   unawaited(CallKit.startCall(callId,
       name: callScreenName(conv.title, show: showCallerOn()), video: video, handle: peerCallHandle(conv.peerAccountId!)));
+  final waited = Stopwatch()..start();
   final servers = await _iceServers();
+  s.diag.waitedForServers(waited.elapsedMilliseconds);
   if (_session != s) return;
   if (callRelayUnavailable(servers, relay: s.relay)) {
     _cleanup();
     return;
   }
+  waited.reset();
   final stream = await _localMedia(video);
+  s.diag.waitedForMedia(waited.elapsedMilliseconds);
   if (_session != s) {
     await _release(stream);
     return;
@@ -783,12 +922,20 @@ Future<void> startCall(String conversationId, {bool video = false}) async {
   // Video calls on the loudspeaker, voice calls at the ear; a headset takes it if connected.
   unawaited(audioOutput.begin(speaker: video));
   final pc = await _createPeerConnection(servers, stream);
+  if (_session != s) {
+    await pc.close();
+    return;
+  }
   s.pc = pc;
   await preferVideoCodecs(pc);
   final offer = tuned(await pc.createOffer());
   await pc.setLocalDescription(offer);
   if (_session != s) return;
-  await _signal('offer', {'sdp': offer.sdp, 'video': video, 'caps': callCaps});
+  final asked = _askNow();
+  s.askedInOffer = asked.isNotEmpty;
+  await _signal('offer', {'sdp': offer.sdp, 'video': video, 'caps': _caps(), ...asked});
+  s.offerSent = true;
+  if (_session == s) _flushLocalIce();
   unawaited(_playSound(s, startRingback));
   s.ringTimer = Timer(_ringTimeout, () => unawaited(_endCall('missed', notifyPeer: true, reason: 'timeout')));
 }
@@ -803,9 +950,12 @@ Future<void> acceptCall() async {
   _stopSound();
   s.ringTimer?.cancel();
   _set((c) => c.copyWith(phase: CallPhase.connecting));
+  _setPrivacy(CallPrivacy(askedByMe: alwaysAskNoCapture()));
   unawaited(Notifications.instance.cancelCall());
   unawaited(CallKit.answered(call.callId));
+  final waited = Stopwatch()..start();
   final servers = await _iceServers();
+  s.diag.waitedForServers(waited.elapsedMilliseconds);
   if (_session != s) return;
   if (callRelayUnavailable(servers, relay: s.relay)) {
     await _endCall('failed', notifyPeer: true, reason: 'relay_unavailable');
@@ -813,7 +963,9 @@ Future<void> acceptCall() async {
   }
   // Auto-answer without the camera: a video call is answered with the microphone only (the
   // peer is told below and sees our avatar).
+  waited.reset();
   final stream = await _localMedia(call.video && (!s.autoAnswer || s.autoCamera));
+  s.diag.waitedForMedia(waited.elapsedMilliseconds);
   if (_session != s) {
     await _release(stream);
     return;
@@ -828,6 +980,10 @@ Future<void> acceptCall() async {
   // Auto-answer: nobody holds the phone to the ear, so the loudspeaker (a headset still takes it).
   unawaited(audioOutput.begin(speaker: call.video || s.autoAnswer));
   final pc = await _createPeerConnection(servers, stream);
+  if (_session != s) {
+    await pc.close();
+    return;
+  }
   s.pc = pc;
   await pc.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
   s.remoteDescriptionSet = true;
@@ -835,7 +991,7 @@ Future<void> acceptCall() async {
   final answer = tuned(await pc.createAnswer());
   await pc.setLocalDescription(answer);
   if (_session != s) return;
-  await _signal('answer', {'sdp': answer.sdp, 'caps': callCaps});
+  await _signal('answer', {'sdp': answer.sdp, 'caps': _caps(), ..._askNow()});
   s.diag.answered(DateTime.now().millisecondsSinceEpoch);
   if (call.video && stream.getVideoTracks().isEmpty) unawaited(_signal('media', {'camera': false}));
   // Our other devices stop ringing.
@@ -992,7 +1148,7 @@ Future<void> _checkQuality(_Session s) async {
   // the camera is stopped, and back up once the connection has room again (call_video.dart).
   final sending = call.cameraOn || call.screenOn;
   if (sending) {
-    s.video.update(q.level, q.outBitrate, videoBudget(caps));
+    s.video.update(q.level, q.outBitrate, videoBudget(caps), cpuLimited: q.cpuLimited);
   } else {
     s.video.idle();
   }
@@ -1050,7 +1206,7 @@ Future<void> _startCamera() async {
   MediaStream? camera;
   var added = false;
   try {
-    camera = await navigator.mediaDevices.getUserMedia({'audio': false, 'video': _video});
+    camera = await navigator.mediaDevices.getUserMedia({'audio': false, 'video': cameraConstraints()});
     final tracks = camera.getVideoTracks();
     final pc = s.pc;
     final stream = s.stream;
@@ -1458,6 +1614,7 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
       final conv = appData.conversations[ev.conversationId];
       final contact = appData.contacts[ev.accountId];
       final video = ev.data?['video'] == true;
+      useVideoRules(callRules());
       final ns = _Session(ev.callId)
         ..peerDevice = ev.deviceId
         ..offerSdp = sdp
@@ -1480,6 +1637,7 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
         peerCanGroup: peerSupportsGroup(ev.data),
         startedAt: DateTime.now().millisecondsSinceEpoch,
       );
+      _setPrivacy(ev.privacy);
       unawaited(_signal('ringing'));
       ns.ringTimer = Timer(_ringTimeout, () => unawaited(_endCall('missed', notifyPeer: false)));
       _expectedCalls.remove(ev.callId)?.cancel();
@@ -1502,6 +1660,8 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
         return;
       }
       ns.autoPending = plan.whenVisible;
+      // Not when it was answered already (below): the answer does the same at once.
+      if (_pendingAnswer != ev.callId && callRules().prepareRinging) ns.prepared = _prepareAnswer(ns);
       // "Show who is calling" off (state/call_identity.dart): the lock screen must not show who
       // is calling.
       final showCaller = showCallerOn() && peerName.trim().isNotEmpty;
@@ -1585,10 +1745,15 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
       final pc = s.pc;
       if (sdp == null || pc == null) return;
       s.peerDevice = ev.deviceId;
+      if (resendEarlyIce(s.earlyIce.length)) s.localIce.insertAll(0, s.earlyIce);
+      s.earlyIce.clear();
       s.diag.answered(DateTime.now().millisecondsSinceEpoch);
       _stopSound();
       s.ringTimer?.cancel();
       _set((c) => c.copyWith(phase: CallPhase.connecting, peerCanCamera: peerSupportsCamera(ev.data), peerCanGroup: peerSupportsGroup(ev.data)));
+      _setPrivacy(ev.privacy);
+      // Asked while the call was ringing.
+      if (current.privacy.askedByMe && !s.askedInOffer) unawaited(_signal('protect', {'on': true}));
       if (current.video && callState.value?.cameraOn == false) unawaited(_signal('media', {'camera': false}));
       await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
       s.remoteDescriptionSet = true;
@@ -1693,6 +1858,13 @@ Future<void> handleCallSignal(CallSignalEvent ev) async {
         _set((c) => c.copyWith(screenAsked: false));
         final key = ev.data?['unsupported'] == true ? 'call.screenUnsupported' : 'call.screenDeclined';
         showToast(tr(key, args: {'name': current.peerName}));
+      }
+    case 'protect':
+      if (current == null || s == null || ev.deviceId != s.peerDevice) return;
+      _setPrivacy(ev.privacy);
+      final captured = ev.data?['captured'];
+      if (captured == 'screenshot' || captured == 'recording') {
+        showToast(tr('system.$captured', args: {'actor': current.peerName}));
       }
     case 'react':
       if (current == null || s == null || ev.deviceId != s.peerDevice || !current.inProgress) return;

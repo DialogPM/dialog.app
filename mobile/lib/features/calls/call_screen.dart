@@ -29,6 +29,7 @@ import '../../widgets/ui.dart';
 import 'audio_output.dart';
 import 'call_extras.dart';
 import 'call_pip_view.dart';
+import 'capture_privacy.dart';
 import 'group_call_screen.dart';
 import 'voice_waves.dart';
 
@@ -326,6 +327,7 @@ class _CallScreenState extends State<_CallScreen> {
       ]),
       const SizedBox(height: 4),
       Text(_status(context), style: ts(14, color: _fg.withValues(alpha: 0.8), mono: call.phase == CallPhase.active)),
+      CapturePrivacyLine(call: call),
       _QualityNotice(call: call),
       if (call.screenAsked) ...[
         const SizedBox(height: 6),

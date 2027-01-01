@@ -397,18 +397,23 @@ async fn call_sessions_and_systems_by_country_are_daily_totals() {
     let systems: Vec<&String> = item["systems"].as_object().unwrap().keys().collect();
     assert_eq!(systems.len(), 7, "every system, zeros included: {item}");
 
-    // Call sessions: an app asks for the call servers when it starts or accepts a call. The
-    // computer's account does so three times, the phone's once.
+    // Call sessions: an app asks for the call servers when it starts or accepts a call, or tells
+    // the server when it still has them (engine/ice_servers.rs, next to the call: hence the
+    // waits). The computer's account does so three times, the phone's once.
     for _ in 0..3 {
         desktop.core.run(|i| async move { i.get_ice_servers().await }).await.unwrap();
     }
     phone.core.run(|i| async move { i.get_ice_servers().await }).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let (_, stats) = admin_get("/v1/admin/stats?days=1").await;
     assert_eq!(today(&stats, "call_sessions") - today(&stats_before, "call_sessions"), 4);
     assert_eq!(today(&stats, "call_accounts") - today(&stats_before, "call_accounts"), 2, "two distinct accounts");
     assert_eq!(today(&stats, "call_sessions_top"), today(&stats_before, "call_sessions_top").max(3), "the most sessions of one account");
     // One more session of an account already counted: a session, not an account.
     phone.core.run(|i| async move { i.get_ice_servers().await }).await.unwrap();
+    // Asked ahead of a call that is not taken: nothing more.
+    phone.core.run(|i| async move { i.prepare_ice_servers().await }).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let (_, more) = admin_get("/v1/admin/stats?days=1").await;
     assert_eq!(today(&more, "call_sessions") - today(&stats, "call_sessions"), 1);
     assert_eq!(today(&more, "call_accounts"), today(&stats, "call_accounts"));

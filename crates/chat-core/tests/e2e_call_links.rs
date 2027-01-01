@@ -160,7 +160,7 @@ async fn call_links() {
     let conv = cl.conversation_id.clone();
     let call = ana
         .core
-        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false }).await })
+        .run(move |i| async move { i.group_call_start(GroupCallStartRequest { conversation_id: conv, video: false, sfu: false, sfu_capable: false, ..Default::default() }).await })
         .await
         .unwrap();
     assert!(call.joined);

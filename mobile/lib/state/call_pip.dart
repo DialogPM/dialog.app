@@ -5,9 +5,11 @@
 // The window shows the other side's picture: the shared screen (16:9) or the camera (9:16, a
 // phone held upright). In a group call, a shared screen first, else the first camera that is on.
 // A call without any video of the others (a voice call, the others' cameras off) has no window:
-// the ongoing call notification stays the way back.
+// the ongoing call notification stays the way back. On iOS neither has a call without captures: the
+// system draws that window, so the app cannot keep it out of them (on Android it is the app's own).
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -38,14 +40,16 @@ class PipSource {
 (int, int) pipShape({required bool screen}) => screen ? (16, 9) : (9, 16);
 
 /// The picture for the window now, null when there is none to show.
-PipSource? pipSourceOf(CallState? call, GroupCallUi? group) {
+PipSource? pipSourceOf(CallState? call, GroupCallUi? group, {bool? ios}) {
   if (call != null) {
     if (!call.inProgress || call.remoteStream == null) return null;
+    if (call.privacy.protected && (ios ?? Platform.isIOS)) return null;
     if (call.remoteScreen) return PipSource(stream: call.remoteStream!, screen: true, name: call.peerName, version: call.streamVersion);
     final camera = call.videoShown && call.remoteCameraOn && call.remoteStream!.getVideoTracks().isNotEmpty;
     return camera ? PipSource(stream: call.remoteStream!, screen: false, name: call.peerName, version: call.streamVersion) : null;
   }
   if (group == null || group.phase != GroupCallPhase.active) return null;
+  if (group.privacy.protected && (ios ?? Platform.isIOS)) return null;
   final peers = group.peers.values.toList();
   for (final p in peers) {
     if (p.showsScreen) return PipSource(stream: p.stream!, screen: true, name: p.name);
