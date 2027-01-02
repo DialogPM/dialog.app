@@ -1,7 +1,8 @@
-// Quick actions of a chat in the list, by swiping its row: to the left it archives (or takes out
-// of the archive) once let go past the threshold; to the right it uncovers buttons (mute, pin,
-// mark as read or unread). Everything here is also in the long-press menu (chat_actions.dart), which is
-// what a screen reader uses. Turned off in Settings > Chats.
+// Quick actions of a chat in the list, by swiping its row: to the left it uncovers two buttons
+// (more options, which opens the long-press menu, and archive), and let go further, past the
+// threshold, it archives (or takes out of the archive) at once; to the right it uncovers buttons
+// (mute, pin, mark as read or unread). Everything here is also in the long-press menu
+// (chat_actions.dart), which is what a screen reader uses. Turned off in Settings > Chats.
 
 import 'dart:async';
 
@@ -25,6 +26,10 @@ const double _buttonWidth = 76;
 /// Part of the row's width the finger must cover for the left swipe to archive.
 const double _archiveAt = .32;
 
+/// On a narrow screen that part ends inside the buttons: the swipe archives only this far
+/// past them.
+const double _pastButtons = 56;
+
 /// Touches that start this close to a side of the screen belong to the system's back gesture.
 const double _edge = 24;
 
@@ -47,6 +52,21 @@ List<SheetAction> swipeActions(BuildContext context, Conversation conv) {
   ];
 }
 
+/// The buttons a swipe to the left uncovers, the outermost last: the whole menu of the chat,
+/// and the archive.
+List<SheetAction> swipeTrailingActions(BuildContext context, Conversation conv) => [
+      SheetAction(
+        label: context.t('common.more'),
+        icon: 'more',
+        onTap: () => showActionSheet(context, title: conv.title, actions: listActions(context, conv)),
+      ),
+      SheetAction(
+        label: context.t(conv.archived ? 'chat.unarchive' : 'chat.archive'),
+        icon: conv.archived ? 'unarchive' : 'archive',
+        onTap: () => unawaited(toggleArchived(conv)),
+      ),
+    ];
+
 /// A row of the chat list with its swipe actions ([child] alone when they are turned off).
 class SwipeChatRow extends ConsumerWidget {
   const SwipeChatRow({super.key, required this.conv, required this.child});
@@ -58,6 +78,7 @@ class SwipeChatRow extends ConsumerWidget {
     if (!ref.watch(prefsProvider.select((p) => p.chatSwipe))) return child;
     return SwipeRow(
       actions: swipeActions(context, conv),
+      trailing: swipeTrailingActions(context, conv),
       fullLabel: context.t(conv.archived ? 'chat.unarchive' : 'chat.archive'),
       fullIcon: conv.archived ? 'unarchive' : 'archive',
       onFull: () => unawaited(toggleArchived(conv)),
@@ -66,10 +87,20 @@ class SwipeChatRow extends ConsumerWidget {
   }
 }
 
-/// The gesture itself: left past the threshold runs [onFull], right uncovers [actions].
+/// The gesture itself: right uncovers [actions], left uncovers [trailing] and, past the
+/// threshold, runs [onFull].
 class SwipeRow extends StatefulWidget {
-  const SwipeRow({super.key, required this.actions, required this.fullLabel, required this.fullIcon, required this.onFull, required this.child});
+  const SwipeRow({
+    super.key,
+    required this.actions,
+    this.trailing = const [],
+    required this.fullLabel,
+    required this.fullIcon,
+    required this.onFull,
+    required this.child,
+  });
   final List<SheetAction> actions;
+  final List<SheetAction> trailing;
   final String fullLabel;
   final String fullIcon;
   final VoidCallback onFull;
@@ -92,7 +123,27 @@ class _SwipeRowState extends State<SwipeRow> with SingleTickerProviderStateMixin
   /// The left swipe is past its threshold (the haptic tick marks each crossing).
   bool _armed = false;
 
+  /// Where the row rests while its buttons are uncovered (negative: the ones on the right).
+  double _rest = 0;
+
+  /// The side the drag started from when buttons were uncovered (0: none were).
+  double _side = 0;
+
   double get _panel => widget.actions.length * _buttonWidth;
+  double get _trailPanel => widget.trailing.length * _buttonWidth;
+
+  /// How far to the left the row must be for the swipe to archive.
+  double _archiveFrom(double width) {
+    final at = width * _archiveAt;
+    return widget.trailing.isEmpty || at > _trailPanel + _pastButtons ? at : _trailPanel + _pastButtons;
+  }
+
+  void _openAt(double rest) {
+    if (_open != this) unawaited(HapticFeedback.selectionClick());
+    _open = this;
+    _rest = rest;
+    _settle(rest);
+  }
 
   @override
   void didChangeDependencies() {
@@ -134,6 +185,7 @@ class _SwipeRowState extends State<SwipeRow> with SingleTickerProviderStateMixin
     if (!_dragging) return;
     _armed = false;
     _offset.stop();
+    _side = _open == this ? _rest.sign : 0;
     if (_open != this) _open?._close();
   }
 
@@ -141,12 +193,11 @@ class _SwipeRowState extends State<SwipeRow> with SingleTickerProviderStateMixin
     if (!_dragging) return;
     final width = context.size?.width ?? 1;
     // Past the buttons the row follows with resistance; one drag never changes side.
-    final fromOpen = _open == this;
     var next = _offset.value + d.delta.dx * (_offset.value > _panel ? .3 : 1);
-    if (fromOpen && next < 0) next = 0;
+    if ((_side > 0 && next < 0) || (_side < 0 && next > 0)) next = 0;
     if (widget.actions.isEmpty && next > 0) next = 0;
     _offset.value = next.clamp(-width, _panel + 40);
-    final armed = _offset.value < -width * _archiveAt;
+    final armed = _offset.value < -_archiveFrom(width);
     if (armed != _armed) {
       setState(() => _armed = armed);
       unawaited(HapticFeedback.selectionClick());
@@ -159,14 +210,15 @@ class _SwipeRowState extends State<SwipeRow> with SingleTickerProviderStateMixin
     final v = d.primaryVelocity ?? 0;
     if (_armed) {
       setState(() => _armed = false);
-      _settle(0);
+      _close();
       widget.onFull();
       return;
     }
-    if (_offset.value > 0 && (v > 300 || (v > -300 && _offset.value > _panel / 2))) {
-      if (_open != this) unawaited(HapticFeedback.selectionClick());
-      _open = this;
-      _settle(_panel);
+    final x = _offset.value;
+    if (x > 0 && (v > 300 || (v > -300 && x > _panel / 2))) {
+      _openAt(_panel);
+    } else if (x < 0 && widget.trailing.isNotEmpty && (v < -300 || (v < 300 && -x > _trailPanel / 2))) {
+      _openAt(-_trailPanel);
     } else {
       _close();
     }
@@ -176,7 +228,7 @@ class _SwipeRowState extends State<SwipeRow> with SingleTickerProviderStateMixin
     if (!_dragging) return;
     _dragging = false;
     if (_armed) setState(() => _armed = false);
-    _open == this ? _settle(_panel) : _settle(0);
+    _settle(_open == this ? _rest : 0);
   }
 
   @override
@@ -224,7 +276,7 @@ class _SwipeRowState extends State<SwipeRow> with SingleTickerProviderStateMixin
                   ),
                 ),
               ),
-            if (x < 0)
+            if (x < 0 && (_armed || widget.trailing.isEmpty))
               Positioned.fill(
                 child: ColoredBox(
                   color: _armed ? t.accent : t.sunk,
@@ -236,13 +288,47 @@ class _SwipeRowState extends State<SwipeRow> with SingleTickerProviderStateMixin
                     ),
                   ),
                 ),
+              )
+            else if (x < 0) ...[
+              // Pulled past the buttons: the space between them and the row.
+              Positioned.fill(child: ColoredBox(color: t.sunk)),
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: -x < _trailPanel ? -x : _trailPanel,
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.centerRight,
+                    minWidth: _trailPanel,
+                    maxWidth: _trailPanel,
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      for (final (i, a) in widget.trailing.indexed)
+                        SizedBox(
+                          width: _buttonWidth,
+                          child: Tap(
+                            key: ValueKey('swipe-${a.icon}'),
+                            // The outermost one is what a longer swipe does: in the accent colour.
+                            color: i == widget.trailing.length - 1 ? t.accent : t.sunk,
+                            semanticLabel: a.label,
+                            onTap: () {
+                              _close();
+                              a.onTap();
+                            },
+                            child: _Label(icon: a.icon!, label: a.label, color: i == widget.trailing.length - 1 ? t.onAccent : t.ink),
+                          ),
+                        ),
+                    ]),
+                  ),
+                ),
               ),
+            ],
             Transform.translate(
               offset: Offset(x, 0),
               child: ColoredBox(
                 color: t.pane,
                 // With the buttons uncovered a tap on the row only covers them again.
-                child: x > 0 && !_dragging
+                child: x != 0 && !_dragging
                     ? GestureDetector(behavior: HitTestBehavior.opaque, onTap: _close, child: AbsorbPointer(child: child))
                     : child,
               ),

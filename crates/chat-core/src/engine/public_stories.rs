@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::send::Job;
-use super::stories::{check_post, StoryRow, MAX_ACTIVE_STORIES};
+use super::stories::{check_post, media_kind, StoryRow, MAX_ACTIVE_STORIES};
 use super::Inner;
 use crate::content::{AvatarRef, PublicStory, StoryPost};
 use crate::crypto::{b64, unb64};
@@ -277,10 +277,10 @@ impl Inner {
             self.note_public_author(&l.account_id, &said).await?;
         }
         let photo = p.photo.as_ref().map(|a| self.stored_from_pointer(&format!("story-{}", p.id), 0, a));
-        if photo.as_ref().is_some_and(|a| a.kind != "image") {
+        if photo.as_ref().is_some_and(|a| a.kind != media_kind(&p.kind)) {
             return Ok((false, None));
         }
-        let fetch = photo.as_ref().is_some_and(|a| self.auto_download_allowed("image", a.size));
+        let fetch = photo.as_ref().is_some_and(|a| self.auto_download_allowed(&a.kind, a.size));
         // The same author's story for contacts that has this id gives way to the signed one.
         if let Some(r) = same {
             self.remove_story(&r.id)?;

@@ -545,8 +545,11 @@ class _SendMediaPageState extends State<SendMediaPage> {
 
 /// "Compressing video…" above the send row, with giving up and sending the original.
 class ShrinkBar extends StatelessWidget {
-  const ShrinkBar({super.key, required this.job});
+  const ShrinkBar({super.key, required this.job, this.canSendOriginal = true});
   final ShrinkJob job;
+
+  /// A story always takes the shrunk one.
+  final bool canSendOriginal;
 
   @override
   Widget build(BuildContext context) {
@@ -565,7 +568,7 @@ class ShrinkBar extends StatelessWidget {
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
             ChipBtn(label: context.t('common.cancel'), onPressed: job.cancel),
-            ChipBtn(label: context.t('mobile.video.sendOriginal'), onPressed: job.sendOriginal),
+            if (canSendOriginal) ChipBtn(label: context.t('mobile.video.sendOriginal'), onPressed: job.sendOriginal),
           ]),
         ]),
       ),

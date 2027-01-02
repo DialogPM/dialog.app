@@ -1,7 +1,7 @@
 // Standard quality videos (state/media_settings.dart): the phone's own encoder shrinks a large
 // video to 720p before it is sent, on "dialog/video" (iPhone: AppDelegate.swift; Android:
 // VideoShrink.kt). If shrinking fails, or the result is not smaller, the original is sent, as in
-// high quality.
+// high quality. The video of a story goes the same way, always, and can be cut ([cutStoryVideo]).
 
 import 'dart:async';
 import 'dart:io';
@@ -58,6 +58,28 @@ Future<PickedFile?> shrinkVideo(PickedFile f, ShrinkJob job) async {
   if (!canShrinkVideos || job.stopped || (f.size ?? 0) <= shrinkVideoAbove) return null;
   final name = '${f.name.replaceAll(RegExp(r'\.[^.]*$'), '')}.mp4';
   final out = await appTempPath(name);
+  final size = await _shrink(f.path, out, job);
+  if (size > 0 && size < (f.size ?? 0)) return PickedFile(path: out, name: name, mime: 'video/mp4', size: size);
+  // The original goes.
+  await deleteTempCopy(out);
+  return null;
+}
+
+/// The video of a story made of [f]: 720p H.264 / AAC, which every app can play (a phone may film
+/// in HEVC, which many computers cannot), at most [maxBytes], without the original's metadata.
+/// [from] and [to]: the piece to keep, the whole when null. A temporary file to discard, or null
+/// when it was given up or the phone cannot do it.
+Future<PickedFile?> cutStoryVideo(PickedFile f, ShrinkJob job, {required int maxBytes, Duration? from, Duration? to}) async {
+  const name = 'story.mp4';
+  final out = await appTempPath(name);
+  final size = await _shrink(f.path, out, job, {'always': true, 'maxBytes': maxBytes, 'startMs': ?from?.inMilliseconds, 'endMs': ?to?.inMilliseconds});
+  if (size > 0 && size <= maxBytes) return PickedFile(path: out, name: name, mime: 'video/mp4', size: size);
+  await deleteTempCopy(out);
+  return null;
+}
+
+/// Writes the shrunk [input] to [out] and answers its size; 0 when it failed or was stopped.
+Future<int> _shrink(String input, String out, ShrinkJob job, [Map<String, Object> how = const {}]) async {
   job.progress.value = 0;
   final timer = Timer.periodic(const Duration(milliseconds: 300), (t) async {
     try {
@@ -67,14 +89,11 @@ Future<PickedFile?> shrinkVideo(PickedFile f, ShrinkJob job) async {
   });
   try {
     // Stopped while the name was being made: the native side has nothing to cancel yet.
-    final ok = !job.stopped && (await _channel.invokeMethod<bool>('shrink', {'input': f.path, 'output': out}) ?? false);
-    final size = ok ? await File(out).length() : 0;
-    if (ok && !job.stopped && size > 0 && size < (f.size ?? 0)) return PickedFile(path: out, name: name, mime: 'video/mp4', size: size);
+    final ok = !job.stopped && (await _channel.invokeMethod<bool>('shrink', {'input': input, 'output': out, ...how}) ?? false);
+    return ok && !job.stopped ? await File(out).length() : 0;
   } catch (_) {
-    // The original goes.
+    return 0;
   } finally {
     timer.cancel();
   }
-  await deleteTempCopy(out);
-  return null;
 }

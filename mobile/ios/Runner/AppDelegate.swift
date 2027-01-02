@@ -862,10 +862,14 @@ final class NetworkType {
 
 /// Native side of mobile/lib/services/video_shrink.dart: a video sent in standard quality is
 /// re-encoded at 720p (H.264 / AAC in MP4) by the system's encoder, with the location and other
-/// metadata left out. Anything that fails answers false and the original is sent.
+/// metadata left out. Anything that fails answers false and the original is sent. Of the video of
+/// a story only the piece from "startMs" to "endMs" is kept when they are given, and it is made
+/// again with a smaller picture while it is larger than "maxBytes".
 enum VideoShrink {
   /// The one in progress (main thread only), for its progress and for cancelling it.
   private static var current: AVAssetExportSession?
+  /// Stopped by the user (main thread only): no smaller one is tried then.
+  private static var cancelled = false
 
   static func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     switch call.method {
@@ -873,6 +877,7 @@ enum VideoShrink {
       result(Double(current?.progress ?? 0))
       return
     case "cancel":
+      cancelled = true
       current?.cancelExport()
       result(nil)
       return
@@ -891,23 +896,48 @@ enum VideoShrink {
       return
     }
     let asset = AVURLAsset(url: URL(fileURLWithPath: input))
-    guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) else {
+    var range: CMTimeRange?
+    if let start = args["startMs"] as? Int, let end = args["endMs"] as? Int, end > start {
+      range = CMTimeRange(
+        start: CMTime(value: Int64(start), timescale: 1000), end: CMTime(value: Int64(end), timescale: 1000))
+    }
+    let maxBytes = args["maxBytes"] as? Int
+    let presets =
+      maxBytes == nil
+      ? [AVAssetExportPreset1280x720]
+      : [AVAssetExportPreset1280x720, AVAssetExportPreset960x540, AVAssetExportPreset640x480]
+    cancelled = false
+    shrink(asset, to: URL(fileURLWithPath: output), presets: presets, range: range, maxBytes: maxBytes, result)
+  }
+
+  /// One try for each of `presets`, until one is no larger than `maxBytes`.
+  private static func shrink(
+    _ asset: AVURLAsset, to out: URL, presets: [String], range: CMTimeRange?, maxBytes: Int?,
+    _ result: @escaping FlutterResult
+  ) {
+    guard let preset = presets.first, let export = AVAssetExportSession(asset: asset, presetName: preset) else {
       result(false)
       return
     }
-    let out = URL(fileURLWithPath: output)
     try? FileManager.default.removeItem(at: out)
     export.outputURL = out
     export.outputFileType = .mp4
     export.shouldOptimizeForNetworkUse = true
     export.metadataItemFilter = AVMetadataItemFilter.forSharing()
+    if let range = range { export.timeRange = range }
     current = export
     export.exportAsynchronously {
-      let ok = export.status == .completed
+      let done = export.status == .completed
+      let size = (try? FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int) ?? 0
+      let ok = done && (maxBytes.map { size <= $0 } ?? true)
       if !ok { try? FileManager.default.removeItem(at: out) }
       DispatchQueue.main.async {
         if current === export { current = nil }
-        result(ok)
+        if done && !ok && !cancelled && presets.count > 1 {
+          shrink(asset, to: out, presets: Array(presets.dropFirst()), range: range, maxBytes: maxBytes, result)
+        } else {
+          result(ok)
+        }
       }
     }
   }

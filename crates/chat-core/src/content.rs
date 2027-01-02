@@ -104,9 +104,9 @@ pub enum StoryMessage {
 pub struct StoryPost {
     /// UUID chosen by the author.
     pub id: String,
-    /// "photo" | "text"
+    /// "photo" | "text" | "video". An app that does not know the kind drops the story.
     pub kind: String,
-    /// The text of a text story, or the caption of a photo.
+    /// The text of a text story, or the caption of a photo or video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// Background of a text story, "#rrggbb".
@@ -115,7 +115,8 @@ pub struct StoryPost {
     /// An http or https address shown with the story.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
-    /// The photo, uploaded once for everyone.
+    /// The photo, uploaded once for everyone. Of a video story: the video, with its length and a
+    /// still frame; the kind says which of the two it is, here and in the pointer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<AttachmentPointer>,
     pub created_at: i64,
@@ -133,7 +134,7 @@ pub struct PublicStory {
     pub id: String,
     /// The author's account.
     pub author: String,
-    /// "photo" | "text", with the fields of [`StoryPost`].
+    /// "photo" | "text" | "video", with the fields of [`StoryPost`].
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -157,7 +158,7 @@ pub struct PublicStory {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct StoryQuote {
     pub id: String,
-    /// "photo" | "text"
+    /// "photo" | "text" | "video"
     pub kind: String,
     /// The beginning of its text, caption or link.
     #[serde(default, skip_serializing_if = "Option::is_none")]

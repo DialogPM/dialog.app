@@ -136,6 +136,7 @@ const Map<String, List<String>> kIconPaths = {
   'videooff': ['M3 3l18 18', 'M7 6.5h8v8', 'M15 17.5H3v-11', 'M15 10.5l6-3.5v10l-6-3.5'],
   'micoff': ['M3 3l18 18', 'M9 9v3a3 3 0 0 0 5.1 2.1', 'M15 9.3V5a3 3 0 0 0-5.9-.7', 'M19 10v2a7 7 0 0 1-1.2 3.9', 'M5 10v2a7 7 0 0 0 11.5 5.4', 'M12 19v3'],
   'speaker': ['M4 9h4l5-4v14l-5-4H4z', 'M16.5 8.5a5 5 0 0 1 0 7', 'M19 6a8.5 8.5 0 0 1 0 12'],
+  'speakeroff': ['M4 9h4l5-4v14l-5-4H4z', 'M16.5 9.5l5 5', 'M21.5 9.5l-5 5'],
   // Audio output of calls (features/calls/audio_output.dart).
   'bluetooth': ['M7 7l10 10-5 5V2l5 5L7 17'],
   'headphones': ['M4 18v-6a8 8 0 0 1 16 0v6', 'M4 14h3v7H5.5A1.5 1.5 0 0 1 4 19.5z', 'M20 14h-3v7h1.5a1.5 1.5 0 0 0 1.5-1.5z'],

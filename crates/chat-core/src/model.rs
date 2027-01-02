@@ -636,7 +636,7 @@ pub struct Message {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct QuotedStory {
     pub story_id: String,
-    /// "photo" | "text"
+    /// "photo" | "text" | "video"
     pub kind: String,
     /// The beginning of its text, caption or link.
     pub text: Option<String>,
@@ -683,13 +683,14 @@ pub struct Story {
     pub id: String,
     pub author_id: String,
     pub is_me: bool,
-    /// "photo" | "text"
+    /// "photo" | "text" | "video"
     pub kind: String,
-    /// The text, or the caption of a photo.
+    /// The text, or the caption of a photo or video.
     pub text: Option<String>,
     /// Text stories: "#rrggbb".
     pub background: Option<String>,
     pub link: Option<String>,
+    /// The photo, or the video of a video story.
     pub photo: Option<StoryPhoto>,
     pub created_at: i64,
     pub expires_at: i64,
@@ -714,7 +715,9 @@ pub struct StoryPhoto {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub size: i64,
-    /// Tiny preview as a data: URL.
+    /// Of a video (ms): what its author says until it is here, then what the file itself says.
+    pub duration_ms: Option<i64>,
+    /// Tiny preview as a data: URL; of a video, a still frame.
     pub thumbnail: Option<String>,
     /// The file, encrypted like every media file; null until downloaded.
     pub local_path: Option<String>,
@@ -724,7 +727,7 @@ pub struct StoryPhoto {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct StoryPostRequest {
-    /// "photo" | "text"
+    /// "photo" | "text" | "video"
     pub kind: String,
     /// The text (required for a text story), or the caption.
     #[serde(default)]
@@ -737,6 +740,10 @@ pub struct StoryPostRequest {
     /// Photo stories. Metadata is removed and the photo is resized as for messages.
     #[serde(default)]
     pub photo: Option<StoryPhotoSource>,
+    /// Video stories, for contacts only: an MP4 or MOV of at most `MAX_STORY_VIDEO_MS`. Metadata is
+    /// removed as for messages.
+    #[serde(default)]
+    pub video: Option<StoryVideoSource>,
     /// "contacts" (also when absent) | "everyone" (`StoryFeed::can_post_public`).
     #[serde(default)]
     pub audience: Option<String>,
@@ -753,6 +760,23 @@ pub struct StoryPhotoSource {
     pub path: Option<String>,
     #[serde(default)]
     pub data_base64: Option<String>,
+}
+
+/// The video to post: a file, or its bytes in base64. Its length is read from the file.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StoryVideoSource {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub data_base64: Option<String>,
+    /// As it is displayed.
+    #[serde(default)]
+    pub width: Option<i64>,
+    #[serde(default)]
+    pub height: Option<i64>,
+    /// A frame of it as a data: URL, made smaller here; shown until the video is ready.
+    #[serde(default)]
+    pub thumbnail: Option<String>,
 }
 
 /// What `story_viewers` returns.

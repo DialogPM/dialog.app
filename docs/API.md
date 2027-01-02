@@ -1007,15 +1007,20 @@ is deleted by the background job. Absent: `CHATAPP_MESSAGE_TTL_DAYS`. An older s
 
 ### Stories (client side, informative)
 
-A photo or a text, each with an optional link, that the author's contacts see for 24 hours; rules in
+A photo, a short video or a text, each with an optional link, that the author's contacts see for 24 hours; rules in
 crates/chat-core/src/engine/stories.rs. End-to-end encrypted content like the above, sent pairwise
 (sealed where a message would be), never to a group; the server has no endpoint for it. Those of
 "Public stories" below are something else: public content, kept by the server.
 
-* `{"t":"story","a":"post","id","kind":"photo"|"text","text"?,"background"?,"link"?,"photo"?,"created_at"}`:
+* `{"t":"story","a":"post","id","kind":"photo"|"text"|"video","text"?,"background"?,"link"?,"photo"?,"created_at"}`:
   a new story. `text` is the text or the caption (up to 500 characters), `background` is `#rrggbb`
   (text only), `link` an http or https address without a user name in it (up to 2 048), `photo` an
   attachment pointer as in a message, the same for everyone (uploaded once, `ttl_seconds` 86400).
+  Of a `video` story `photo` is the pointer of the video: pointer `kind` `video`, `duration_ms` (at most
+  30 seconds; a receiver takes up to one more), `width`, `height` and `thumbnail`, a still frame shown
+  until the video is there; at most 24 MiB, MP4 or MOV. The receiver measures the file itself once it is
+  downloaded and drops one that is no video or is longer. Apps from before videos do not know the story's
+  kind and drop it whole, so none of them takes a video for a photo.
   The envelope's `timestamp` is another one for each account it goes to (apps up to 1.0.39 and desktop
   0.2.35: `created_at` for all), the same when that copy is sent again; a `resend_request` names it.
   `"audience": [account ids]` is only in the copy for the author's own other devices.
@@ -1103,7 +1108,8 @@ ordinary direct message with `DataMessage.story`, as for other stories.
 ### Story reports (server-rs)
 
 `POST /v1/stories/posted` `{"kind": "text" | "photo" | "link"}` → **204**: the logged-in account has just
-posted a story for its contacts (`link`: a text story that is only a link). The operator sees how much
+posted a story for its contacts (`link`: a text story that is only a link; a video is reported as `photo`,
+because the server knows no other kind). The operator sees how much
 stories are used and by whom (docs/ADMIN-API.md, "Stories"). Nothing else can be sent: another field is
 `400`, so neither the content nor the number of people it went to is ever there. Kept 90 days. `403` while
 stories are off. The server stores the day (UTC), not the time. A client sends it 5 to 60 minutes after the
@@ -1119,8 +1125,10 @@ closes first). Public stories are recorded by their own endpoint.
   `StoryAuthor`: `{"account_id", "name", "avatar_path", "official", "public", "has_new", "stories"}`
   (`official`: the operator's label or null; `public`: has a public story now). A `Story` has `"public"`
   and `"can_like"`; of one's own public story `views` is the server's count and `likes` is 0.
-* `story_post` `{"kind", "text"?, "background"?, "link"?, "photo"?, "audience"?, "duration_seconds"?}` →
-  `Story`. `audience`: `"contacts"` (default) or `"everyone"`. `duration_seconds`: for everyone 3 600 to
+* `story_post` `{"kind", "text"?, "background"?, "link"?, "photo"?, "video"?, "audience"?, "duration_seconds"?}` →
+  `Story`. `video`: `{"path" | "data_base64", "width"?, "height"?, "thumbnail"?}`, for contacts only (the
+  server takes no public video); its length is read from the file, and a longer or larger one is
+  `invalid_input`. `Story.photo` of a video has `duration_ms`. `audience`: `"contacts"` (default) or `"everyone"`. `duration_seconds`: for everyone 3 600 to
   the server's most (default 86 400); for contacts only 86 400. `forbidden` when the account may not.
 * `story_delete`, `story_retry`, `story_mark_seen`, `story_download`, `story_reply`: the same for both.
   `story_like` refuses a public story (`invalid_input`).

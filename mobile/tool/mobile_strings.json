@@ -469,7 +469,7 @@
       "story": {
         "title": "Stories",
         "mine": "My story",
-        "mineHint": "Photo, text or link · 24 hours",
+        "mineHint": "Photo, video, text or link · 24 hours",
         "new": "New",
         "seen": "Seen",
         "link": "Link",
@@ -490,7 +490,10 @@
         "one": "Story",
         "gone": "This story is no longer available",
         "viewNew": "View story: {{name}} (new story)",
-        "viewSeen": "View story: {{name}} (seen story)"
+        "viewSeen": "View story: {{name}} (seen story)",
+        "videoLimit": "Up to 30 seconds",
+        "videoPart": "Choose which 30 seconds to post",
+        "videoFailed": "This video could not be prepared. Choose another one."
       },
       "phoneStep": {
         "step": "Phone",
@@ -1130,7 +1133,7 @@
       "story": {
         "title": "Stories",
         "mine": "Story-ul meu",
-        "mineHint": "Foto, text sau link · 24 de ore",
+        "mineHint": "Foto, video, text sau link · 24 de ore",
         "new": "Noi",
         "seen": "Văzute",
         "link": "Link",
@@ -1151,7 +1154,10 @@
         "one": "Story",
         "gone": "Acest story nu mai este disponibil",
         "viewNew": "Vezi story-ul: {{name}} (story nou)",
-        "viewSeen": "Vezi story-ul: {{name}} (story văzut)"
+        "viewSeen": "Vezi story-ul: {{name}} (story văzut)",
+        "videoLimit": "Cel mult 30 de secunde",
+        "videoPart": "Alege cele 30 de secunde de publicat",
+        "videoFailed": "Acest videoclip nu a putut fi pregătit. Alege altul."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -1792,7 +1798,7 @@
       "story": {
         "title": "Storie",
         "mine": "La mia storia",
-        "mineHint": "Foto, testo o link · 24 ore",
+        "mineHint": "Foto, video, testo o link · 24 ore",
         "new": "Nuove",
         "seen": "Viste",
         "link": "Link",
@@ -1813,7 +1819,10 @@
         "one": "Storia",
         "gone": "Questa storia non è più disponibile",
         "viewNew": "Guarda la storia: {{name}} (nuova storia)",
-        "viewSeen": "Guarda la storia: {{name}} (storia già vista)"
+        "viewSeen": "Guarda la storia: {{name}} (storia già vista)",
+        "videoLimit": "Massimo 30 secondi",
+        "videoPart": "Scegli i 30 secondi da pubblicare",
+        "videoFailed": "Impossibile preparare questo video. Scegline un altro."
       },
       "phoneStep": {
         "step": "Telefono",
@@ -2453,7 +2462,7 @@
       "story": {
         "title": "Storys",
         "mine": "Meine Story",
-        "mineHint": "Foto, Text oder Link · 24 Stunden",
+        "mineHint": "Foto, Video, Text oder Link · 24 Stunden",
         "new": "Neu",
         "seen": "Gesehen",
         "link": "Link",
@@ -2474,7 +2483,10 @@
         "one": "Story",
         "gone": "Diese Story ist nicht mehr verfügbar",
         "viewNew": "Story ansehen: {{name}} (neue Story)",
-        "viewSeen": "Story ansehen: {{name}} (gesehene Story)"
+        "viewSeen": "Story ansehen: {{name}} (gesehene Story)",
+        "videoLimit": "Bis zu 30 Sekunden",
+        "videoPart": "Wähle die 30 Sekunden zum Posten",
+        "videoFailed": "Dieses Video konnte nicht vorbereitet werden. Wähle ein anderes."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -3114,7 +3126,7 @@
       "story": {
         "title": "Historias",
         "mine": "Mi historia",
-        "mineHint": "Foto, texto o enlace · 24 horas",
+        "mineHint": "Foto, vídeo, texto o enlace · 24 horas",
         "new": "Nuevas",
         "seen": "Vistas",
         "link": "Enlace",
@@ -3135,7 +3147,10 @@
         "one": "Historia",
         "gone": "Esta historia ya no está disponible",
         "viewNew": "Ver historia: {{name}} (historia nueva)",
-        "viewSeen": "Ver historia: {{name}} (historia vista)"
+        "viewSeen": "Ver historia: {{name}} (historia vista)",
+        "videoLimit": "Hasta 30 segundos",
+        "videoPart": "Elige los 30 segundos que quieres publicar",
+        "videoFailed": "No se pudo preparar este vídeo. Elige otro."
       },
       "phoneStep": {
         "step": "Teléfono",
@@ -3775,7 +3790,7 @@
       "story": {
         "title": "Stories",
         "mine": "Ma story",
-        "mineHint": "Photo, texte ou lien · 24 heures",
+        "mineHint": "Photo, vidéo, texte ou lien · 24 heures",
         "new": "Nouvelles",
         "seen": "Vues",
         "link": "Lien",
@@ -3796,7 +3811,10 @@
         "one": "Story",
         "gone": "Cette story n’est plus disponible",
         "viewNew": "Voir la story : {{name}} (nouvelle story)",
-        "viewSeen": "Voir la story : {{name}} (story vue)"
+        "viewSeen": "Voir la story : {{name}} (story vue)",
+        "videoLimit": "Jusqu’à 30 secondes",
+        "videoPart": "Choisissez les 30 secondes à publier",
+        "videoFailed": "Cette vidéo n’a pas pu être préparée. Choisissez-en une autre."
       },
       "phoneStep": {
         "step": "Téléphone",
@@ -4436,7 +4454,7 @@
       "story": {
         "title": "Stories",
         "mine": "Meu story",
-        "mineHint": "Foto, texto ou link · 24 horas",
+        "mineHint": "Foto, vídeo, texto ou link · 24 horas",
         "new": "Novos",
         "seen": "Vistos",
         "link": "Link",
@@ -4457,7 +4475,10 @@
         "one": "Story",
         "gone": "Este story não está mais disponível",
         "viewNew": "Ver story: {{name}} (story novo)",
-        "viewSeen": "Ver story: {{name}} (story visto)"
+        "viewSeen": "Ver story: {{name}} (story visto)",
+        "videoLimit": "Até 30 segundos",
+        "videoPart": "Escolha os 30 segundos a publicar",
+        "videoFailed": "Não foi possível preparar este vídeo. Escolha outro."
       },
       "phoneStep": {
         "step": "Telefone",
@@ -5097,7 +5118,7 @@
       "story": {
         "title": "Verhalen",
         "mine": "Mijn verhaal",
-        "mineHint": "Foto, tekst of link · 24 uur",
+        "mineHint": "Foto, video, tekst of link · 24 uur",
         "new": "Nieuw",
         "seen": "Bekeken",
         "link": "Link",
@@ -5118,7 +5139,10 @@
         "one": "Verhaal",
         "gone": "Dit verhaal is niet meer beschikbaar",
         "viewNew": "Verhaal bekijken: {{name}} (nieuw verhaal)",
-        "viewSeen": "Verhaal bekijken: {{name}} (bekeken verhaal)"
+        "viewSeen": "Verhaal bekijken: {{name}} (bekeken verhaal)",
+        "videoLimit": "Maximaal 30 seconden",
+        "videoPart": "Kies welke 30 seconden je plaatst",
+        "videoFailed": "Deze video kon niet worden voorbereid. Kies een andere."
       },
       "phoneStep": {
         "step": "Telefoon",
@@ -5758,7 +5782,7 @@
       "story": {
         "title": "Relacje",
         "mine": "Moja relacja",
-        "mineHint": "Zdjęcie, tekst lub link · 24 godziny",
+        "mineHint": "Zdjęcie, film, tekst lub link · 24 godziny",
         "new": "Nowe",
         "seen": "Obejrzane",
         "link": "Link",
@@ -5779,7 +5803,10 @@
         "one": "Relacja",
         "gone": "Ta relacja nie jest już dostępna",
         "viewNew": "Zobacz relację: {{name}} (nowa relacja)",
-        "viewSeen": "Zobacz relację: {{name}} (obejrzana relacja)"
+        "viewSeen": "Zobacz relację: {{name}} (obejrzana relacja)",
+        "videoLimit": "Do 30 sekund",
+        "videoPart": "Wybierz 30 sekund do opublikowania",
+        "videoFailed": "Nie udało się przygotować tego filmu. Wybierz inny."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -6421,7 +6448,7 @@
       "story": {
         "title": "Hikâyeler",
         "mine": "Hikâyem",
-        "mineHint": "Fotoğraf, metin veya bağlantı · 24 saat",
+        "mineHint": "Fotoğraf, video, metin veya bağlantı · 24 saat",
         "new": "Yeni",
         "seen": "Görülenler",
         "link": "Bağlantı",
@@ -6442,7 +6469,10 @@
         "one": "Hikâye",
         "gone": "Bu hikâye artık mevcut değil",
         "viewNew": "Hikâyeyi gör: {{name}} (yeni hikâye)",
-        "viewSeen": "Hikâyeyi gör: {{name}} (görülmüş hikâye)"
+        "viewSeen": "Hikâyeyi gör: {{name}} (görülmüş hikâye)",
+        "videoLimit": "En fazla 30 saniye",
+        "videoPart": "Paylaşılacak 30 saniyeyi seç",
+        "videoFailed": "Bu video hazırlanamadı. Başka bir video seç."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -7082,7 +7112,7 @@
       "story": {
         "title": "Истории",
         "mine": "Моя история",
-        "mineHint": "Фото, текст или ссылка · 24 часа",
+        "mineHint": "Фото, видео, текст или ссылка · 24 часа",
         "new": "Новые",
         "seen": "Просмотренные",
         "link": "Ссылка",
@@ -7103,7 +7133,10 @@
         "one": "История",
         "gone": "Эта история больше недоступна",
         "viewNew": "Смотреть историю: {{name}} (новая история)",
-        "viewSeen": "Смотреть историю: {{name}} (просмотренная история)"
+        "viewSeen": "Смотреть историю: {{name}} (просмотренная история)",
+        "videoLimit": "До 30 секунд",
+        "videoPart": "Выберите 30 секунд для публикации",
+        "videoFailed": "Не удалось подготовить это видео. Выберите другое."
       },
       "phoneStep": {
         "step": "Телефон",
@@ -7745,7 +7778,7 @@
       "story": {
         "title": "Історії",
         "mine": "Моя історія",
-        "mineHint": "Фото, текст або посилання · 24 години",
+        "mineHint": "Фото, відео, текст або посилання · 24 години",
         "new": "Нові",
         "seen": "Переглянуті",
         "link": "Посилання",
@@ -7766,7 +7799,10 @@
         "one": "Історія",
         "gone": "Ця історія більше недоступна",
         "viewNew": "Дивитися історію: {{name}} (нова історія)",
-        "viewSeen": "Дивитися історію: {{name}} (переглянута історія)"
+        "viewSeen": "Дивитися історію: {{name}} (переглянута історія)",
+        "videoLimit": "До 30 секунд",
+        "videoPart": "Виберіть 30 секунд для публікації",
+        "videoFailed": "Не вдалося підготувати це відео. Виберіть інше."
       },
       "phoneStep": {
         "step": "Телефон",
@@ -8408,7 +8444,7 @@
       "story": {
         "title": "القصص",
         "mine": "قصتي",
-        "mineHint": "صورة أو نص أو رابط · 24 ساعة",
+        "mineHint": "صورة أو فيديو أو نص أو رابط · 24 ساعة",
         "new": "جديدة",
         "seen": "تمت مشاهدتها",
         "link": "رابط",
@@ -8429,7 +8465,10 @@
         "one": "قصة",
         "gone": "لم تعد هذه القصة متاحة",
         "viewNew": "عرض القصة: {{name}} (قصة جديدة)",
-        "viewSeen": "عرض القصة: {{name}} (قصة تمت مشاهدتها)"
+        "viewSeen": "عرض القصة: {{name}} (قصة تمت مشاهدتها)",
+        "videoLimit": "حتى 30 ثانية",
+        "videoPart": "اختر الثلاثين ثانية التي تريد نشرها",
+        "videoFailed": "تعذّر تجهيز هذا الفيديو. اختر فيديو آخر."
       },
       "phoneStep": {
         "step": "الهاتف",
@@ -9073,7 +9112,7 @@
       "story": {
         "title": "استوری‌ها",
         "mine": "استوری من",
-        "mineHint": "عکس، متن یا پیوند · ۲۴ ساعت",
+        "mineHint": "عکس، ویدیو، متن یا پیوند · ۲۴ ساعت",
         "new": "جدید",
         "seen": "دیده‌شده",
         "link": "پیوند",
@@ -9094,7 +9133,10 @@
         "one": "استوری",
         "gone": "این استوری دیگر در دسترس نیست",
         "viewNew": "دیدن استوری: {{name}} (استوری جدید)",
-        "viewSeen": "دیدن استوری: {{name}} (استوری دیده‌شده)"
+        "viewSeen": "دیدن استوری: {{name}} (استوری دیده‌شده)",
+        "videoLimit": "حداکثر ۳۰ ثانیه",
+        "videoPart": "۳۰ ثانیه‌ای را که می‌خواهید منتشر شود انتخاب کنید",
+        "videoFailed": "این ویدیو آماده نشد. ویدیوی دیگری انتخاب کنید."
       },
       "phoneStep": {
         "step": "تلفن",
@@ -9734,7 +9776,7 @@
       "story": {
         "title": "स्टोरीज़",
         "mine": "मेरी स्टोरी",
-        "mineHint": "फ़ोटो, टेक्स्ट या लिंक · 24 घंटे",
+        "mineHint": "फ़ोटो, वीडियो, टेक्स्ट या लिंक · 24 घंटे",
         "new": "नई",
         "seen": "देखी गई",
         "link": "लिंक",
@@ -9755,7 +9797,10 @@
         "one": "स्टोरी",
         "gone": "यह स्टोरी अब उपलब्ध नहीं है",
         "viewNew": "स्टोरी देखें: {{name}} (नई स्टोरी)",
-        "viewSeen": "स्टोरी देखें: {{name}} (देखी गई स्टोरी)"
+        "viewSeen": "स्टोरी देखें: {{name}} (देखी गई स्टोरी)",
+        "videoLimit": "अधिकतम 30 सेकंड",
+        "videoPart": "पोस्ट करने के लिए 30 सेकंड चुनें",
+        "videoFailed": "यह वीडियो तैयार नहीं हो सका। कोई दूसरा चुनें।"
       },
       "phoneStep": {
         "step": "फ़ोन",
@@ -10395,7 +10440,7 @@
       "story": {
         "title": "Cerita",
         "mine": "Cerita saya",
-        "mineHint": "Foto, teks, atau tautan · 24 jam",
+        "mineHint": "Foto, video, teks, atau tautan · 24 jam",
         "new": "Baru",
         "seen": "Sudah dilihat",
         "link": "Tautan",
@@ -10416,7 +10461,10 @@
         "one": "Cerita",
         "gone": "Cerita ini tidak lagi tersedia",
         "viewNew": "Lihat cerita: {{name}} (cerita baru)",
-        "viewSeen": "Lihat cerita: {{name}} (cerita sudah dilihat)"
+        "viewSeen": "Lihat cerita: {{name}} (cerita sudah dilihat)",
+        "videoLimit": "Maksimal 30 detik",
+        "videoPart": "Pilih 30 detik yang akan diposting",
+        "videoFailed": "Video ini tidak dapat disiapkan. Pilih yang lain."
       },
       "phoneStep": {
         "step": "Telepon",
@@ -11055,7 +11103,7 @@
       "story": {
         "title": "Tin",
         "mine": "Tin của tôi",
-        "mineHint": "Ảnh, văn bản hoặc liên kết · 24 giờ",
+        "mineHint": "Ảnh, video, văn bản hoặc liên kết · 24 giờ",
         "new": "Mới",
         "seen": "Đã xem",
         "link": "Liên kết",
@@ -11076,7 +11124,10 @@
         "one": "Tin",
         "gone": "Tin này không còn nữa",
         "viewNew": "Xem tin: {{name}} (tin mới)",
-        "viewSeen": "Xem tin: {{name}} (tin đã xem)"
+        "viewSeen": "Xem tin: {{name}} (tin đã xem)",
+        "videoLimit": "Tối đa 30 giây",
+        "videoPart": "Chọn 30 giây để đăng",
+        "videoFailed": "Không thể chuẩn bị video này. Hãy chọn video khác."
       },
       "phoneStep": {
         "step": "Điện thoại",
@@ -11715,7 +11766,7 @@
       "story": {
         "title": "动态",
         "mine": "我的动态",
-        "mineHint": "照片、文字或链接 · 24 小时",
+        "mineHint": "照片、视频、文字或链接 · 24 小时",
         "new": "新动态",
         "seen": "已看过",
         "link": "链接",
@@ -11736,7 +11787,10 @@
         "one": "动态",
         "gone": "这条动态已不可用",
         "viewNew": "查看动态：{{name}}（新动态）",
-        "viewSeen": "查看动态：{{name}}（已看过的动态）"
+        "viewSeen": "查看动态：{{name}}（已看过的动态）",
+        "videoLimit": "最长 30 秒",
+        "videoPart": "选择要发布的 30 秒",
+        "videoFailed": "无法处理该视频。请选择其他视频。"
       },
       "phoneStep": {
         "step": "手机",
@@ -12375,7 +12429,7 @@
       "story": {
         "title": "ストーリーズ",
         "mine": "自分のストーリー",
-        "mineHint": "写真、テキスト、リンク · 24時間",
+        "mineHint": "写真、動画、テキスト、リンク · 24時間",
         "new": "新着",
         "seen": "閲覧済み",
         "link": "リンク",
@@ -12396,7 +12450,10 @@
         "one": "ストーリー",
         "gone": "このストーリーはもう表示できません",
         "viewNew": "ストーリーを見る：{{name}}（新しいストーリー）",
-        "viewSeen": "ストーリーを見る：{{name}}（閲覧済みのストーリー）"
+        "viewSeen": "ストーリーを見る：{{name}}（閲覧済みのストーリー）",
+        "videoLimit": "最長30秒",
+        "videoPart": "投稿する30秒を選択",
+        "videoFailed": "この動画を準備できませんでした。別の動画を選んでください。"
       },
       "phoneStep": {
         "step": "電話",
@@ -13035,7 +13092,7 @@
       "story": {
         "title": "스토리",
         "mine": "내 스토리",
-        "mineHint": "사진, 텍스트 또는 링크 · 24시간",
+        "mineHint": "사진, 동영상, 텍스트 또는 링크 · 24시간",
         "new": "새 스토리",
         "seen": "본 스토리",
         "link": "링크",
@@ -13056,7 +13113,10 @@
         "one": "스토리",
         "gone": "이 스토리는 더 이상 볼 수 없습니다",
         "viewNew": "스토리 보기: {{name}} (새 스토리)",
-        "viewSeen": "스토리 보기: {{name}} (본 스토리)"
+        "viewSeen": "스토리 보기: {{name}} (본 스토리)",
+        "videoLimit": "최대 30초",
+        "videoPart": "게시할 30초를 선택하세요",
+        "videoFailed": "이 동영상을 준비할 수 없습니다. 다른 동영상을 선택하세요."
       },
       "phoneStep": {
         "step": "전화",
@@ -13695,7 +13755,7 @@
       "story": {
         "title": "স্টোরি",
         "mine": "আমার স্টোরি",
-        "mineHint": "ছবি, লেখা বা লিংক · ২৪ ঘণ্টা",
+        "mineHint": "ছবি, ভিডিও, লেখা বা লিংক · ২৪ ঘণ্টা",
         "new": "নতুন",
         "seen": "দেখা হয়েছে",
         "link": "লিংক",
@@ -13716,7 +13776,10 @@
         "one": "স্টোরি",
         "gone": "এই স্টোরি আর পাওয়া যাচ্ছে না",
         "viewNew": "স্টোরি দেখুন: {{name}} (নতুন স্টোরি)",
-        "viewSeen": "স্টোরি দেখুন: {{name}} (দেখা স্টোরি)"
+        "viewSeen": "স্টোরি দেখুন: {{name}} (দেখা স্টোরি)",
+        "videoLimit": "সর্বোচ্চ ৩০ সেকেন্ড",
+        "videoPart": "কোন ৩০ সেকেন্ড পোস্ট করবেন তা বেছে নিন",
+        "videoFailed": "এই ভিডিওটি প্রস্তুত করা যায়নি। অন্য একটি বেছে নিন।"
       },
       "phoneStep": {
         "step": "ফোন",
@@ -14356,7 +14419,7 @@
       "story": {
         "title": "Истории",
         "mine": "Моята история",
-        "mineHint": "Снимка, текст или връзка · 24 часа",
+        "mineHint": "Снимка, видео, текст или връзка · 24 часа",
         "new": "Нови",
         "seen": "Видени",
         "link": "Връзка",
@@ -14377,7 +14440,10 @@
         "one": "История",
         "gone": "Тази история вече не е налична",
         "viewNew": "Преглед на историята: {{name}} (нова история)",
-        "viewSeen": "Преглед на историята: {{name}} (видяна история)"
+        "viewSeen": "Преглед на историята: {{name}} (видяна история)",
+        "videoLimit": "До 30 секунди",
+        "videoPart": "Изберете 30-те секунди за публикуване",
+        "videoFailed": "Това видео не можа да бъде подготвено. Изберете друго."
       },
       "phoneStep": {
         "step": "Телефон",
@@ -15017,7 +15083,7 @@
       "story": {
         "title": "Tarinat",
         "mine": "Oma tarina",
-        "mineHint": "Kuva, teksti tai linkki · 24 tuntia",
+        "mineHint": "Kuva, video, teksti tai linkki · 24 tuntia",
         "new": "Uudet",
         "seen": "Katsotut",
         "link": "Linkki",
@@ -15038,7 +15104,10 @@
         "one": "Tarina",
         "gone": "Tämä tarina ei ole enää saatavilla",
         "viewNew": "Katso tarina: {{name}} (uusi tarina)",
-        "viewSeen": "Katso tarina: {{name}} (katsottu tarina)"
+        "viewSeen": "Katso tarina: {{name}} (katsottu tarina)",
+        "videoLimit": "Enintään 30 sekuntia",
+        "videoPart": "Valitse julkaistavat 30 sekuntia",
+        "videoFailed": "Tätä videota ei voitu valmistella. Valitse toinen."
       },
       "phoneStep": {
         "step": "Puhelin",
@@ -15678,7 +15747,7 @@
       "story": {
         "title": "動態",
         "mine": "我的動態",
-        "mineHint": "照片、文字或連結 · 24 小時",
+        "mineHint": "照片、影片、文字或連結 · 24 小時",
         "new": "新動態",
         "seen": "已看過",
         "link": "連結",
@@ -15699,7 +15768,10 @@
         "one": "動態",
         "gone": "這則動態已無法查看",
         "viewNew": "查看動態：{{name}}（新動態）",
-        "viewSeen": "查看動態：{{name}}（已看過的動態）"
+        "viewSeen": "查看動態：{{name}}（已看過的動態）",
+        "videoLimit": "最長 30 秒",
+        "videoPart": "選擇要發佈的 30 秒",
+        "videoFailed": "無法處理這部影片。請選擇其他影片。"
       },
       "phoneStep": {
         "step": "電話",
@@ -16338,7 +16410,7 @@
       "story": {
         "title": "اسٹوریز",
         "mine": "میری اسٹوری",
-        "mineHint": "تصویر، متن یا لنک · 24 گھنٹے",
+        "mineHint": "تصویر، ویڈیو، متن یا لنک · 24 گھنٹے",
         "new": "نئی",
         "seen": "دیکھی ہوئی",
         "link": "لنک",
@@ -16359,7 +16431,10 @@
         "one": "اسٹوری",
         "gone": "یہ اسٹوری اب دستیاب نہیں",
         "viewNew": "اسٹوری دیکھیں: {{name}} (نئی اسٹوری)",
-        "viewSeen": "اسٹوری دیکھیں: {{name}} (دیکھی ہوئی اسٹوری)"
+        "viewSeen": "اسٹوری دیکھیں: {{name}} (دیکھی ہوئی اسٹوری)",
+        "videoLimit": "زیادہ سے زیادہ 30 سیکنڈ",
+        "videoPart": "پوسٹ کرنے کے لیے 30 سیکنڈ منتخب کریں",
+        "videoFailed": "یہ ویڈیو تیار نہیں ہو سکی۔ کوئی اور منتخب کریں۔"
       },
       "phoneStep": {
         "step": "فون",
@@ -16999,7 +17074,7 @@
       "story": {
         "title": "Cerita",
         "mine": "Cerita saya",
-        "mineHint": "Foto, teks atau pautan · 24 jam",
+        "mineHint": "Foto, video, teks atau pautan · 24 jam",
         "new": "Baharu",
         "seen": "Sudah dilihat",
         "link": "Pautan",
@@ -17020,7 +17095,10 @@
         "one": "Cerita",
         "gone": "Cerita ini tidak lagi tersedia",
         "viewNew": "Lihat cerita: {{name}} (cerita baharu)",
-        "viewSeen": "Lihat cerita: {{name}} (cerita sudah dilihat)"
+        "viewSeen": "Lihat cerita: {{name}} (cerita sudah dilihat)",
+        "videoLimit": "Sehingga 30 saat",
+        "videoPart": "Pilih 30 saat untuk disiarkan",
+        "videoFailed": "Video ini tidak dapat disediakan. Pilih yang lain."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -17659,7 +17737,7 @@
       "story": {
         "title": "Příběhy",
         "mine": "Můj příběh",
-        "mineHint": "Fotka, text nebo odkaz · 24 hodin",
+        "mineHint": "Fotka, video, text nebo odkaz · 24 hodin",
         "new": "Nové",
         "seen": "Zhlédnuté",
         "link": "Odkaz",
@@ -17680,7 +17758,10 @@
         "one": "Příběh",
         "gone": "Tento příběh už není dostupný",
         "viewNew": "Zobrazit příběh: {{name}} (nový příběh)",
-        "viewSeen": "Zobrazit příběh: {{name}} (zhlédnutý příběh)"
+        "viewSeen": "Zobrazit příběh: {{name}} (zhlédnutý příběh)",
+        "videoLimit": "Nejvýše 30 sekund",
+        "videoPart": "Vyberte 30 sekund ke zveřejnění",
+        "videoFailed": "Toto video se nepodařilo připravit. Vyberte jiné."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -18322,7 +18403,7 @@
       "story": {
         "title": "Priče",
         "mine": "Moja priča",
-        "mineHint": "Fotografija, tekst ili poveznica · 24 sata",
+        "mineHint": "Fotografija, videozapis, tekst ili poveznica · 24 sata",
         "new": "Nove",
         "seen": "Pogledane",
         "link": "Poveznica",
@@ -18343,7 +18424,10 @@
         "one": "Priča",
         "gone": "Ova priča više nije dostupna",
         "viewNew": "Pogledaj priču: {{name}} (nova priča)",
-        "viewSeen": "Pogledaj priču: {{name}} (pogledana priča)"
+        "viewSeen": "Pogledaj priču: {{name}} (pogledana priča)",
+        "videoLimit": "Najviše 30 sekundi",
+        "videoPart": "Odaberi 30 sekundi za objavu",
+        "videoFailed": "Ovaj videozapis nije bilo moguće pripremiti. Odaberi drugi."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -18984,7 +19068,7 @@
       "story": {
         "title": "Storiet",
         "mine": "Storia ime",
-        "mineHint": "Foto, tekst ose lidhje · 24 orë",
+        "mineHint": "Foto, video, tekst ose lidhje · 24 orë",
         "new": "Të reja",
         "seen": "Të para",
         "link": "Lidhje",
@@ -19005,7 +19089,10 @@
         "one": "Storie",
         "gone": "Kjo storie nuk është më e disponueshme",
         "viewNew": "Shiko storien: {{name}} (storie e re)",
-        "viewSeen": "Shiko storien: {{name}} (storie e parë)"
+        "viewSeen": "Shiko storien: {{name}} (storie e parë)",
+        "videoLimit": "Deri në 30 sekonda",
+        "videoPart": "Zgjidh 30 sekondat për t’u postuar",
+        "videoFailed": "Kjo video nuk mund të përgatitej. Zgjidh një tjetër."
       },
       "phoneStep": {
         "step": "Telefoni",
@@ -19645,7 +19732,7 @@
       "story": {
         "title": "Hikoyalar",
         "mine": "Mening hikoyam",
-        "mineHint": "Rasm, matn yoki havola · 24 soat",
+        "mineHint": "Rasm, video, matn yoki havola · 24 soat",
         "new": "Yangi",
         "seen": "Koʻrilgan",
         "link": "Havola",
@@ -19666,7 +19753,10 @@
         "one": "Hikoya",
         "gone": "Bu hikoya endi mavjud emas",
         "viewNew": "Hikoyani koʻrish: {{name}} (yangi hikoya)",
-        "viewSeen": "Hikoyani koʻrish: {{name}} (koʻrilgan hikoya)"
+        "viewSeen": "Hikoyani koʻrish: {{name}} (koʻrilgan hikoya)",
+        "videoLimit": "Ko‘pi bilan 30 soniya",
+        "videoPart": "Joylanadigan 30 soniyani tanlang",
+        "videoFailed": "Bu videoni tayyorlab bo‘lmadi. Boshqasini tanlang."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -20306,7 +20396,7 @@
       "story": {
         "title": "Ιστορίες",
         "mine": "Η ιστορία μου",
-        "mineHint": "Φωτογραφία, κείμενο ή σύνδεσμος · 24 ώρες",
+        "mineHint": "Φωτογραφία, βίντεο, κείμενο ή σύνδεσμος · 24 ώρες",
         "new": "Νέες",
         "seen": "Προβλήθηκαν",
         "link": "Σύνδεσμος",
@@ -20327,7 +20417,10 @@
         "one": "Ιστορία",
         "gone": "Αυτή η ιστορία δεν είναι πλέον διαθέσιμη",
         "viewNew": "Προβολή ιστορίας: {{name}} (νέα ιστορία)",
-        "viewSeen": "Προβολή ιστορίας: {{name}} (ιστορία που έχετε δει)"
+        "viewSeen": "Προβολή ιστορίας: {{name}} (ιστορία που έχετε δει)",
+        "videoLimit": "Έως 30 δευτερόλεπτα",
+        "videoPart": "Επιλέξτε τα 30 δευτερόλεπτα που θα δημοσιευτούν",
+        "videoFailed": "Δεν ήταν δυνατή η προετοιμασία αυτού του βίντεο. Επιλέξτε άλλο."
       },
       "phoneStep": {
         "step": "Τηλέφωνο",
@@ -20967,7 +21060,7 @@
       "story": {
         "title": "Történetek",
         "mine": "Az én történetem",
-        "mineHint": "Fotó, szöveg vagy link · 24 óra",
+        "mineHint": "Fotó, videó, szöveg vagy link · 24 óra",
         "new": "Új",
         "seen": "Megtekintve",
         "link": "Link",
@@ -20988,7 +21081,10 @@
         "one": "Történet",
         "gone": "Ez a történet már nem érhető el",
         "viewNew": "Történet megtekintése: {{name}} (új történet)",
-        "viewSeen": "Történet megtekintése: {{name}} (megtekintett történet)"
+        "viewSeen": "Történet megtekintése: {{name}} (megtekintett történet)",
+        "videoLimit": "Legfeljebb 30 másodperc",
+        "videoPart": "Válaszd ki a közzéteendő 30 másodpercet",
+        "videoFailed": "Ezt a videót nem sikerült előkészíteni. Válassz másikat."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -21628,7 +21724,7 @@
       "story": {
         "title": "Stāsti",
         "mine": "Mans stāsts",
-        "mineHint": "Foto, teksts vai saite · 24 stundas",
+        "mineHint": "Foto, video, teksts vai saite · 24 stundas",
         "new": "Jauni",
         "seen": "Skatīti",
         "link": "Saite",
@@ -21649,7 +21745,10 @@
         "one": "Stāsts",
         "gone": "Šis stāsts vairs nav pieejams",
         "viewNew": "Skatīt stāstu: {{name}} (jauns stāsts)",
-        "viewSeen": "Skatīt stāstu: {{name}} (skatīts stāsts)"
+        "viewSeen": "Skatīt stāstu: {{name}} (skatīts stāsts)",
+        "videoLimit": "Līdz 30 sekundēm",
+        "videoPart": "Izvēlieties publicējamās 30 sekundes",
+        "videoFailed": "Šo video neizdevās sagatavot. Izvēlieties citu."
       },
       "phoneStep": {
         "step": "Tālrunis",
@@ -22290,7 +22389,7 @@
       "story": {
         "title": "ታሪኮች",
         "mine": "የእኔ ታሪክ",
-        "mineHint": "ፎቶ፣ ጽሑፍ ወይም አገናኝ · 24 ሰዓት",
+        "mineHint": "ፎቶ፣ ቪዲዮ፣ ጽሑፍ ወይም አገናኝ · 24 ሰዓት",
         "new": "አዲስ",
         "seen": "የታዩ",
         "link": "አገናኝ",
@@ -22311,7 +22410,10 @@
         "one": "ታሪክ",
         "gone": "ይህ ታሪክ ከእንግዲህ አይገኝም",
         "viewNew": "ታሪክ ይመልከቱ፦ {{name}} (አዲስ ታሪክ)",
-        "viewSeen": "ታሪክ ይመልከቱ፦ {{name}} (የታየ ታሪክ)"
+        "viewSeen": "ታሪክ ይመልከቱ፦ {{name}} (የታየ ታሪክ)",
+        "videoLimit": "እስከ 30 ሰከንድ",
+        "videoPart": "የሚለጠፉትን 30 ሰከንዶች ይምረጡ",
+        "videoFailed": "ይህን ቪዲዮ ማዘጋጀት አልተቻለም። ሌላ ይምረጡ።"
       },
       "phoneStep": {
         "step": "ስልክ",
@@ -22951,7 +23053,7 @@
       "story": {
         "title": "สตอรี่",
         "mine": "สตอรี่ของฉัน",
-        "mineHint": "รูปภาพ ข้อความ หรือลิงก์ · 24 ชั่วโมง",
+        "mineHint": "รูปภาพ วิดีโอ ข้อความ หรือลิงก์ · 24 ชั่วโมง",
         "new": "ใหม่",
         "seen": "ดูแล้ว",
         "link": "ลิงก์",
@@ -22972,7 +23074,10 @@
         "one": "สตอรี่",
         "gone": "สตอรี่นี้ไม่มีให้ดูแล้ว",
         "viewNew": "ดูสตอรี่: {{name}} (สตอรี่ใหม่)",
-        "viewSeen": "ดูสตอรี่: {{name}} (สตอรี่ที่ดูแล้ว)"
+        "viewSeen": "ดูสตอรี่: {{name}} (สตอรี่ที่ดูแล้ว)",
+        "videoLimit": "ไม่เกิน 30 วินาที",
+        "videoPart": "เลือกช่วง 30 วินาทีที่จะโพสต์",
+        "videoFailed": "เตรียมวิดีโอนี้ไม่ได้ โปรดเลือกวิดีโออื่น"
       },
       "phoneStep": {
         "step": "โทรศัพท์",
@@ -23611,7 +23716,7 @@
       "story": {
         "title": "סטוריז",
         "mine": "הסטורי שלי",
-        "mineHint": "תמונה, טקסט או קישור · 24 שעות",
+        "mineHint": "תמונה, סרטון, טקסט או קישור · 24 שעות",
         "new": "חדשים",
         "seen": "נצפו",
         "link": "קישור",
@@ -23632,7 +23737,10 @@
         "one": "סטורי",
         "gone": "הסטורי הזה כבר לא זמין",
         "viewNew": "צפייה בסטורי: {{name}} (סטורי חדש)",
-        "viewSeen": "צפייה בסטורי: {{name}} (סטורי שנצפה)"
+        "viewSeen": "צפייה בסטורי: {{name}} (סטורי שנצפה)",
+        "videoLimit": "עד 30 שניות",
+        "videoPart": "בחירת 30 השניות לפרסום",
+        "videoFailed": "לא ניתן היה להכין את הסרטון הזה. יש לבחור סרטון אחר."
       },
       "phoneStep": {
         "step": "טלפון",
@@ -24273,7 +24381,7 @@
       "story": {
         "title": "Hadithi",
         "mine": "Hadithi yangu",
-        "mineHint": "Picha, maandishi au kiungo · saa 24",
+        "mineHint": "Picha, video, maandishi au kiungo · saa 24",
         "new": "Mpya",
         "seen": "Zilizotazamwa",
         "link": "Kiungo",
@@ -24294,7 +24402,10 @@
         "one": "Hadithi",
         "gone": "Hadithi hii haipatikani tena",
         "viewNew": "Tazama hadithi: {{name}} (hadithi mpya)",
-        "viewSeen": "Tazama hadithi: {{name}} (hadithi iliyotazamwa)"
+        "viewSeen": "Tazama hadithi: {{name}} (hadithi iliyotazamwa)",
+        "videoLimit": "Hadi sekunde 30",
+        "videoPart": "Chagua sekunde 30 za kuchapisha",
+        "videoFailed": "Video hii haikuweza kuandaliwa. Chagua nyingine."
       },
       "phoneStep": {
         "step": "Simu",
@@ -24934,7 +25045,7 @@
       "story": {
         "title": "Mga story",
         "mine": "Ang story ko",
-        "mineHint": "Larawan, text o link · 24 na oras",
+        "mineHint": "Larawan, video, text o link · 24 na oras",
         "new": "Bago",
         "seen": "Napanood na",
         "link": "Link",
@@ -24955,7 +25066,10 @@
         "one": "Story",
         "gone": "Hindi na available ang story na ito",
         "viewNew": "Tingnan ang story: {{name}} (bagong story)",
-        "viewSeen": "Tingnan ang story: {{name}} (napanood nang story)"
+        "viewSeen": "Tingnan ang story: {{name}} (napanood nang story)",
+        "videoLimit": "Hanggang 30 segundo",
+        "videoPart": "Piliin ang 30 segundong ipo-post",
+        "videoFailed": "Hindi maihanda ang video na ito. Pumili ng iba."
       },
       "phoneStep": {
         "step": "Telepono",
@@ -25595,7 +25709,7 @@
       "story": {
         "title": "ஸ்டோரிகள்",
         "mine": "எனது ஸ்டோரி",
-        "mineHint": "படம், உரை அல்லது இணைப்பு · 24 மணிநேரம்",
+        "mineHint": "படம், வீடியோ, உரை அல்லது இணைப்பு · 24 மணிநேரம்",
         "new": "புதியவை",
         "seen": "பார்த்தவை",
         "link": "இணைப்பு",
@@ -25616,7 +25730,10 @@
         "one": "ஸ்டோரி",
         "gone": "இந்த ஸ்டோரி இனி கிடைக்காது",
         "viewNew": "ஸ்டோரியைப் பார்: {{name}} (புதிய ஸ்டோரி)",
-        "viewSeen": "ஸ்டோரியைப் பார்: {{name}} (பார்த்த ஸ்டோரி)"
+        "viewSeen": "ஸ்டோரியைப் பார்: {{name}} (பார்த்த ஸ்டோரி)",
+        "videoLimit": "30 வினாடிகள் வரை",
+        "videoPart": "பதிவிட வேண்டிய 30 வினாடிகளைத் தேர்ந்தெடுக்கவும்",
+        "videoFailed": "இந்த வீடியோவைத் தயார் செய்ய முடியவில்லை. வேறொன்றைத் தேர்ந்தெடுக்கவும்."
       },
       "phoneStep": {
         "step": "தொலைபேசி",
@@ -26256,7 +26373,7 @@
       "story": {
         "title": "Stories",
         "mine": "Min story",
-        "mineHint": "Foto, text eller länk · 24 timmar",
+        "mineHint": "Foto, video, text eller länk · 24 timmar",
         "new": "Nya",
         "seen": "Sedda",
         "link": "Länk",
@@ -26277,7 +26394,10 @@
         "one": "Story",
         "gone": "Den här storyn är inte längre tillgänglig",
         "viewNew": "Visa story: {{name}} (ny story)",
-        "viewSeen": "Visa story: {{name}} (sedd story)"
+        "viewSeen": "Visa story: {{name}} (sedd story)",
+        "videoLimit": "Upp till 30 sekunder",
+        "videoPart": "Välj vilka 30 sekunder du vill lägga upp",
+        "videoFailed": "Den här videon kunde inte förberedas. Välj en annan."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -26917,7 +27037,7 @@
       "story": {
         "title": "Historier",
         "mine": "Min historie",
-        "mineHint": "Foto, tekst eller link · 24 timer",
+        "mineHint": "Foto, video, tekst eller link · 24 timer",
         "new": "Nye",
         "seen": "Sete",
         "link": "Link",
@@ -26938,7 +27058,10 @@
         "one": "Historie",
         "gone": "Denne historie er ikke længere tilgængelig",
         "viewNew": "Se historie: {{name}} (ny historie)",
-        "viewSeen": "Se historie: {{name}} (set historie)"
+        "viewSeen": "Se historie: {{name}} (set historie)",
+        "videoLimit": "Op til 30 sekunder",
+        "videoPart": "Vælg de 30 sekunder, der skal slås op",
+        "videoFailed": "Denne video kunne ikke klargøres. Vælg en anden."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -27578,7 +27701,7 @@
       "story": {
         "title": "Historier",
         "mine": "Min historie",
-        "mineHint": "Bilde, tekst eller lenke · 24 timer",
+        "mineHint": "Bilde, video, tekst eller lenke · 24 timer",
         "new": "Nye",
         "seen": "Sett",
         "link": "Lenke",
@@ -27599,7 +27722,10 @@
         "one": "Historie",
         "gone": "Denne historien er ikke lenger tilgjengelig",
         "viewNew": "Se historie: {{name}} (ny historie)",
-        "viewSeen": "Se historie: {{name}} (sett historie)"
+        "viewSeen": "Se historie: {{name}} (sett historie)",
+        "videoLimit": "Inntil 30 sekunder",
+        "videoPart": "Velg hvilke 30 sekunder du vil legge ut",
+        "videoFailed": "Denne videoen kunne ikke klargjøres. Velg en annen."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -28239,7 +28365,7 @@
       "story": {
         "title": "Príbehy",
         "mine": "Môj príbeh",
-        "mineHint": "Fotka, text alebo odkaz · 24 hodín",
+        "mineHint": "Fotka, video, text alebo odkaz · 24 hodín",
         "new": "Nové",
         "seen": "Pozreté",
         "link": "Odkaz",
@@ -28260,7 +28386,10 @@
         "one": "Príbeh",
         "gone": "Tento príbeh už nie je dostupný",
         "viewNew": "Zobraziť príbeh: {{name}} (nový príbeh)",
-        "viewSeen": "Zobraziť príbeh: {{name}} (pozretý príbeh)"
+        "viewSeen": "Zobraziť príbeh: {{name}} (pozretý príbeh)",
+        "videoLimit": "Najviac 30 sekúnd",
+        "videoPart": "Vyberte 30 sekúnd na zverejnenie",
+        "videoFailed": "Toto video sa nepodarilo pripraviť. Vyberte iné."
       },
       "phoneStep": {
         "step": "Telefón",
@@ -28902,7 +29031,7 @@
       "story": {
         "title": "Priče",
         "mine": "Moja priča",
-        "mineHint": "Fotografija, tekst ili link · 24 sata",
+        "mineHint": "Fotografija, video, tekst ili link · 24 sata",
         "new": "Nove",
         "seen": "Pogledane",
         "link": "Link",
@@ -28923,7 +29052,10 @@
         "one": "Priča",
         "gone": "Ova priča više nije dostupna",
         "viewNew": "Pogledaj priču: {{name}} (nova priča)",
-        "viewSeen": "Pogledaj priču: {{name}} (pogledana priča)"
+        "viewSeen": "Pogledaj priču: {{name}} (pogledana priča)",
+        "videoLimit": "Najviše 30 sekundi",
+        "videoPart": "Izaberi 30 sekundi za objavu",
+        "videoFailed": "Ovaj video nije mogao da se pripremi. Izaberi drugi."
       },
       "phoneStep": {
         "step": "Telefon",
@@ -29564,7 +29696,7 @@
       "story": {
         "title": "Сторилер",
         "mine": "Менің сторім",
-        "mineHint": "Фото, мәтін немесе сілтеме · 24 сағат",
+        "mineHint": "Фото, бейне, мәтін немесе сілтеме · 24 сағат",
         "new": "Жаңа",
         "seen": "Көрілген",
         "link": "Сілтеме",
@@ -29585,7 +29717,10 @@
         "one": "Стори",
         "gone": "Бұл стори енді қолжетімді емес",
         "viewNew": "Сториді көру: {{name}} (жаңа стори)",
-        "viewSeen": "Сториді көру: {{name}} (көрілген стори)"
+        "viewSeen": "Сториді көру: {{name}} (көрілген стори)",
+        "videoLimit": "30 секундқа дейін",
+        "videoPart": "Жарияланатын 30 секундты таңдаңыз",
+        "videoFailed": "Бұл бейнені дайындау мүмкін болмады. Басқасын таңдаңыз."
       },
       "phoneStep": {
         "step": "Телефон",
@@ -30225,7 +30360,7 @@
       "story": {
         "title": "స్టోరీలు",
         "mine": "నా స్టోరీ",
-        "mineHint": "ఫోటో, టెక్స్ట్ లేదా లింక్ · 24 గంటలు",
+        "mineHint": "ఫోటో, వీడియో, టెక్స్ట్ లేదా లింక్ · 24 గంటలు",
         "new": "కొత్తవి",
         "seen": "చూసినవి",
         "link": "లింక్",
@@ -30246,7 +30381,10 @@
         "one": "స్టోరీ",
         "gone": "ఈ స్టోరీ ఇక అందుబాటులో లేదు",
         "viewNew": "స్టోరీని చూడండి: {{name}} (కొత్త స్టోరీ)",
-        "viewSeen": "స్టోరీని చూడండి: {{name}} (చూసిన స్టోరీ)"
+        "viewSeen": "స్టోరీని చూడండి: {{name}} (చూసిన స్టోరీ)",
+        "videoLimit": "గరిష్ఠంగా 30 సెకన్లు",
+        "videoPart": "పోస్ట్ చేయాల్సిన 30 సెకన్లను ఎంచుకోండి",
+        "videoFailed": "ఈ వీడియోను సిద్ధం చేయడం సాధ్యం కాలేదు. వేరొకటి ఎంచుకోండి."
       },
       "phoneStep": {
         "step": "ఫోన్",

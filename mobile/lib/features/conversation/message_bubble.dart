@@ -22,6 +22,7 @@ import '../../state/calls.dart' show startCall;
 import '../calls/pre_join.dart' show openPreJoin;
 import '../../state/actions.dart';
 import '../../state/store.dart';
+import '../../state/stories.dart' show stories;
 import '../../state/translate.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/oklch.dart';
@@ -47,6 +48,7 @@ import 'live_location.dart' show LiveLocationMapNote, LiveLocationStatus;
 import 'mention_profile.dart';
 import 'message_dialogs.dart';
 import 'message_list.dart';
+import 'reply_swipe.dart';
 import 'share_contacts.dart';
 import 'video_note.dart';
 import 'view_once_bubble.dart';
@@ -159,7 +161,9 @@ class StoryQuoteBlock extends StatelessWidget {
           q: QuotedMessage(
             id: story.storyId,
             senderName: context.t('mobile.story.one'),
-            kind: story.kind == 'photo' ? 'image' : 'text',
+            kind: switch (story.kind) { 'photo' => 'image', 'video' => 'video', _ => 'text' },
+            // While the story is here; the message itself carries no picture of it.
+            thumbnail: story.available ? stories.feed.value.post(story.storyId)?.thumbnail : null,
             text: story.available ? story.text : context.t('mobile.story.gone'),
           ),
           bg: bg,
@@ -663,24 +667,29 @@ class MessageRow extends ConsumerWidget {
           children: [if (ai && first) const AssistantLabel(), bubble, ?reason, ?retry],
         ),
       );
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: selecting ? () => toggleSelect(m.conversationId, m.id) : null,
-        onLongPress: selecting
-            ? null
-            : () {
-                HapticFeedback.selectionClick();
-                showMessageActions(context, m);
-              },
-        child: Container(
-          margin: EdgeInsets.only(top: first ? 10 : 3, bottom: hasReactions ? 16 : 0),
-          decoration: selected
-              ? BoxDecoration(color: t.accent.withValues(alpha: .12), borderRadius: BorderRadius.circular(10))
-              : null,
-          child: Row(children: [
-            if (selecting) ...[CheckBox(on: selected, round: true), const SizedBox(width: 14)],
-            Expanded(child: Align(alignment: out ? Alignment.centerRight : Alignment.centerLeft, child: content)),
-          ]),
+      return ReplySwipe(
+        // The same messages as "Reply" in the menu: a view-once one is never quoted.
+        enabled: !selecting && !m.deleted && !m.isViewOnce,
+        onReply: () => store.setComposing(m.conversationId, replyTo: m, editing: null),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: selecting ? () => toggleSelect(m.conversationId, m.id) : null,
+          onLongPress: selecting
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  showMessageActions(context, m);
+                },
+          child: Container(
+            margin: EdgeInsets.only(top: first ? 10 : 3, bottom: hasReactions ? 16 : 0),
+            decoration: selected
+                ? BoxDecoration(color: t.accent.withValues(alpha: .12), borderRadius: BorderRadius.circular(10))
+                : null,
+            child: Row(children: [
+              if (selecting) ...[CheckBox(on: selected, round: true), const SizedBox(width: 14)],
+              Expanded(child: Align(alignment: out ? Alignment.centerRight : Alignment.centerLeft, child: content)),
+            ]),
+          ),
         ),
       );
     });

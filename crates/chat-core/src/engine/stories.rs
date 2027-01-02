@@ -1,5 +1,5 @@
-//! Stories: a photo or a text, each with an optional link, that the author's contacts see for
-//! 24 hours.
+//! Stories: a photo, a short video or a text, each with an optional link, that the author's
+//! contacts see for 24 hours.
 //!
 //! * A story is a pairwise encrypted message like any other (`Content::Story`), one per person,
 //!   sealed when a message to them would be; the photo is one encrypted attachment whose key is
@@ -26,6 +26,10 @@
 //!   sees them leave one after the other.
 //! * An id is its author's: a story is found by both (`story_by`), and what the apps are given
 //!   (`Story::id`) is this device's own name for it.
+//! * A video travels where a photo does (`StoryPost::photo`) and is kept in the same columns; the
+//!   kind of the story, which an app from before videos does not know and drops, tells them apart.
+//!   It is a file of at most `MAX_STORY_VIDEO_MS` by its own header, looked at before it is posted
+//!   and again when it was downloaded: nothing the sender says of it counts.
 //! * Stories for everyone, which the server holds, are in engine/public_stories.rs; they are kept
 //!   in the same table (`public`).
 
@@ -41,19 +45,29 @@ use crate::content::{AttachmentPointer, Content, StoryMessage, StoryPost, StoryQ
 use crate::crypto::{self, unb64};
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::model::*;
-use crate::sanitize;
+use crate::{media_scrub, sanitize};
 use crate::util::{is_id, new_id, now_ms};
 
 /// How long a story lasts.
 pub const STORY_LIFETIME_MS: i64 = 24 * 3600 * 1000;
 /// Stories of one author at a time.
 pub const MAX_ACTIVE_STORIES: usize = 30;
-/// Characters of the text, or of the caption of a photo.
+/// Characters of the text, or of the caption of a photo or video.
 pub const MAX_STORY_TEXT: usize = 500;
 /// Characters of the link.
 pub const MAX_STORY_LINK: usize = 2048;
 /// Bytes of the photo as it is sent (already resized).
 pub const MAX_STORY_PHOTO: i64 = 32 * 1024 * 1024;
+/// Bytes of the video as it is sent (already compressed): half a minute at 720p takes about 17 MB.
+pub const MAX_STORY_VIDEO: i64 = 24 * 1024 * 1024;
+/// The longest video.
+pub const MAX_STORY_VIDEO_MS: i64 = 30_000;
+/// How much longer one may be after all: an encoder closes the last picture and the last piece of
+/// sound after the cut. Of others a little more is taken than is posted here.
+const VIDEO_POST_SLACK_MS: i64 = 500;
+const VIDEO_TAKE_SLACK_MS: i64 = 1000;
+/// Pixels of a side of a video, as its author says; only for its place on the screen.
+const MAX_VIDEO_SIDE: i64 = 16_384;
 /// Characters of the story a reply carries.
 pub const MAX_STORY_QUOTE: usize = 300;
 /// People listed for our other devices (`StoryPost::audience`). For a larger audience the
@@ -107,7 +121,7 @@ fn clean_link(s: &str) -> Option<String> {
 
 /// The story of a received reply as it may be stored. False: drop it, the message stays.
 pub(super) fn sanitize_story_quote(q: &mut StoryQuote) -> bool {
-    if !is_id(&q.id) || !matches!(q.kind.as_str(), "photo" | "text") {
+    if !is_id(&q.id) || !matches!(q.kind.as_str(), "photo" | "text" | "video") {
         return false;
     }
     q.text = q.text.as_deref().and_then(|t| clean_text(t, MAX_STORY_QUOTE));
@@ -137,11 +151,18 @@ pub(super) fn check_post(mut p: StoryPost, server_ts: i64, now: i64, lifetime: i
             p.photo = None;
             (p.text.is_some() || p.link.is_some()).then_some(p)
         }
-        "photo" => {
+        "photo" | "video" => {
             p.background = None;
-            let a = p.photo.as_ref()?;
-            let ok = a.kind == "image"
-                && (1..=MAX_STORY_PHOTO).contains(&a.size)
+            let a = p.photo.as_mut()?;
+            let max = max_media(&p.kind);
+            if p.kind == "video" {
+                a.duration_ms.filter(|d| (1..=MAX_STORY_VIDEO_MS + VIDEO_TAKE_SLACK_MS).contains(d))?;
+                if !(a.width.is_some_and(is_side) && a.height.is_some_and(is_side)) {
+                    (a.width, a.height) = (None, None);
+                }
+            }
+            let ok = a.kind == media_kind(&p.kind)
+                && (1..=max).contains(&a.size)
                 && !a.cdn_id.is_empty()
                 && a.cdn_id.len() <= 128
                 && a.cdn_id.bytes().all(|b| b.is_ascii_alphanumeric());
@@ -149,6 +170,28 @@ pub(super) fn check_post(mut p: StoryPost, server_ts: i64, now: i64, lifetime: i
         }
         _ => None,
     }
+}
+
+/// The attachment kind of what a story of this kind shows.
+pub(super) fn media_kind(story: &str) -> &'static str {
+    if story == "video" { "video" } else { "image" }
+}
+
+fn max_media(story: &str) -> i64 {
+    if story == "video" { MAX_STORY_VIDEO } else { MAX_STORY_PHOTO }
+}
+
+fn is_side(px: i64) -> bool {
+    (1..=MAX_VIDEO_SIDE).contains(&px)
+}
+
+/// The length of a video (ms) when it is one a story may have, give or take `slack`.
+fn story_video_length(data: &[u8], slack: i64) -> Result<i64> {
+    let ms = media_scrub::video_length_ms(data).ok_or_else(|| CoreError::invalid("not a video that can be posted"))?;
+    if ms > MAX_STORY_VIDEO_MS + slack {
+        return Err(CoreError::invalid(format!("the video is longer than {} seconds", MAX_STORY_VIDEO_MS / 1000)));
+    }
+    Ok(ms)
 }
 
 pub(super) struct StoryRow {
@@ -162,8 +205,9 @@ pub(super) struct StoryRow {
     pub(super) text: Option<String>,
     pub(super) background: Option<String>,
     pub(super) link: Option<String>,
+    /// The photo, or the video.
     pub(super) photo: Option<StoredAttachment>,
-    /// The name of the photo in the media folder.
+    /// The name of its file in the media folder.
     pub(super) photo_file: Option<String>,
     pub(super) photo_state: Option<String>,
     pub(super) created_at: i64,
@@ -218,7 +262,7 @@ impl StoryRow {
     }
 }
 
-/// The photo as a story carries it; None: not uploaded yet.
+/// The photo or video as a story carries it; None: not uploaded yet.
 pub(super) fn photo_pointer(a: &StoredAttachment) -> Option<AttachmentPointer> {
     Some(AttachmentPointer {
         cdn_id: a.cdn_id.clone()?,
@@ -230,12 +274,31 @@ pub(super) fn photo_pointer(a: &StoredAttachment) -> Option<AttachmentPointer> {
         kind: a.kind.clone(),
         width: a.width,
         height: a.height,
-        duration_ms: None,
+        duration_ms: a.duration_ms,
         waveform: None,
         thumbnail: a.thumbnail.clone(),
         note: false,
         spoiler: false,
     })
+}
+
+/// What is posted, before its source is filled in.
+fn outgoing(file_name: &str, mime: &str, kind: &str) -> OutgoingAttachment {
+    OutgoingAttachment {
+        path: None,
+        data_base64: None,
+        file_name: file_name.into(),
+        mime: mime.into(),
+        kind: kind.into(),
+        duration_ms: None,
+        waveform: None,
+        width: None,
+        height: None,
+        hd: None,
+        thumbnail: None,
+        note: false,
+        spoiler: false,
+    }
 }
 
 fn not_found() -> CoreError {
@@ -467,6 +530,7 @@ impl Inner {
                 width: a.width,
                 height: a.height,
                 size: a.size,
+                duration_ms: a.duration_ms,
                 thumbnail: a.thumbnail.clone(),
                 local_path: r.photo_file.as_deref().map(|f| self.story_photo_path(f).to_string_lossy().to_string()),
                 download_state: r.photo_state.clone().unwrap_or_else(|| "pending".into()),
@@ -615,6 +679,10 @@ impl Inner {
         if self.active_stories(&me, public)? >= MAX_ACTIVE_STORIES {
             return Err(CoreError::invalid(format!("at most {MAX_ACTIVE_STORIES} stories at a time")));
         }
+        if public && req.kind == "video" {
+            // The server takes only texts and photos for everyone.
+            return Err(CoreError::invalid("a video story is for contacts"));
+        }
         let id = new_id();
         let (background, photo) = match req.kind.as_str() {
             "text" => {
@@ -631,7 +699,11 @@ impl Inner {
                 let p = req.photo.ok_or_else(|| CoreError::invalid("the story has no photo"))?;
                 (None, Some(self.prepare_story_photo(&id, p).await?))
             }
-            _ => return Err(CoreError::invalid("a story is a photo or a text")),
+            "video" => {
+                let v = req.video.ok_or_else(|| CoreError::invalid("the story has no video"))?;
+                (None, Some(self.prepare_story_video(&id, v).await?))
+            }
+            _ => return Err(CoreError::invalid("a story is a photo, a video or a text")),
         };
         let now = now_ms();
         let photo_file = photo.as_ref().map(|(_, f)| f.clone());
@@ -661,45 +733,60 @@ impl Inner {
         self.story_model(&self.live_story(&id)?)
     }
 
-    /// Cleans the photo of its metadata and stores it, as for a message. Returns its description
-    /// and the name of the file.
     async fn prepare_story_photo(&self, id: &str, p: StoryPhotoSource) -> Result<(StoredAttachment, String)> {
-        let mut a = self
-            .prepare_outgoing_attachment(
-                &format!("story-{id}"),
-                0,
-                OutgoingAttachment {
-                    path: p.path,
-                    data_base64: p.data_base64,
-                    // Not the name on this device.
-                    file_name: "story.jpg".into(),
-                    mime: "image/jpeg".into(),
-                    kind: "image".into(),
-                    duration_ms: None,
-                    waveform: None,
-                    width: None,
-                    height: None,
-                    hd: None,
-                    thumbnail: None,
-                    note: false,
-                    spoiler: false,
-                },
-            )
-            .await?;
-        let path = a.local_path.take().unwrap_or_default();
-        let refused = if a.kind != "image" {
-            Some(CoreError::invalid("this kind of picture cannot be posted"))
-        } else if a.size > MAX_STORY_PHOTO {
-            Some(CoreError::new(ErrorCode::PayloadTooLarge, "the photo is too large"))
-        } else {
-            None
+        // Not the name on this device.
+        let source = OutgoingAttachment { path: p.path, data_base64: p.data_base64, ..outgoing("story.jpg", "image/jpeg", "image") };
+        self.prepare_story_media(id, source, async |a, _| {
+            if a.kind != "image" {
+                return Err(CoreError::invalid("this kind of picture cannot be posted"));
+            }
+            if a.size > MAX_STORY_PHOTO {
+                return Err(CoreError::new(ErrorCode::PayloadTooLarge, "the photo is too large"));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// The same for a video. The app has cut and compressed it already; what is over the limits
+    /// all the same is refused.
+    async fn prepare_story_video(&self, id: &str, v: StoryVideoSource) -> Result<(StoredAttachment, String)> {
+        let (width, height) = (v.width.filter(|s| is_side(*s)), v.height.filter(|s| is_side(*s)));
+        let source = OutgoingAttachment {
+            path: v.path,
+            data_base64: v.data_base64,
+            width: width.filter(|_| height.is_some()),
+            height: height.filter(|_| width.is_some()),
+            thumbnail: v.thumbnail,
+            ..outgoing("story.mp4", "video/mp4", "video")
         };
+        self.prepare_story_media(id, source, async |a, path| {
+            if a.size > MAX_STORY_VIDEO {
+                return Err(CoreError::new(ErrorCode::PayloadTooLarge, "the video is too large"));
+            }
+            a.duration_ms = Some(story_video_length(&self.read_media_file(path).await?, VIDEO_POST_SLACK_MS)?);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Cleans a photo or video of its metadata and stores it, as for a message. Returns its
+    /// description and the name of the file; what `check` refuses is erased again.
+    async fn prepare_story_media(
+        &self,
+        id: &str,
+        source: OutgoingAttachment,
+        check: impl AsyncFnOnce(&mut StoredAttachment, &Path) -> Result<()>,
+    ) -> Result<(StoredAttachment, String)> {
+        let mut a = self.prepare_outgoing_attachment(&format!("story-{id}"), 0, source).await?;
+        let path = a.local_path.take().unwrap_or_default();
+        let refused = check(&mut a, Path::new(&path)).await.err();
         let file = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string());
         match (refused, file) {
             (None, Some(f)) => Ok((a, f)),
             (e, _) => {
                 super::view_once::secure_remove(Path::new(&path));
-                Err(e.unwrap_or_else(|| CoreError::internal("the photo was not stored")))
+                Err(e.unwrap_or_else(|| CoreError::internal("the file was not stored")))
             }
         }
     }
@@ -753,7 +840,8 @@ impl Inner {
             tx.commit()?;
         }
         self.enqueue_story_report(match (row.kind.as_str(), &row.text) {
-            ("photo", _) => "photo",
+            // The server counts no videos of their own, and would refuse the word.
+            ("photo" | "video", _) => "photo",
             (_, None) => "link",
             _ => "text",
         })?;
@@ -943,10 +1031,10 @@ impl Inner {
             return Ok(());
         }
         let photo = p.photo.as_ref().map(|a| self.stored_from_pointer(&format!("story-{}", p.id), 0, a));
-        if photo.as_ref().is_some_and(|a| a.kind != "image") {
+        if photo.as_ref().is_some_and(|a| a.kind != media_kind(&p.kind)) {
             return Ok(());
         }
-        let fetch = photo.as_ref().is_some_and(|a| self.auto_download_allowed("image", a.size));
+        let fetch = photo.as_ref().is_some_and(|a| self.auto_download_allowed(&a.kind, a.size));
         let id = self.insert_story(&StoryRow {
             id: p.id.clone(),
             wire_id: p.id,
@@ -976,17 +1064,17 @@ impl Inner {
         Ok(())
     }
 
-    /// Downloads the photo in the background.
+    /// Downloads the photo or video in the background.
     pub(super) fn spawn_story_photo(self: &Rc<Self>, id: &str) {
         let (me, id) = (self.clone(), id.to_string());
         crate::platform::rt::spawn_local(async move {
             if let Err(e) = me.story_download(&id).await {
-                log::warn!("photo of story {id}: {e}");
+                log::warn!("media of story {id}: {e}");
             }
         });
     }
 
-    // --- the photo --------------------------------------------------------------------------
+    // --- the photo or video -----------------------------------------------------------------
 
     /// Downloads interrupted by the end of the app can be asked for again.
     pub(super) fn reset_story_downloads(&self) -> Result<()> {
@@ -1000,14 +1088,19 @@ impl Inner {
         Ok(())
     }
 
-    /// Brings the photo of a story to this device. Nothing to do when it is here or on its way.
+    /// Brings the photo or video of a story to this device. Nothing to do when it is here or on its way.
     pub async fn story_download(&self, id: &str) -> Result<Story> {
         let row = self.live_story(id)?;
         if let (Some(photo), Some("pending" | "failed")) = (&row.photo, row.photo_state.as_deref()) {
             self.set_photo_state(id, "downloading")?;
             match self.fetch_story_photo(id, photo).await {
-                Ok(file) => {
-                    let kept = self.db.borrow().conn.execute("UPDATE stories SET photo_file = ?2, photo_state = 'done' WHERE id = ?1", params![id, file])?;
+                Ok((file, duration_ms)) => {
+                    // The real length takes the place of the declared one.
+                    let photo = StoredAttachment { duration_ms, ..photo.clone() };
+                    let kept = self.db.borrow().conn.execute(
+                        "UPDATE stories SET photo_file = ?2, photo_state = 'done', photo_json = ?3 WHERE id = ?1",
+                        params![id, file, serde_json::to_string(&photo)?],
+                    )?;
                     if kept == 0 {
                         // Over or taken back while it was downloaded.
                         super::view_once::secure_remove(&self.story_photo_path(&file));
@@ -1024,27 +1117,34 @@ impl Inner {
         self.story_model(&self.live_story(id)?)
     }
 
-    async fn fetch_story_photo(&self, id: &str, a: &StoredAttachment) -> Result<String> {
-        let (Some(cdn_id), Some(key), Some(digest)) = (&a.cdn_id, &a.key, &a.digest) else { return Err(CoreError::internal("the photo has no address")) };
-        let size = a.size.clamp(0, MAX_STORY_PHOTO) as usize;
+    /// The name of the file, and the length of a video.
+    async fn fetch_story_photo(&self, id: &str, a: &StoredAttachment) -> Result<(String, Option<i64>)> {
+        let (Some(cdn_id), Some(key), Some(digest)) = (&a.cdn_id, &a.key, &a.digest) else { return Err(CoreError::internal("the story's file has no address")) };
+        let size = a.size.clamp(0, max_media(&a.kind)) as usize;
         // The padded content, with room for what the encryption adds.
         let max = crypto::padded_attachment_size(size, usize::MAX) + 128;
         let api = self.session()?.api.clone();
         let data = api.download_attachment(cdn_id, max).await?;
         let mut plain = crypto::decrypt_attachment(&unb64(key)?, &unb64(digest)?, &data)?;
         plain.truncate(size);
-        let (mime, _, _) = sanitize::inspect_image(&plain, sanitize::MAX_INCOMING_SIDE, sanitize::MAX_INCOMING_PIXELS)
-            .ok_or_else(|| CoreError::invalid("the photo is not an image"))?;
-        let ext = match mime {
-            "image/png" => "png",
-            "image/gif" => "gif",
-            "image/webp" => "webp",
-            _ => "jpg",
+        // By its bytes, whatever the sender called it.
+        let (ext, length) = if a.kind == "video" {
+            ("mp4", Some(story_video_length(&plain, VIDEO_TAKE_SLACK_MS)?))
+        } else {
+            let (mime, _, _) = sanitize::inspect_image(&plain, sanitize::MAX_INCOMING_SIDE, sanitize::MAX_INCOMING_PIXELS)
+                .ok_or_else(|| CoreError::invalid("the photo is not an image"))?;
+            let ext = match mime {
+                "image/png" => "png",
+                "image/gif" => "gif",
+                "image/webp" => "webp",
+                _ => "jpg",
+            };
+            (ext, None)
         };
         // Its own prefix: the id is the author's choice and must not name the file of a message.
         let file = format!("story-{id}.{ext}");
         self.write_media_file(&self.story_photo_path(&file), plain).await?;
-        Ok(file)
+        Ok((file, length))
     }
 
     // --- seeing, liking, answering ----------------------------------------------------------
@@ -1204,7 +1304,17 @@ mod tests {
     }
 
     fn post(kind: &str, text: Option<&str>, link: Option<&str>, photo: Option<StoryPhotoSource>) -> StoryPostRequest {
-        StoryPostRequest { kind: kind.into(), text: text.map(Into::into), background: None, link: link.map(Into::into), photo, audience: None, duration_seconds: None }
+        StoryPostRequest { kind: kind.into(), text: text.map(Into::into), background: None, link: link.map(Into::into), photo, video: None, audience: None, duration_seconds: None }
+    }
+
+    /// A video story of a file that says it lasts `ms`.
+    fn video(ms: u32, source: StoryVideoSource) -> StoryPostRequest {
+        let data = crypto::b64(media_scrub::tests::video_lasting(ms));
+        StoryPostRequest { video: Some(StoryVideoSource { data_base64: Some(data), ..source }), ..post("video", None, None, None) }
+    }
+
+    fn video_pointer(size: i64, ms: i64) -> AttachmentPointer {
+        AttachmentPointer { kind: "video".into(), mime: "video/mp4".into(), duration_ms: Some(ms), width: Some(720), height: Some(1280), ..pointer(size) }
     }
 
     fn jobs(i: &Inner) -> Vec<Job> {
@@ -1265,7 +1375,7 @@ mod tests {
         assert_eq!(check_received(text(&uuid(1), i64::MAX), now - 9, now).unwrap().created_at, now - 9);
         assert!(ok(text(&uuid(1), now - STORY_LIFETIME_MS)).is_none() && ok(text(&uuid(1), i64::MIN)).is_none());
         assert!(ok(text("../../x", now)).is_none());
-        assert!(ok(StoryPost { kind: "video".into(), ..text(&uuid(1), now) }).is_none());
+        assert!(ok(StoryPost { kind: "hologram".into(), ..text(&uuid(1), now) }).is_none());
         assert!(ok(StoryPost { text: Some("\u{202E} \n".into()), ..text(&uuid(1), now) }).is_none(), "empty");
         let p = ok(StoryPost {
             text: Some(format!("a\u{202E}b\nc{}", "x".repeat(2 * MAX_STORY_TEXT))),
@@ -1283,6 +1393,153 @@ mod tests {
         assert!(!photo(None) && !photo(Some(pointer(0))) && !photo(Some(pointer(MAX_STORY_PHOTO + 1))));
         assert!(!photo(Some(AttachmentPointer { cdn_id: "../x".into(), ..pointer(5) })));
         assert!(!photo(Some(AttachmentPointer { kind: "video".into(), ..pointer(5) })));
+        // Videos: the same, no larger and no longer than one may be.
+        let video = |a: Option<AttachmentPointer>| ok(StoryPost { kind: "video".into(), text: None, photo: a, ..text(&uuid(1), now) });
+        let most = MAX_STORY_VIDEO_MS + VIDEO_TAKE_SLACK_MS;
+        assert!(video(Some(video_pointer(5, 1))).is_some() && video(Some(video_pointer(MAX_STORY_VIDEO, most))).is_some());
+        assert!(video(None).is_none() && video(Some(pointer(5))).is_none(), "nothing, or a photo");
+        for (size, ms) in [(0, 9), (MAX_STORY_VIDEO + 1, 9), (5, 0), (5, -3), (5, most + 1)] {
+            assert!(video(Some(video_pointer(size, ms))).is_none(), "{size} {ms}");
+        }
+        assert!(video(Some(AttachmentPointer { duration_ms: None, ..video_pointer(5, 9) })).is_none());
+        assert!(video(Some(AttachmentPointer { cdn_id: "../x".into(), ..video_pointer(5, 9) })).is_none());
+        // An impossible size on the screen is none.
+        let odd = video(Some(AttachmentPointer { width: Some(-4), ..video_pointer(5, 9) })).unwrap().photo.unwrap();
+        assert_eq!((odd.width, odd.height), (None, None));
+    }
+
+    /// An app from before videos reads the message as the story it is, of a kind it does not know,
+    /// and drops it: `"video"` is in the place its check looks at first.
+    #[test]
+    fn a_video_is_a_kind_of_its_own_on_the_wire() {
+        let p = StoryPost { kind: "video".into(), photo: Some(video_pointer(5, 9000)), ..text(&uuid(1), 7) };
+        let v = serde_json::to_value(Content::Story(StoryMessage::Post(p))).unwrap();
+        assert_eq!((&v["kind"], &v["photo"]["kind"], &v["photo"]["duration_ms"]), (&json!("video"), &json!("video"), &json!(9000)));
+        // Nothing that app would not have known beside the kind.
+        let known = ["t", "a", "id", "kind", "text", "background", "link", "photo", "created_at", "audience"];
+        assert!(v.as_object().unwrap().keys().all(|k| known.contains(&k.as_str())), "{v}");
+        let mut q = StoryQuote { id: uuid(1), kind: "video".into(), text: None };
+        assert!(sanitize_story_quote(&mut q));
+    }
+
+    #[tokio::test]
+    async fn our_own_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(|i| async move {
+            sign_in(&i)?;
+            i.note_stories_supported(true)?;
+            i.note_story_features(true, true)?;
+            i.db.borrow().kv_set_json("public_story_rights", &(true, 86_400))?;
+            let most = (MAX_STORY_VIDEO_MS + VIDEO_POST_SLACK_MS) as u32;
+            let none = StoryVideoSource::default;
+            // A text that is called a video, one that is too long, none, and one for everyone.
+            let text = StoryVideoSource { data_base64: Some("aGVsbG8gd29ybGQ=".into()), ..none() };
+            assert!(i.story_post(StoryPostRequest { video: Some(text), ..post("video", None, None, None) }).await.is_err());
+            for bad in [video(most + 1, none()), post("video", None, None, None), StoryPostRequest { audience: Some("everyone".into()), ..video(9000, none()) }] {
+                assert_eq!(i.story_post(bad).await.unwrap_err().code, ErrorCode::InvalidInput);
+            }
+            // One that is too large (zeros after the last box: cleaning takes them).
+            let mut large = media_scrub::tests::video_lasting(9000);
+            large.resize(MAX_STORY_VIDEO as usize + 1, 0);
+            let large = StoryVideoSource { data_base64: Some(crypto::b64(large)), ..none() };
+            let e = i.story_post(StoryPostRequest { video: Some(large), ..post("video", None, None, None) }).await.unwrap_err();
+            assert_eq!(e.code, ErrorCode::PayloadTooLarge);
+            assert!(i.stories_feed()?.mine.is_empty());
+            let left = std::fs::read_dir(i.attachment_dir()).map_or(0, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("story-")).count());
+            assert_eq!(left, 0, "what is refused is not kept");
+
+            let Some(StoryPhotoSource { data_base64: Some(frame), .. }) = Some(png()) else { unreachable!() };
+            let source = StoryVideoSource { width: Some(720), height: Some(1280), thumbnail: Some(format!("data:image/png;base64,{frame}")), ..none() };
+            let s = i.story_post(StoryPostRequest { text: Some("the sea".into()), link: Some("https://example.org".into()), ..video(most, source) }).await?;
+            assert_eq!((s.kind.as_str(), s.text.as_deref(), s.link.as_deref()), ("video", Some("the sea"), Some("https://example.org/")));
+            let v = s.photo.unwrap();
+            assert_eq!((v.duration_ms, v.width, v.height, v.download_state.as_str()), (Some(most as i64), Some(720), Some(1280), "done"));
+            assert!(v.thumbnail.unwrap().starts_with("data:image/jpeg;base64,"));
+            // Where it was filmed is not in what goes out.
+            let file = PathBuf::from(v.local_path.unwrap());
+            assert_eq!(file.extension().unwrap(), "mp4");
+            let sent = i.read_media_file(&file).await?;
+            assert!(!String::from_utf8_lossy(&sent).contains("SECRET"));
+
+            // As if uploaded: it goes out with all a viewer needs, and is counted as a photo.
+            let mut a = i.story_row(&s.id)?.unwrap().photo.unwrap();
+            (a.cdn_id, a.key, a.digest) = (Some("abc".into()), Some("a2V5".into()), Some("ZA==".into()));
+            let wire = photo_pointer(&a).unwrap();
+            assert_eq!((wire.kind.as_str(), wire.duration_ms, wire.width, wire.thumbnail.is_some()), ("video", Some(most as i64), Some(720), true));
+            i.db.borrow().conn.execute("UPDATE stories SET photo_json = ?2 WHERE id = ?1", params![s.id, serde_json::to_string(&a)?])?;
+            i.publish_story(&s.id).await?;
+            assert!(jobs(&i).iter().any(|j| matches!(j, Job::StoryReport { kind } if kind == "photo")));
+            i.story_delete(&s.id)?;
+            assert!(!file.exists());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
+    }
+
+    /// A received video is looked at once it is here: what its author said of it is not believed.
+    #[tokio::test]
+    async fn a_received_video_is_what_its_bytes_say() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let clip = media_scrub::tests::video_lasting(12_000);
+        // A real one, one that is longer than said, and no video at all.
+        let files = [clip.clone(), media_scrub::tests::video_lasting(3_600_000), b"<html>not a video, whatever it is called</html>".to_vec()];
+        let sealed: Vec<_> = files.iter().map(|f| crypto::encrypt_attachment(f)).collect();
+        let pointers: Vec<AttachmentPointer> = files
+            .iter()
+            .zip(&sealed)
+            .map(|(f, e)| AttachmentPointer { key: crypto::b64(e.key), digest: crypto::b64(e.digest), file_name: "../run.html".into(), ..video_pointer(f.len() as i64, 5000) })
+            .collect();
+        tokio::spawn(async move {
+            for e in sealed {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(buf[..n].starts_with(b"GET /v1/attachments/abc123 "));
+                sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", e.ciphertext.len()).as_bytes()).await.unwrap();
+                sock.write_all(&e.ciphertext).await.unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = core(dir.path());
+        core.run(move |i| async move {
+            sign_in(&i)?;
+            let s = i.session()?;
+            *i.session.borrow_mut() = Some(Rc::new(crate::engine::Session {
+                account: s.account.clone(),
+                api: crate::api::ApiClient::new(&base, Some("t".into())),
+                keys: crate::engine::AccountKeys::derive(&crate::engine::AccountSecret([1; 32]))?,
+                registration_id: 1,
+            }));
+            let ana = uuid(1);
+            add_chat(&i, &ana, "a")?;
+            let now = now_ms();
+            for (n, p) in pointers.into_iter().enumerate() {
+                let p = StoryPost { kind: "video".into(), photo: Some(p), ..text(&uuid(10 + n as u32), now) };
+                i.on_story_message(&ana, StoryMessage::Post(p), now, now)?;
+            }
+            // Videos wait to be asked for, as in a chat.
+            let f = i.stories_feed()?;
+            assert!(f.authors[0].stories.iter().all(|s| s.kind == "video" && s.photo.as_ref().unwrap().download_state == "pending"));
+            let v = i.story_download(&uuid(10)).await?.photo.unwrap();
+            assert_eq!((v.duration_ms, v.download_state.as_str()), (Some(12_000), "done"));
+            let path = PathBuf::from(v.local_path.unwrap());
+            assert_eq!(path.file_name().unwrap().to_string_lossy(), format!("story-{}.mp4", uuid(10)));
+            assert_eq!(i.read_media_file(&path).await?, clip);
+            for n in [11, 12] {
+                assert_eq!(i.story_download(&uuid(n)).await.unwrap_err().code, ErrorCode::InvalidInput);
+                let p = i.story_row(&uuid(n))?.unwrap();
+                assert_eq!((p.photo_state.as_deref(), p.photo_file), (Some("failed"), None));
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.shutdown().await;
     }
 
     #[test]

@@ -24,11 +24,13 @@ String storyHex(int argb) => '#${(argb & 0xFFFFFF).toRadixString(16).padLeft(6, 
 StoryPost storyPostFrom(Story s) => StoryPost(
       id: s.id,
       authorId: s.authorId,
-      kind: s.kind == 'photo' ? StoryKind.photo : StoryKind.text,
+      kind: switch (s.kind) { 'photo' => StoryKind.photo, 'video' => StoryKind.video, _ => StoryKind.text },
       text: s.text ?? '',
       background: storyColor(s.background),
       link: s.link,
       localPath: s.photo?.localPath,
+      thumbnail: s.photo?.thumbnail,
+      durationMs: s.photo?.durationMs,
       photoFailed: s.photo?.downloadState == 'failed',
       createdAt: s.createdAt,
       expiresAt: s.expiresAt,
@@ -178,6 +180,7 @@ class EngineStoriesSource implements StoriesSource {
   @override
   Future<void> post(StoryDraft draft) async {
     final photo = draft.photoPath;
+    final video = draft.videoPath;
     final converted = photo == null ? null : await _convert(photo);
     try {
       await _backend.storyPost(
@@ -186,6 +189,7 @@ class EngineStoriesSource implements StoriesSource {
         background: draft.background == null ? null : storyHex(draft.background!),
         link: draft.link,
         photoPath: converted ?? photo,
+        video: video == null ? null : (path: video, width: draft.width, height: draft.height, thumbnail: draft.thumbnail),
         publicFor: draft.publicFor,
       );
     } catch (e) {

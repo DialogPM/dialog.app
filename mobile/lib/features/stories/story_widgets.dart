@@ -115,6 +115,7 @@ class StoryPublicMark extends StatelessWidget {
     ? (icon: 'link', label: context.t('mobile.story.link'))
     : switch (p.kind) {
         StoryKind.photo => (icon: 'image', label: context.t('kinds.photo')),
+        StoryKind.video => (icon: 'video', label: context.t('kinds.video')),
         StoryKind.text => (icon: 'text', label: context.t('annotate.text')),
       };
 

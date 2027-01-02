@@ -34,7 +34,9 @@ import kotlin.math.roundToInt
 /** Native side of mobile/lib/services/video_shrink.dart: a video sent in standard quality is
  *  re-encoded at 720p (H.264 / AAC in MP4) by the phone's own encoder, without the location and
  *  other metadata of the original; the same as on iPhones (AppDelegate.swift). Anything that
- *  fails, or would not make it smaller, answers false and the original is sent. One at a time. */
+ *  fails, or would not make it smaller, answers false and the original is sent. The video of a
+ *  story ("always") is re-encoded even when it is light already, and only the piece from "startMs"
+ *  to "endMs" when they are given. One at a time. */
 @OptIn(UnstableApi::class)
 class VideoShrink(private val context: Context) {
     private companion object {
@@ -44,6 +46,8 @@ class VideoShrink(private val context: Context) {
     }
 
     private class Source(val width: Int, val height: Int, val bitrate: Int, val audio: Boolean)
+
+    private class Piece(val startMs: Long?, val endMs: Long?, val always: Boolean)
 
     private var transformer: Transformer? = null
     private var output: File? = null
@@ -59,6 +63,12 @@ class VideoShrink(private val context: Context) {
                     reply.success(false)
                     return
                 }
+                // A small number comes as an Int, a large one as a Long.
+                val piece = Piece(
+                    call.argument<Number>("startMs")?.toLong(),
+                    call.argument<Number>("endMs")?.toLong(),
+                    call.argument<Boolean>("always") == true,
+                )
                 result = reply
                 output = File(out)
                 val mine = ++turn
@@ -69,7 +79,7 @@ class VideoShrink(private val context: Context) {
                     main.post {
                         if (mine != turn || result == null) return@post
                         try {
-                            if (source == null) finish(false) else start(input, out, source)
+                            if (source == null) finish(false) else start(input, out, source, piece)
                         } catch (_: Exception) {
                             finish(false)
                         }
@@ -122,7 +132,7 @@ class VideoShrink(private val context: Context) {
         }
     }
 
-    private fun start(input: String, out: String, source: Source) {
+    private fun start(input: String, out: String, source: Source, piece: Piece) {
         // Inside 1280 x 720 (or 720 x 1280), never enlarged; encoders want even sizes.
         val scale = min(1.0, min(1280.0 / max(source.width, source.height), 720.0 / min(source.width, source.height)))
         fun even(side: Int) = max(2, (side * scale / 2).roundToInt() * 2)
@@ -130,10 +140,14 @@ class VideoShrink(private val context: Context) {
         val height = even(source.height)
         val bitrate = max(MIN_BITRATE, (BITRATE_720P * (width.toDouble() * height / (1280 * 720))).toInt())
         // Already that light: nothing to gain.
-        if (source.bitrate in 1..(bitrate + bitrate / 5)) return finish(false)
+        if (!piece.always && source.bitrate in 1..(bitrate + bitrate / 5)) return finish(false)
 
         val effects = listOf<Effect>(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT))
-        val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(input))))
+        val clip = MediaItem.ClippingConfiguration.Builder()
+        piece.startMs?.let { clip.setStartPositionMs(it) }
+        piece.endMs?.let { clip.setEndPositionMs(it) }
+        val media = MediaItem.Builder().setUri(Uri.fromFile(File(input))).setClippingConfiguration(clip.build()).build()
+        val item = EditedMediaItem.Builder(media)
             .setEffects(Effects(emptyList(), effects))
             .build()
         val sequence = if (source.audio) {

@@ -1808,16 +1808,18 @@ class Backend {
 
   // Stories (crates/chat-core/src/engine/stories.rs).
   Future<Stories> storiesFeed() async => Stories.fromJson(await _obj('stories_feed'));
-  /// [kind]: "photo" (with [photoPath]) or "text". [background]: "#rrggbb". When it completes the
-  /// core has its own copy of the photo, without its metadata. [publicFor]: for every user of the
+  /// [kind]: "photo" (with [photoPath]), "video" (with [video]: the file, its picture size and a
+  /// still frame) or "text". [background]: "#rrggbb". When it completes the core has its own copy of
+  /// the photo or video, without its metadata. [publicFor]: for every user of the
   /// server, for that many seconds ([Stories.publicDurations]); null: for our contacts, a day.
-  Future<Story> storyPost({required String kind, String? text, String? background, String? link, String? photoPath, int? publicFor}) async =>
+  Future<Story> storyPost({required String kind, String? text, String? background, String? link, String? photoPath, ({String path, int? width, int? height, String? thumbnail})? video, int? publicFor}) async =>
       Story.fromJson(await _obj('story_post', {
         'kind': kind,
         'text': ?text,
         'background': ?background,
         'link': ?link,
         if (photoPath != null) 'photo': {'path': photoPath},
+        if (video != null) 'video': {'path': video.path, 'width': ?video.width, 'height': ?video.height, 'thumbnail': ?video.thumbnail},
         if (publicFor != null) ...{'audience': 'everyone', 'duration_seconds': publicFor},
       }));
   /// Sends again one of ours that failed.

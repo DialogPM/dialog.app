@@ -131,7 +131,10 @@ class StoryPhoto {
   final int? height;
   final int size;
 
-  /// Tiny preview as a data: URL.
+  /// Of a video, in milliseconds; null on a photo.
+  final int? durationMs;
+
+  /// Tiny preview as a data: URL; a still frame of a video.
   final String? thumbnail;
 
   /// A media file of the core (encrypted); null until downloaded.
@@ -140,12 +143,13 @@ class StoryPhoto {
   /// "pending" | "downloading" | "done" | "failed"
   final String downloadState;
 
-  const StoryPhoto({this.width, this.height, this.size = 0, this.thumbnail, this.localPath, this.downloadState = 'pending'});
+  const StoryPhoto({this.width, this.height, this.size = 0, this.durationMs, this.thumbnail, this.localPath, this.downloadState = 'pending'});
 
   factory StoryPhoto.fromJson(Json j) => StoryPhoto(
         width: _intOrNull(j['width']),
         height: _intOrNull(j['height']),
         size: _int(j['size']),
+        durationMs: _intOrNull(j['duration_ms']),
         thumbnail: _str(j['thumbnail']),
         localPath: _str(j['local_path']),
         downloadState: _str(j['download_state']) ?? 'pending',
@@ -158,15 +162,17 @@ class Story {
   final String authorId;
   final bool isMe;
 
-  /// "photo" | "text"
+  /// "photo" | "video" | "text"
   final String kind;
 
-  /// The text, or the caption of the photo.
+  /// The text, or the caption of the photo or video.
   final String? text;
 
   /// Text stories: "#rrggbb".
   final String? background;
   final String? link;
+
+  /// The photo, or the video of a video story.
   final StoryPhoto? photo;
   final int createdAt;
   final int expiresAt;
@@ -322,7 +328,7 @@ class StoryViewers {
 class QuotedStory {
   final String storyId;
 
-  /// "photo" | "text"
+  /// "photo" | "video" | "text"
   final String kind;
 
   /// The beginning of its text, caption or link.

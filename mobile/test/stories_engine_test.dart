@@ -108,6 +108,13 @@ void main() {
       expect((source.supported.value, source.feed.value.mine.length, source.feed.value.authors.length), (false, 0, 0));
     });
 
+    test('a video of the core', () {
+      final p = storyPostFrom(Story.fromJson(story('v1', {'kind': 'video', 'photo': {...photo('pending'), 'thumbnail': 'data:x', 'duration_ms': 9000}})));
+      expect((p.kind, p.thumbnail, p.durationMs, p.isHere), (StoryKind.video, 'data:x', 9000, false));
+      // A kind made up later is shown by its text, as before.
+      expect(storyPostFrom(Story.fromJson(story('n1', {'kind': 'poll'}))).kind, StoryKind.text);
+    });
+
     test('stories for everybody: what the core says, and what an older one leaves out', () async {
       answer = (_, _) => {
             'supported': true, 'can_post_public': true, 'public_durations': [86400, 172800],
@@ -195,6 +202,8 @@ void main() {
       await source.post(const StoryDraft.text(text: 'Hi', background: 0xFF0B6B52, link: 'https://example.com'));
       await source.post(const StoryDraft.photo(path: '/none/a.jpg'));
       await source.post(const StoryDraft.photo(path: '/none/a.heic', text: 'sea'));
+      // Never through the conversion of photos.
+      await source.post(const StoryDraft.video(path: '/none/v.heic', width: 720, height: 1280, thumbnail: 'data:x', text: 'sea'));
       await source.retry('m1');
       await source.delete('m1');
       await source.markSeen(post);
@@ -206,6 +215,7 @@ void main() {
         'story_post {"kind":"text","text":"Hi","background":"#0b6b52","link":"https://example.com"}',
         'story_post {"kind":"photo","photo":{"path":"/none/a.jpg"}}',
         'story_post {"kind":"photo","text":"sea","photo":{"path":"/none/converted.png"}}',
+        'story_post {"kind":"video","text":"sea","video":{"path":"/none/v.heic","width":720,"height":1280,"thumbnail":"data:x"}}',
         'story_retry {"story_id":"m1"}',
         'story_delete {"story_id":"m1"}',
         'story_mark_seen {"story_id":"s1"}',

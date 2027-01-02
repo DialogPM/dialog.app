@@ -1,5 +1,6 @@
 // The story viewer: one person's posts one after the other, then the next person's. A tap on the
-// right goes on, one on the left goes back, holding pauses. A reply goes to the author as a
+// right goes on, one on the left goes back, holding pauses. A video stays as long as it plays; what
+// comes next is brought while the current one is watched. A reply goes to the author as a
 // private message.
 
 import 'dart:async';
@@ -18,7 +19,9 @@ import '../../widgets/official_badge.dart';
 import '../../widgets/toast.dart';
 import '../../widgets/ui.dart';
 import '../chats/chat_actions.dart' show confirmReportSpam;
+import '../conversation/attachments.dart' show thumbBytes;
 import '../conversation/message_bubble.dart' show openTextLink;
+import 'story_video.dart';
 import 'story_viewers.dart';
 import 'story_widgets.dart';
 
@@ -62,7 +65,7 @@ Future<void> openQuotedStory(BuildContext context, String id) async {
   showToast(tr('mobile.story.gone'));
 }
 
-/// How long a post stays: longer for a longer text.
+/// How long a photo or a text stays: longer for a longer text. A video stays until its end.
 Duration storyDuration(StoryPost p) => Duration(milliseconds: (5000 + p.text.runes.length * 40).clamp(5000, 12000));
 
 class StoryViewer extends StatefulWidget {
@@ -87,7 +90,8 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   // `preserve`: with animations turned off in the system the posts must not fly by.
   late final AnimationController _progress = AnimationController(vsync: this, animationBehavior: AnimationBehavior.preserve)
     ..addStatusListener((s) {
-      if (s == AnimationStatus.completed) _next();
+      // The bar of a video only follows its player, which says itself when it is over.
+      if (s == AnimationStatus.completed && _post.kind != StoryKind.video) _next();
     });
   final _reply = TextEditingController();
   final _replyFocus = FocusNode();
@@ -99,9 +103,15 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   bool _liking = false;
   bool _deleting = false;
 
-  /// Posts whose photo could not be brought, and those on their way.
+  /// Posts whose photo or video could not be brought, and those on their way.
   final _failed = <String>{};
   final _loading = <String>{};
+
+  /// The player of the current post, when it is a video that is here. Only one at a time.
+  StoryClip? _clip;
+
+  /// The still frame of the post with this id, decoded once.
+  (String, ImageProvider?)? _posterOf;
 
   int _start() {
     final i = _author.posts.indexWhere((p) => p.id == widget.post);
@@ -113,7 +123,19 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   /// The current post, as the feed has it now.
   StoryPost get _post => stories.feed.value.post(_author.posts[_p].id) ?? _author.posts[_p];
 
-  bool get _ready => _post.kind != StoryKind.photo || _post.localPath != null;
+  /// The post that [_next] goes to, as the feed has it now; null at the end.
+  StoryPost? get _following {
+    final StoryPost next;
+    if (_p < _author.posts.length - 1) {
+      next = _author.posts[_p + 1];
+    } else if (_a < _authors.length - 1) {
+      final a = _authors[_a + 1];
+      next = a.posts[a.startIndex];
+    } else {
+      return null;
+    }
+    return stories.feed.value.post(next.id) ?? next;
+  }
 
   @override
   void initState() {
@@ -142,6 +164,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
   void dispose() {
     stories.feed.removeListener(_feedChanged);
     _lifecycle.dispose();
+    _dropClip();
     _progress.dispose();
     _reply.dispose();
     _replyFocus.dispose();
@@ -155,25 +178,24 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
 
   void _changed() {
     if (!mounted) return;
+    _followClip();
     setState(() {});
     _run();
+    _fetchAhead();
   }
 
   void _feedChanged() => _changed();
 
   /// Starts or stops the bar of the current post.
   void _run() {
+    final held = _pressed || _hidden || _sending || _deleting || _replyFocus.hasFocus || _reply.text.isNotEmpty || !(ModalRoute.of(context)?.isCurrent ?? true);
+    if (_post.kind == StoryKind.video) {
+      _progress.stop();
+      held ? _clip?.pause() : _clip?.play();
+      return;
+    }
     // With a screen reader the user goes on by hand.
-    final stop = _pressed ||
-        _hidden ||
-        _sending ||
-        _deleting ||
-        _replyFocus.hasFocus ||
-        _reply.text.isNotEmpty ||
-        !_ready ||
-        !(ModalRoute.of(context)?.isCurrent ?? true) ||
-        MediaQuery.of(context).accessibleNavigation;
-    if (stop) {
+    if (held || !_post.isHere || MediaQuery.of(context).accessibleNavigation) {
       _progress.stop();
     } else if (!_progress.isAnimating && !_progress.isCompleted) {
       _progress.duration = storyDuration(_post);
@@ -181,7 +203,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     }
   }
 
-  /// A post came on screen: its bar starts over, it is marked seen and its photo is brought.
+  /// A post came on screen: its bar starts over, it is marked seen and its photo or video is brought.
   void _show() {
     _progress.stop();
     _progress.value = 0;
@@ -193,9 +215,49 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     if (widget.own && post.public && post.state == StoryState.sent) {
       unawaited(stories.viewers(post.id).then((_) {}, onError: (Object e) => debugPrint('story views: $e')));
     }
-    if (!_ready) unawaited(_download(post));
+    if (!post.isHere) unawaited(_download(post));
+    _followClip(restart: true);
     setState(() {});
     _run();
+    _fetchAhead();
+  }
+
+  /// Keeps the player with the post on screen: a new one when its video is here, none otherwise.
+  void _followClip({bool restart = false}) {
+    final post = _post;
+    final path = post.kind == StoryKind.video ? post.localPath : null;
+    if (path != null && path == _clip?.path) {
+      if (restart) unawaited(_clip!.restart());
+      return;
+    }
+    _dropClip();
+    if (path == null) return;
+    final clip = StoryClip.media(path);
+    _clip = clip..addListener(() => _clipMoved(clip));
+  }
+
+  void _dropClip() {
+    final clip = _clip;
+    _clip = null;
+    clip?.dispose();
+  }
+
+  void _clipMoved(StoryClip clip) {
+    if (!mounted || clip != _clip) return;
+    _progress.value = clip.progress;
+    // With a screen reader the user goes on by hand.
+    if (!clip.finished || MediaQuery.of(context).accessibleNavigation) return;
+    // Not from inside the player's own notice: going on throws the player away.
+    scheduleMicrotask(() {
+      if (mounted && clip == _clip && clip.finished) _next();
+    });
+  }
+
+  /// Brings the next post too once the current one is here, so that nobody waits between them.
+  void _fetchAhead() {
+    if (!_post.isHere) return;
+    final next = _following;
+    if (next != null && !next.isHere && !next.photoFailed && !_failed.contains(next.id)) unawaited(_download(next));
   }
 
   Future<void> _download(StoryPost post) async {
@@ -204,7 +266,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     try {
       await stories.download(post);
     } catch (e) {
-      debugPrint('story photo: $e');
+      debugPrint('story media: $e');
       _failed.add(post.id);
     } finally {
       _loading.remove(post.id);
@@ -240,6 +302,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
 
   void _close() {
     _progress.stop();
+    _clip?.pause();
     // Only this page, never something above it (the app lock).
     final route = ModalRoute.of(context);
     if (route == null || !route.isActive) return;
@@ -387,7 +450,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
             onLongPressStart: (_) => _press(true),
             onLongPressEnd: (_) => _press(false),
             onLongPressCancel: () => _press(false),
-            child: text ? _TextStory(post: post) : _photo(context, post),
+            child: text ? _TextStory(post: post) : _media(context, post),
           ),
         ),
         const Align(alignment: Alignment.topCenter, child: StoryShade(top: true, height: 190)),
@@ -415,29 +478,61 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
     );
   }
 
-  Widget _photo(BuildContext context, StoryPost post) {
+  ImageProvider? _poster(StoryPost post) {
+    if (_posterOf?.$1 != post.id) {
+      final bytes = thumbBytes(post.thumbnail);
+      _posterOf = (post.id, bytes == null ? null : MemoryImage(bytes));
+    }
+    return _posterOf!.$2;
+  }
+
+  Widget _media(BuildContext context, StoryPost post) {
     final path = post.localPath;
-    if (path != null) return MediaImage(path, fit: BoxFit.contain, key: ValueKey(path));
+    if (post.kind == StoryKind.photo) return path != null ? MediaImage(path, fit: BoxFit.contain, key: ValueKey(path)) : _waiting(context, post);
+    final clip = _clip;
+    return StoryClipView(
+      key: ValueKey(post.id),
+      clip: clip,
+      poster: _poster(post),
+      over: clip == null
+          ? _waiting(context, post)
+          : ListenableBuilder(
+              listenable: clip,
+              builder: (context, _) => clip.failed
+                  ? _problem(context, text: context.t('notices.videoUnplayable'), onRetry: () {
+                      _dropClip();
+                      _changed();
+                    })
+                  : clip.ready
+                      ? const SizedBox()
+                      : const Spinner(),
+            ),
+    );
+  }
+
+  /// The photo or video is on its way, or could not be brought.
+  Widget _waiting(BuildContext context, StoryPost post) {
     // The core may have tried by itself, before or while the post was on screen.
     final failed = _failed.contains(post.id) || (post.photoFailed && !_loading.contains(post.id));
     if (!failed) return const Spinner();
-    return Center(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const AppIcon('alert', size: 30, color: Colors.white70),
-        const SizedBox(height: 14),
-        Btn(
-          label: context.t('profile.cameraRetry'),
-          kind: BtnKind.secondary,
-          height: 42,
-          expand: false,
-          onPressed: () {
-            unawaited(_download(post));
-            setState(() {});
-          },
-        ),
-      ]),
-    );
+    return _problem(context, onRetry: () {
+      unawaited(_download(post));
+      setState(() {});
+    });
   }
+
+  Widget _problem(BuildContext context, {String? text, required VoidCallback onRetry}) => Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const AppIcon('alert', size: 30, color: Colors.white70),
+          if (text != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(32, 12, 32, 0),
+              child: Text(text, textAlign: TextAlign.center, style: ts(14, weight: 600, color: Colors.white)),
+            ),
+          const SizedBox(height: 14),
+          Btn(label: context.t('profile.cameraRetry'), kind: BtnKind.secondary, height: 42, expand: false, onPressed: onRetry),
+        ]),
+      );
 
   Widget _header(BuildContext context, StoryPost post) => Column(children: [
         Padding(
@@ -492,6 +587,7 @@ class _StoryViewerState extends State<StoryViewer> with SingleTickerProviderStat
               ),
             ]),
           ),
+          if (post.kind == StoryKind.video) const StorySoundButton(),
           IconBtn('more', key: const ValueKey('story-more'), size: 44, iconSize: 22, color: Colors.white, tooltip: context.t('common.more'), onPressed: _more),
         ]),
       ]);

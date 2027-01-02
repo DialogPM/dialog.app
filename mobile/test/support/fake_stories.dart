@@ -15,6 +15,7 @@ StoryPost fakePost(
   String? text,
   String? link,
   String? localPath,
+  String? thumbnail,
   bool seen = false,
   int? views,
   StoryState? state,
@@ -31,6 +32,7 @@ StoryPost fakePost(
     background: kind == StoryKind.text ? kStoryBackgrounds.first : null,
     link: link,
     localPath: localPath,
+    thumbnail: thumbnail,
     createdAt: at,
     expiresAt: at + lasts.inMilliseconds,
     seen: seen,
@@ -85,7 +87,7 @@ class FakeStoriesSource implements StoriesSource {
   Future<void> post(StoryDraft draft) async {
     await _check();
     drafts.add(draft);
-    final p = fakePost('mine-${_next++}', author: 'me', kind: draft.kind, text: draft.text, link: draft.link, localPath: draft.photoPath, seen: true, ago: Duration.zero);
+    final p = fakePost('mine-${_next++}', author: 'me', kind: draft.kind, text: draft.text, link: draft.link, localPath: draft.photoPath ?? draft.videoPath, seen: true, ago: Duration.zero);
     feed.value = feed.value.copyWith(mine: [...feed.value.mine, p]);
   }
 

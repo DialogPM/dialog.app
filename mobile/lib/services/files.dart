@@ -48,12 +48,16 @@ void discardPicked(Iterable<PickedFile> files) {
   }
 }
 
-/// Picks files. [kind]: "any" | "media" | "image" | "contacts" (.vcf / .csv) | "backup"
+/// Picks files. [kind]: "any" | "media" | "image" | "video" (one) | "contacts" (.vcf / .csv) | "backup"
 /// (a backup file: any type, the system knows no type for .dlgbackup).
 Future<List<PickedFile>> pickFiles({String kind = 'any', bool multiple = false}) => whilePicking(() => _pickFiles(kind, multiple));
 
 Future<List<PickedFile>> _pickFiles(String kind, bool multiple) async {
   try {
+    if (isMobilePlatform && kind == 'video') {
+      final f = await ImagePicker().pickVideo(source: ImageSource.gallery);
+      return f == null ? const [] : [PickedFile.fromPath(f.path, name: f.name)];
+    }
     if (isMobilePlatform && (kind == 'media' || kind == 'image')) {
       final picker = ImagePicker();
       if (kind == 'image' && !multiple) {
@@ -67,7 +71,7 @@ Future<List<PickedFile>> _pickFiles(String kind, bool multiple) async {
       final list = kind == 'image' ? await picker.pickMultiImage() : await picker.pickMultipleMedia();
       return list.map((f) => PickedFile.fromPath(f.path, name: f.name)).toList();
     }
-    final type = switch (kind) { 'media' => FileType.media, 'image' => FileType.image, 'contacts' => FileType.custom, _ => FileType.any };
+    final type = switch (kind) { 'media' => FileType.media, 'image' => FileType.image, 'video' => FileType.video, 'contacts' => FileType.custom, _ => FileType.any };
     final ext = kind == 'contacts' ? const ['vcf', 'csv'] : null;
     final files = multiple
         ? await FilePicker.pickFiles(type: type, allowedExtensions: ext)
@@ -135,9 +139,10 @@ Future<PickedFile?> pickBackgroundPhoto() async {
 }
 
 /// Records a video with the camera (Android / iOS); it is sent like one from the gallery.
-Future<PickedFile?> recordVideo() async {
+/// [limit]: the camera stops by itself there, where its app knows how.
+Future<PickedFile?> recordVideo({Duration? limit}) async {
   try {
-    final f = await _pickOne(() => ImagePicker().pickVideo(source: ImageSource.camera));
+    final f = await _pickOne(() => ImagePicker().pickVideo(source: ImageSource.camera, maxDuration: limit));
     return f == null ? null : PickedFile.fromPath(f.path, name: f.name);
   } catch (e) {
     notifyError(e);

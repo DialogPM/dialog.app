@@ -54,6 +54,39 @@ pub fn clean_heif(data: &mut [u8]) -> bool {
     data.get(4..8) == Some(b"ftyp") && iso(data, true).is_some()
 }
 
+/// How long a video lasts (ms) by its own header, not by what its sender says of it. None: no MP4
+/// or MOV with a picture track, damaged, or one that does not say (a fragmented recording).
+pub fn video_length_ms(data: &[u8]) -> Option<i64> {
+    if !matches!(data.get(4..8), Some(b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip")) {
+        return None;
+    }
+    let moov = inner(data, 0, data.len(), b"moov")?;
+    let head = inner(data, moov.body, moov.end, b"mvhd")?;
+    let (at, n) = match *data.get(head.body)? {
+        0 => (head.body + 12, 4),
+        1 => (head.body + 20, 8),
+        _ => return None,
+    };
+    if at + 4 + n > head.end {
+        return None;
+    }
+    let (per_second, length) = (be(data, at, 4)?, be(data, at + 4, n)?);
+    // All ones: not known.
+    if per_second == 0 || length == 0 || length == u64::MAX >> (64 - 8 * n) {
+        return None;
+    }
+    let (mut from, mut picture) = (moov.body, false);
+    while let Some(t) = inner(data, from, moov.end, b"trak") {
+        let kind = inner(data, t.body, t.end, b"mdia").and_then(|m| inner(data, m.body, m.end, b"hdlr")).and_then(|h| kind_at(data, h.body + 8));
+        picture |= kind == Some(*b"vide");
+        from = t.end;
+    }
+    if !picture {
+        return None;
+    }
+    i64::try_from(u128::from(length) * 1000 / u128::from(per_second)).ok()
+}
+
 // ---------------------------------------------------------------------------
 // ISO base media
 // ---------------------------------------------------------------------------
@@ -125,6 +158,24 @@ fn children(data: &mut [u8], from: usize, end: usize) -> Option<Vec<Bx>> {
         at = next;
     }
     Some(out)
+}
+
+/// The first box of this kind in `from..end`; nothing is changed.
+fn inner(data: &[u8], from: usize, end: usize, kind: &Kind) -> Option<Bx> {
+    let mut at = from;
+    for _ in 0..MAX_BOXES {
+        let (k, body, size) = header(data, at, end)?;
+        let next = match size {
+            0 => end,
+            s if s <= (end - at) as u64 => at + s as usize,
+            _ => return None,
+        };
+        if k == *kind {
+            return Some(Bx { kind: k, start: at, body, end: next });
+        }
+        at = next;
+    }
+    None
 }
 
 /// Makes a box unused space.
@@ -946,6 +997,14 @@ pub(crate) mod tests {
         movie(false, b"", |_| vec![bx(b"udta", &[&bx(b"\xA9xyz", &[SECRET])])])
     }
 
+    /// The same video, which says that it lasts this long.
+    pub fn video_lasting(ms: u32) -> Vec<u8> {
+        let mut v = video_with_place();
+        let at = position(&v, b"mvhd") + 4 + 16;
+        v[at..at + 4].copy_from_slice(&ms.to_be_bytes());
+        v
+    }
+
     /// The same for a HEIC photo.
     pub fn heic_with_place() -> Vec<u8> {
         photo(&[(1, b"hvc1\0", b"CODED-PICTURE"), (2, b"Exif\0", SECRET)], b"")
@@ -974,6 +1033,30 @@ pub(crate) mod tests {
         for i in 0..src.len() {
             assert!(src[i] == out[i] || allowed[i], "byte {i} changed: {} -> {}", src[i], out[i]);
         }
+    }
+
+    #[test]
+    fn the_length_of_a_video_is_read_from_its_header() {
+        assert_eq!(video_length_ms(&video_with_place()), Some(2000));
+        assert_eq!(video_length_ms(&cleaned(&video_lasting(29_970))), Some(29_970), "cleaning keeps it");
+        assert_eq!(video_length_ms(&movie(true, b"", |_| vec![])), Some(2000), "64 bit sizes");
+        // The header with 64 bit times.
+        let long = bx(b"mvhd", &[&[1, 0, 0, 0], &[9; 16], &n(600), &(600u64 * 45).to_be_bytes(), &[0; 80]]);
+        let file = |parts: &[&[u8]]| [bx(b"ftyp", &[b"isom", &n(0)]), bx(b"moov", parts)].concat();
+        let picture = trak(1, b"vide", 0, 1, false, &[]);
+        assert_eq!(video_length_ms(&file(&[&long, &picture])), Some(45_000));
+        // Sound only, no length, a unit of nothing, and what is no MP4.
+        let head = |unit: usize, length: u32| bx(b"mvhd", &[&n(0), &TIME, &TIME, &n(unit), &length.to_be_bytes(), &[0; 80]]);
+        assert_eq!(video_length_ms(&file(&[&head(1000, 2000), &trak(1, b"soun", 0, 1, false, &[])])), None);
+        for (unit, length) in [(1000, 0), (0, 5), (1000, u32::MAX)] {
+            assert_eq!(video_length_ms(&file(&[&head(unit, length), &picture])), None);
+        }
+        for bad in [&b""[..], b"hello, this is text", &webm(false), &heic_with_place()] {
+            assert_eq!(video_length_ms(bad), None);
+        }
+        // Cut anywhere: an answer or none, never a panic.
+        let whole = video_with_place();
+        (0..whole.len()).for_each(|k| assert!(video_length_ms(&whole[..k]).is_none_or(|d| d == 2000)));
     }
 
     #[test]
